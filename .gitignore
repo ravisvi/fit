@@ -1,0 +1,45 @@
+# Gradle & Build Outputs
+.gradle/
+build/
+**/build/
+.kotlin/
+.cxx/
+.externalNativeBuild/
+
+# Android Studio / IntelliJ IDEA
+.idea/
+*.iml
+*.ipr
+*.iws
+captures/
+.navigation/
+
+# Local Environment & SDK Paths
+local.properties
+
+# Signing Keys & Secrets
+*.jks
+*.keystore
+*.p12
+keystore.properties
+google-services.json
+.env
+.env.*
+
+# Compiled Artifacts, APKs & Profiling
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.hprof
+*.log
+proguard/
+output-metadata.json
+
+# macOS & OS Files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
