@@ -1,0 +1,735 @@
+package com.ravi.fit.ui.navigation
+
+import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.ravi.fit.data.health.HealthConnectAvailability
+import com.ravi.fit.data.health.HealthConnectPermissions
+import com.ravi.fit.data.health.HealthPermissionState
+import com.ravi.fit.data.settings.RunningStage
+import com.ravi.fit.data.settings.UserSettings
+import com.ravi.fit.domain.aerobic.AnalyzedRun
+import com.ravi.fit.domain.aerobic.RunTag
+import com.ravi.fit.ui.runs.RunDetailScreen
+import com.ravi.fit.ui.runs.RunsScreen
+import com.ravi.fit.ui.runs.RunsUiState
+import com.ravi.fit.ui.runs.RunsViewModel
+import com.ravi.fit.ui.settings.SettingsScreen
+import com.ravi.fit.ui.settings.SettingsUiState
+import com.ravi.fit.ui.settings.SettingsViewModel
+import com.ravi.fit.ui.strength.StrengthHubScreen
+import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.today.TodayScreen
+
+/** Horizontal outer margin around the compact top Health Connect banner. */
+private val BannerHorizontalMargin = 16.dp
+
+/** Vertical outer margin around the compact top Health Connect banner. */
+private val BannerVerticalMargin = 8.dp
+
+/** Internal padding inside the Health Connect banner container. */
+private val BannerInnerPadding = 12.dp
+
+/** Corner radius for the Health Connect banner card. */
+private val BannerCornerRadius = 14.dp
+
+/** Spacing between icon, text, and button inside the Health Connect banner. */
+private val BannerItemSpacing = 10.dp
+
+/** Horizontal padding inside the compact banner CTA button. */
+private val BannerButtonHorizontalPadding = 12.dp
+
+/** Vertical padding inside the compact banner CTA button. */
+private val BannerButtonVerticalPadding = 6.dp
+
+/** Padding around the fallback container when a requested run detail session cannot be found. */
+private val FallbackScreenPadding = 24.dp
+
+/** Vertical spacing inside the missing-run fallback container. */
+private val FallbackItemSpacing = 12.dp
+
+/** Full layout weight assigned to primary flexible content regions. */
+private const val CONTENT_FILL_WEIGHT = 1f
+
+/** Pixel phone viewport width in dp used by Compose Previews. */
+private const val PREVIEW_WIDTH_DP = 411
+
+/** Pixel phone viewport height in dp used by Compose Previews. */
+private const val PREVIEW_HEIGHT_DP = 891
+
+/**
+ * Stateful root composable binding [SettingsViewModel] and optional [RunsViewModel] state
+ * and actions to [FitAppShell].
+ *
+ * @param viewModel [SettingsViewModel] managing persisted settings and Health Connect state.
+ * @param onRequestHealthPermissions Callback invoked with current [HealthPermissionState] to launch permissions or settings.
+ * @param runsViewModel Optional [RunsViewModel] driving synced runs, aerobic progression, and annotations.
+ * @param onLaunchNrc Callback invoked when the user triggers a 1-tap Nike Run Club launch.
+ * @param modifier Optional [Modifier] applied to the application shell.
+ */
+@Composable
+fun FitApp(
+    viewModel: SettingsViewModel,
+    onRequestHealthPermissions: (HealthPermissionState) -> Unit,
+    runsViewModel: RunsViewModel? = null,
+    onLaunchNrc: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val runsUiState = observeRunsUiState(runsViewModel)
+    FitAppShell(
+        uiState = uiState,
+        onAdjustFloorBpm = viewModel::adjustFloorBpm,
+        onAdjustCeilingBpm = viewModel::adjustCeilingBpm,
+        onResetZoneToDefault = viewModel::resetZoneToDefault,
+        onSelectRunningStage = viewModel::selectRunningStage,
+        onAdjustWeeklyGoal = viewModel::adjustWeeklyGoal,
+        onHealthConnectAction = { onRequestHealthPermissions(uiState.healthPermissions) },
+        runsUiState = runsUiState,
+        onLaunchNrc = onLaunchNrc,
+        onSyncRuns = { runsViewModel?.syncRuns() },
+        onSaveRunAnnotation = { sessionId, runTag, notes ->
+            runsViewModel?.saveRunAnnotation(sessionId, runTag, notes)
+        },
+        modifier = modifier,
+    )
+}
+
+/**
+ * Collects [RunsViewModel.uiState] with lifecycle awareness when [runsViewModel] is provided,
+ * or returns an empty [RunsUiState] default when omitted.
+ *
+ * @param runsViewModel Optional [RunsViewModel] instance.
+ * @return Active [RunsUiState] snapshot.
+ */
+@Composable
+private fun observeRunsUiState(runsViewModel: RunsViewModel?): RunsUiState {
+    if (runsViewModel == null) {
+        return RunsUiState()
+    }
+    val collectedState by runsViewModel.uiState.collectAsStateWithLifecycle()
+    return collectedState
+}
+
+/**
+ * Stateless Material 3 4-tab application shell hosting the top [HealthConnectBanner],
+ * bottom [NavigationBar], and [NavHost] destinations (`Today`, `Runs`, `Strength`, `Settings`,
+ * plus the full-screen `RunDetailScreen` route).
+ *
+ * @param uiState Snapshot of [SettingsUiState] rendered across tabs and banner.
+ * @param onAdjustFloorBpm Callback invoked to adjust Zone 2 floor BPM.
+ * @param onAdjustCeilingBpm Callback invoked to adjust Zone 2 ceiling BPM.
+ * @param onResetZoneToDefault Callback invoked to reset Zone 2 bounds to default.
+ * @param onSelectRunningStage Callback invoked when switching [RunningStage].
+ * @param onAdjustWeeklyGoal Callback invoked to adjust weekly workout session target.
+ * @param onHealthConnectAction Callback invoked from Health Connect banner or settings actions.
+ * @param runsUiState Snapshot of [RunsUiState] supplying analyzed runs and progression summaries.
+ * @param onLaunchNrc Callback invoked when launching Nike Run Club from Today or Runs.
+ * @param onSyncRuns Callback invoked when manually syncing Health Connect runs.
+ * @param onSaveRunAnnotation Callback invoked with `(sessionId, runTag, notes)` from Run Detail.
+ * @param modifier Optional [Modifier] applied to the [Scaffold].
+ * @param navController [NavHostController] managing tab and detail navigation state.
+ */
+@Composable
+fun FitAppShell(
+    uiState: SettingsUiState,
+    onAdjustFloorBpm: (Int) -> Unit = {},
+    onAdjustCeilingBpm: (Int) -> Unit = {},
+    onResetZoneToDefault: () -> Unit = {},
+    onSelectRunningStage: (RunningStage) -> Unit = {},
+    onAdjustWeeklyGoal: (Int) -> Unit = {},
+    onHealthConnectAction: () -> Unit = {},
+    runsUiState: RunsUiState = RunsUiState(),
+    onLaunchNrc: () -> Unit = {},
+    onSyncRuns: () -> Unit = {},
+    onSaveRunAnnotation: (String, RunTag, String) -> Unit = { _, _, _ -> },
+    modifier: Modifier = Modifier,
+    navController: NavHostController = rememberNavController(),
+) {
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: TopLevelTab.TODAY.route
+    val isRunDetailRoute = currentRoute == AppRoutes.RUN_DETAIL_PATTERN
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        bottomBar = {
+            if (!isRunDetailRoute) {
+                FitBottomNavigationBar(
+                    currentRoute = currentRoute,
+                    onSelectTab = { tab -> navigateToTopLevelTab(navController, tab) },
+                )
+            }
+        },
+    ) { innerPadding ->
+        FitShellBody(
+            innerPadding = innerPadding,
+            isRunDetailRoute = isRunDetailRoute,
+            navController = navController,
+            uiState = uiState,
+            runsUiState = runsUiState,
+            onAdjustFloorBpm = onAdjustFloorBpm,
+            onAdjustCeilingBpm = onAdjustCeilingBpm,
+            onResetZoneToDefault = onResetZoneToDefault,
+            onSelectRunningStage = onSelectRunningStage,
+            onAdjustWeeklyGoal = onAdjustWeeklyGoal,
+            onHealthConnectAction = onHealthConnectAction,
+            onLaunchNrc = onLaunchNrc,
+            onSyncRuns = onSyncRuns,
+            onSaveRunAnnotation = onSaveRunAnnotation,
+        )
+    }
+}
+
+/**
+ * Inner content column inside [FitAppShell] stacking the optional [HealthConnectBanner] above [FitNavHost].
+ *
+ * @param innerPadding Inset [PaddingValues] supplied by the outer [Scaffold].
+ * @param isRunDetailRoute Whether the full-screen Run Detail route is currently active.
+ * @param navController Active [NavHostController] managing routes.
+ * @param uiState Snapshot of [SettingsUiState] rendered across tabs and banner.
+ * @param runsUiState Snapshot of [RunsUiState] supplying analyzed runs and progression summaries.
+ * @param onAdjustFloorBpm Callback invoked to adjust Zone 2 floor BPM.
+ * @param onAdjustCeilingBpm Callback invoked to adjust Zone 2 ceiling BPM.
+ * @param onResetZoneToDefault Callback invoked to reset Zone 2 bounds to default.
+ * @param onSelectRunningStage Callback invoked when switching [RunningStage].
+ * @param onAdjustWeeklyGoal Callback invoked to adjust weekly workout session target.
+ * @param onHealthConnectAction Callback invoked from Health Connect banner or settings actions.
+ * @param onLaunchNrc Callback invoked when launching Nike Run Club.
+ * @param onSyncRuns Callback invoked when manually syncing Health Connect runs.
+ * @param onSaveRunAnnotation Callback invoked with `(sessionId, runTag, notes)` from Run Detail.
+ */
+@Composable
+private fun FitShellBody(
+    innerPadding: PaddingValues,
+    isRunDetailRoute: Boolean,
+    navController: NavHostController,
+    uiState: SettingsUiState,
+    runsUiState: RunsUiState,
+    onAdjustFloorBpm: (Int) -> Unit,
+    onAdjustCeilingBpm: (Int) -> Unit,
+    onResetZoneToDefault: () -> Unit,
+    onSelectRunningStage: (RunningStage) -> Unit,
+    onAdjustWeeklyGoal: (Int) -> Unit,
+    onHealthConnectAction: () -> Unit,
+    onLaunchNrc: () -> Unit,
+    onSyncRuns: () -> Unit,
+    onSaveRunAnnotation: (String, RunTag, String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(innerPadding),
+    ) {
+        if (!isRunDetailRoute && !uiState.healthPermissions.allPermissionsGranted) {
+            HealthConnectBanner(
+                healthPermissions = uiState.healthPermissions,
+                onActionClick = onHealthConnectAction,
+            )
+        }
+        FitNavHost(
+            navController = navController,
+            uiState = uiState,
+            runsUiState = runsUiState,
+            onAdjustFloorBpm = onAdjustFloorBpm,
+            onAdjustCeilingBpm = onAdjustCeilingBpm,
+            onResetZoneToDefault = onResetZoneToDefault,
+            onSelectRunningStage = onSelectRunningStage,
+            onAdjustWeeklyGoal = onAdjustWeeklyGoal,
+            onHealthConnectAction = onHealthConnectAction,
+            onLaunchNrc = onLaunchNrc,
+            onSyncRuns = onSyncRuns,
+            onSaveRunAnnotation = onSaveRunAnnotation,
+            modifier = Modifier.weight(CONTENT_FILL_WEIGHT),
+        )
+    }
+}
+
+/**
+ * Persistent Material 3 bottom navigation bar rendering all four [TopLevelTab] entries.
+ *
+ * @param currentRoute Currently active Navigation Compose destination route.
+ * @param onSelectTab Callback invoked when the user taps a bottom navigation item.
+ */
+@Composable
+private fun FitBottomNavigationBar(
+    currentRoute: String,
+    onSelectTab: (TopLevelTab) -> Unit,
+) {
+    NavigationBar {
+        TopLevelTab.entries.forEach { tab ->
+            NavigationBarItem(
+                selected = currentRoute == tab.route,
+                onClick = { onSelectTab(tab) },
+                icon = {
+                    Icon(
+                        imageVector = resolveTabIcon(tab),
+                        contentDescription = tab.label,
+                    )
+                },
+                label = { Text(text = tab.label) },
+                modifier = Modifier.testTag("nav_${tab.route}"),
+            )
+        }
+    }
+}
+
+/**
+ * Maps each [TopLevelTab] to a deterministic icon included in `material-icons-core`.
+ *
+ * @param tab Target [TopLevelTab] destination.
+ * @return Corresponding [ImageVector] icon.
+ */
+private fun resolveTabIcon(tab: TopLevelTab): ImageVector {
+    return when (tab) {
+        TopLevelTab.TODAY -> Icons.Default.Home
+        TopLevelTab.RUNS -> Icons.Default.PlayArrow
+        TopLevelTab.STRENGTH -> Icons.Default.Star
+        TopLevelTab.SETTINGS -> Icons.Default.Settings
+    }
+}
+
+/**
+ * Compact top banner displayed whenever required Health Connect permissions are incomplete.
+ *
+ * @param healthPermissions Current [HealthPermissionState] driving message and CTA label.
+ * @param onActionClick Callback invoked when `"hc_banner_action"` is pressed.
+ * @param modifier Optional [Modifier] applied to the banner surface.
+ */
+@Composable
+fun HealthConnectBanner(
+    healthPermissions: HealthPermissionState,
+    onActionClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(BannerCornerRadius),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = BannerHorizontalMargin, vertical = BannerVerticalMargin)
+            .testTag("hc_banner"),
+    ) {
+        Row(
+            modifier = Modifier.padding(BannerInnerPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(BannerItemSpacing),
+        ) {
+            Icon(imageVector = Icons.Default.Warning, contentDescription = null)
+            Text(
+                text = resolveBannerMessage(healthPermissions),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(CONTENT_FILL_WEIGHT),
+            )
+            Button(
+                onClick = onActionClick,
+                contentPadding = PaddingValues(
+                    horizontal = BannerButtonHorizontalPadding,
+                    vertical = BannerButtonVerticalPadding,
+                ),
+                modifier = Modifier.testTag("hc_banner_action"),
+            ) {
+                Text(
+                    text = resolveBannerActionLabel(healthPermissions),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Produces a concise status prompt for [HealthConnectBanner] that fits comfortably on `411dp`.
+ *
+ * @param healthPermissions Current [HealthPermissionState] snapshot.
+ * @return Short banner prompt string.
+ */
+private fun resolveBannerMessage(healthPermissions: HealthPermissionState): String {
+    return when (healthPermissions.availability) {
+        HealthConnectAvailability.UPDATE_REQUIRED ->
+            "Update Health Connect to sync Pixel Watch 3 runs."
+        HealthConnectAvailability.NOT_SUPPORTED ->
+            "Install Health Connect to enable run & strength sync."
+        HealthConnectAvailability.AVAILABLE ->
+            "Grant Health Connect access for Fitbit Zone 2 run sync."
+    }
+}
+
+/**
+ * Produces a short CTA label for the [HealthConnectBanner] action button.
+ *
+ * @param healthPermissions Current [HealthPermissionState] snapshot.
+ * @return Short button label string.
+ */
+private fun resolveBannerActionLabel(healthPermissions: HealthPermissionState): String {
+    return when (healthPermissions.availability) {
+        HealthConnectAvailability.UPDATE_REQUIRED -> "Update"
+        HealthConnectAvailability.NOT_SUPPORTED -> "Install"
+        HealthConnectAvailability.AVAILABLE -> "Grant"
+    }
+}
+
+/**
+ * Navigation graph connecting [TodayScreen], [RunsScreen], [StrengthHubScreen], [SettingsScreen],
+ * and the full-screen [RunDetailScreen] route.
+ *
+ * @param navController Active [NavHostController] managing routes.
+ * @param uiState Current [SettingsUiState] shared across destinations.
+ * @param runsUiState Current [RunsUiState] supplying run history and progression metrics.
+ * @param onAdjustFloorBpm Callback invoked to adjust Zone 2 floor BPM.
+ * @param onAdjustCeilingBpm Callback invoked to adjust Zone 2 ceiling BPM.
+ * @param onResetZoneToDefault Callback invoked to reset Zone 2 bounds to default.
+ * @param onSelectRunningStage Callback invoked to switch [RunningStage].
+ * @param onAdjustWeeklyGoal Callback invoked to adjust weekly session goal.
+ * @param onHealthConnectAction Callback invoked to request permissions or open Health Connect.
+ * @param onLaunchNrc Callback invoked to launch Nike Run Club.
+ * @param onSyncRuns Callback invoked to trigger Health Connect run sync.
+ * @param onSaveRunAnnotation Callback invoked to persist a run tag and qualitative notes.
+ * @param modifier [Modifier] applied to the [NavHost].
+ */
+@Composable
+private fun FitNavHost(
+    navController: NavHostController,
+    uiState: SettingsUiState,
+    runsUiState: RunsUiState,
+    onAdjustFloorBpm: (Int) -> Unit,
+    onAdjustCeilingBpm: (Int) -> Unit,
+    onResetZoneToDefault: () -> Unit,
+    onSelectRunningStage: (RunningStage) -> Unit,
+    onAdjustWeeklyGoal: (Int) -> Unit,
+    onHealthConnectAction: () -> Unit,
+    onLaunchNrc: () -> Unit,
+    onSyncRuns: () -> Unit,
+    onSaveRunAnnotation: (String, RunTag, String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    NavHost(
+        navController = navController,
+        startDestination = TopLevelTab.TODAY.route,
+        modifier = modifier,
+    ) {
+        composable(TopLevelTab.TODAY.route) {
+            TodayDestination(
+                navController = navController,
+                settings = uiState.settings,
+                runsUiState = runsUiState,
+                onLaunchNrc = onLaunchNrc,
+            )
+        }
+        composable(TopLevelTab.RUNS.route) {
+            RunsDestination(
+                navController = navController,
+                uiState = uiState,
+                runsUiState = runsUiState,
+                onSelectRunningStage = onSelectRunningStage,
+                onHealthConnectAction = onHealthConnectAction,
+                onLaunchNrc = onLaunchNrc,
+                onSyncRuns = onSyncRuns,
+            )
+        }
+        composable(TopLevelTab.STRENGTH.route) {
+            StrengthHubScreen()
+        }
+        composable(TopLevelTab.SETTINGS.route) {
+            SettingsDestination(
+                uiState = uiState,
+                onAdjustFloorBpm = onAdjustFloorBpm,
+                onAdjustCeilingBpm = onAdjustCeilingBpm,
+                onResetZoneToDefault = onResetZoneToDefault,
+                onSelectRunningStage = onSelectRunningStage,
+                onAdjustWeeklyGoal = onAdjustWeeklyGoal,
+                onHealthConnectAction = onHealthConnectAction,
+            )
+        }
+        composable(AppRoutes.RUN_DETAIL_PATTERN) { backStackEntry ->
+            RunDetailDestination(
+                backStackEntry = backStackEntry,
+                settings = uiState.settings,
+                analyzedRuns = runsUiState.analyzedRuns,
+                onBackClick = { navController.popBackStack() },
+                onSaveRunAnnotation = onSaveRunAnnotation,
+            )
+        }
+    }
+}
+
+/**
+ * Hosts [SettingsScreen] inside [FitNavHost] and forwards all preference and permission callbacks.
+ *
+ * @param uiState Current [SettingsUiState] snapshot.
+ * @param onAdjustFloorBpm Callback invoked to adjust Zone 2 floor BPM.
+ * @param onAdjustCeilingBpm Callback invoked to adjust Zone 2 ceiling BPM.
+ * @param onResetZoneToDefault Callback invoked to reset Zone 2 bounds to default.
+ * @param onSelectRunningStage Callback invoked to switch [RunningStage].
+ * @param onAdjustWeeklyGoal Callback invoked to adjust weekly session goal.
+ * @param onHealthConnectAction Callback invoked to request permissions or open Health Connect.
+ */
+@Composable
+private fun SettingsDestination(
+    uiState: SettingsUiState,
+    onAdjustFloorBpm: (Int) -> Unit,
+    onAdjustCeilingBpm: (Int) -> Unit,
+    onResetZoneToDefault: () -> Unit,
+    onSelectRunningStage: (RunningStage) -> Unit,
+    onAdjustWeeklyGoal: (Int) -> Unit,
+    onHealthConnectAction: () -> Unit,
+) {
+    SettingsScreen(
+        uiState = uiState,
+        onAdjustFloorBpm = onAdjustFloorBpm,
+        onAdjustCeilingBpm = onAdjustCeilingBpm,
+        onResetZoneToDefault = onResetZoneToDefault,
+        onSelectRunningStage = onSelectRunningStage,
+        onAdjustWeeklyGoal = onAdjustWeeklyGoal,
+        onHealthConnectAction = onHealthConnectAction,
+    )
+}
+
+/**
+ * Hosts [TodayScreen] inside [FitNavHost] and wires tab/detail transitions.
+ *
+ * @param navController Active [NavHostController] executing navigation actions.
+ * @param settings Current [UserSettings] snapshot.
+ * @param runsUiState Current [RunsUiState] supplying weekly run count and latest run.
+ * @param onLaunchNrc Callback invoked when launching Nike Run Club.
+ */
+@Composable
+private fun TodayDestination(
+    navController: NavHostController,
+    settings: UserSettings,
+    runsUiState: RunsUiState,
+    onLaunchNrc: () -> Unit,
+) {
+    TodayScreen(
+        settings = settings,
+        onNavigateToRuns = { navigateToTopLevelTab(navController, TopLevelTab.RUNS) },
+        onNavigateToStrength = { navigateToTopLevelTab(navController, TopLevelTab.STRENGTH) },
+        completedWorkoutsThisWeek = runsUiState.currentWeekRunCount,
+        latestRun = runsUiState.latestRun,
+        onLaunchNrc = onLaunchNrc,
+        onOpenRunDetail = { sessionId -> navigateToRunDetail(navController, sessionId) },
+    )
+}
+
+/**
+ * Hosts [RunsScreen] inside [FitNavHost] and wires stage, sync, NRC, and detail actions.
+ *
+ * @param navController Active [NavHostController] executing navigation actions.
+ * @param uiState Current [SettingsUiState] snapshot.
+ * @param runsUiState Current [RunsUiState] snapshot.
+ * @param onSelectRunningStage Callback invoked when toggling [RunningStage].
+ * @param onHealthConnectAction Callback invoked from the Health Connect readiness CTA.
+ * @param onLaunchNrc Callback invoked when launching Nike Run Club.
+ * @param onSyncRuns Callback invoked when tapping `"Sync"`.
+ */
+@Composable
+private fun RunsDestination(
+    navController: NavHostController,
+    uiState: SettingsUiState,
+    runsUiState: RunsUiState,
+    onSelectRunningStage: (RunningStage) -> Unit,
+    onHealthConnectAction: () -> Unit,
+    onLaunchNrc: () -> Unit,
+    onSyncRuns: () -> Unit,
+) {
+    RunsScreen(
+        settings = uiState.settings,
+        healthPermissions = uiState.healthPermissions,
+        onSelectRunningStage = onSelectRunningStage,
+        onHealthConnectAction = onHealthConnectAction,
+        runsUiState = runsUiState,
+        onLaunchNrc = onLaunchNrc,
+        onSyncRuns = onSyncRuns,
+        onOpenRunDetail = { sessionId -> navigateToRunDetail(navController, sessionId) },
+    )
+}
+
+/**
+ * Resolves the target [AnalyzedRun] from [backStackEntry] and renders [RunDetailScreen],
+ * or shows [MissingRunDetailFallback] if the session is no longer present.
+ *
+ * @param backStackEntry Navigation entry carrying [AppRoutes.SESSION_ID_ARG].
+ * @param settings Active [UserSettings] passed to [RunDetailScreen].
+ * @param analyzedRuns Currently loaded list of [AnalyzedRun] items.
+ * @param onBackClick Callback invoked to return to the previous screen.
+ * @param onSaveRunAnnotation Callback invoked with `(sessionId, runTag, notes)` when saving.
+ */
+@Composable
+private fun RunDetailDestination(
+    backStackEntry: NavBackStackEntry,
+    settings: UserSettings,
+    analyzedRuns: List<AnalyzedRun>,
+    onBackClick: () -> Unit,
+    onSaveRunAnnotation: (String, RunTag, String) -> Unit,
+) {
+    val rawArg = backStackEntry.arguments?.getString(AppRoutes.SESSION_ID_ARG)
+    val run = findAnalyzedRun(rawArg, analyzedRuns)
+    if (run == null) {
+        MissingRunDetailFallback(onBackClick = onBackClick)
+        return
+    }
+    RunDetailScreen(
+        run = run,
+        settings = settings,
+        onBackClick = onBackClick,
+        onSaveAnnotation = { tag, notes -> onSaveRunAnnotation(run.sessionId, tag, notes) },
+    )
+}
+
+/**
+ * Fallback view displayed if [RunDetailDestination] cannot match a `sessionId` in memory.
+ *
+ * @param onBackClick Callback invoked when the user taps `"Back"` to pop the detail route.
+ */
+@Composable
+private fun MissingRunDetailFallback(onBackClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(FallbackScreenPadding),
+        verticalArrangement = Arrangement.spacedBy(FallbackItemSpacing, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = "Run session not found.",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Button(onClick = onBackClick) {
+            Text(text = "Back")
+        }
+    }
+}
+
+/**
+ * Matches either the URI-decoded or raw [rawSessionId] route argument against [analyzedRuns].
+ *
+ * @param rawSessionId Route argument extracted from [AppRoutes.SESSION_ID_ARG], if any.
+ * @param analyzedRuns List of synced [AnalyzedRun] items to search.
+ * @return Matching [AnalyzedRun], or `null` when not found.
+ */
+private fun findAnalyzedRun(
+    rawSessionId: String?,
+    analyzedRuns: List<AnalyzedRun>,
+): AnalyzedRun? {
+    if (rawSessionId.isNullOrEmpty()) return null
+    val decodedId = Uri.decode(rawSessionId)
+    return analyzedRuns.firstOrNull { candidate ->
+        candidate.sessionId == decodedId || candidate.sessionId == rawSessionId
+    }
+}
+
+/**
+ * Navigates to [AppRoutes.runDetail] for [sessionId] with single-top semantics.
+ *
+ * @param navController [NavHostController] executing the route push.
+ * @param sessionId Unique Health Connect exercise session identifier.
+ */
+private fun navigateToRunDetail(
+    navController: NavHostController,
+    sessionId: String,
+) {
+    navController.navigate(AppRoutes.runDetail(sessionId)) {
+        launchSingleTop = true
+    }
+}
+
+/**
+ * Navigates to [tab] using single-top semantics and state restoration across bottom tabs.
+ *
+ * @param navController [NavHostController] executing the navigation transition.
+ * @param tab Target [TopLevelTab] destination.
+ */
+private fun navigateToTopLevelTab(
+    navController: NavHostController,
+    tab: TopLevelTab,
+) {
+    navController.navigate(tab.route) {
+        popUpTo(navController.graph.findStartDestination().id) {
+            saveState = true
+        }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
+/**
+ * Light-mode Pixel phone Compose Preview for [FitAppShell] showing the top Health Connect banner.
+ */
+@Preview(
+    name = "Fit App Shell - Light",
+    widthDp = PREVIEW_WIDTH_DP,
+    heightDp = PREVIEW_HEIGHT_DP,
+    showBackground = true,
+)
+@Composable
+private fun FitAppShellLightPreview() {
+    FitTheme(darkTheme = false) {
+        FitAppShell(
+            uiState = SettingsUiState(
+                healthPermissions = HealthPermissionState(
+                    availability = HealthConnectAvailability.AVAILABLE,
+                    grantedPermissions = emptySet(),
+                ),
+            ),
+        )
+    }
+}
+
+/**
+ * Dark-mode Pixel phone Compose Preview for [FitAppShell] when all permissions are granted.
+ */
+@Preview(
+    name = "Fit App Shell - Dark",
+    widthDp = PREVIEW_WIDTH_DP,
+    heightDp = PREVIEW_HEIGHT_DP,
+    showBackground = true,
+)
+@Composable
+private fun FitAppShellDarkPreview() {
+    FitTheme(darkTheme = true) {
+        FitAppShell(
+            uiState = SettingsUiState(
+                healthPermissions = HealthPermissionState(
+                    availability = HealthConnectAvailability.AVAILABLE,
+                    grantedPermissions = HealthConnectPermissions.REQUIRED_PERMISSIONS,
+                ),
+            ),
+        )
+    }
+}

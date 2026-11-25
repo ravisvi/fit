@@ -1,0 +1,1184 @@
+package com.ravi.fit.ui.runs
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.ravi.fit.data.health.HealthConnectAvailability
+import com.ravi.fit.data.health.HealthConnectPermissions
+import com.ravi.fit.data.health.HealthPermissionState
+import com.ravi.fit.data.settings.RunningStage
+import com.ravi.fit.data.settings.UserSettings
+import com.ravi.fit.data.settings.recoveryCeilingBpm
+import com.ravi.fit.domain.aerobic.AnalyzedRun
+import com.ravi.fit.domain.aerobic.BaseBuilderProgress
+import com.ravi.fit.domain.aerobic.CardiacDriftResult
+import com.ravi.fit.domain.aerobic.PolarizationSummary
+import com.ravi.fit.domain.aerobic.RunFormatters
+import com.ravi.fit.domain.aerobic.RunTag
+import com.ravi.fit.domain.aerobic.ZoneBreakdown
+import com.ravi.fit.ui.theme.FitTheme
+
+/** Outer padding around the scrollable Runs screen. */
+private val ScreenPadding = 16.dp
+
+/** Vertical gap between top-level sections on the Runs screen. */
+private val SectionSpacing = 12.dp
+
+/** Internal padding inside Runs cards. */
+private val CardPadding = 14.dp
+
+/** Vertical spacing between items inside a card. */
+private val CardInnerSpacing = 8.dp
+
+/** Compact vertical gap between paired titles and captions. */
+private val CompactSpacing = 4.dp
+
+/** Spacing between inline stage toggle buttons, pills, and icons. */
+private val InlineSpacing = 8.dp
+
+/** Horizontal padding inside header stage toggle buttons. */
+private val ToggleHorizontalPadding = 10.dp
+
+/** Vertical padding inside header stage toggle buttons. */
+private val ToggleVerticalPadding = 10.dp
+
+/** Corner radius for tag and deload status pills. */
+private val PillCornerRadius = 16.dp
+
+/** Horizontal padding inside compact status and tag pills. */
+private val PillHorizontalPadding = 10.dp
+
+/** Vertical padding inside compact status and tag pills. */
+private val PillVerticalPadding = 4.dp
+
+/** Equal width weight for side-by-side buttons and metric cards. */
+private const val HALF_ROW_WEIGHT = 1f
+
+/** Full width weight for flexible header titles in horizontal rows. */
+private const val TITLE_FILL_WEIGHT = 1f
+
+/** Minimum clamped progress value for linear progress indicators. */
+private const val MIN_PROGRESS = 0f
+
+/** Maximum clamped progress value for linear progress indicators. */
+private const val MAX_PROGRESS = 1f
+
+/** Percentage divisor converting `0..100` integer percents into `0f..1f` ratios. */
+private const val PERCENT_DIVISOR = 100f
+
+/** Pixel phone viewport width in dp used by Compose Previews. */
+private const val PREVIEW_WIDTH_DP = 411
+
+/** Pixel phone viewport height in dp used by Compose Previews. */
+private const val PREVIEW_HEIGHT_DP = 891
+
+/** Sample run timestamp (`2026-11-24T14:30:00Z`) for Compose Previews. */
+private const val PREVIEW_RUN_ONE_START_MILLIS = 1_795_530_600_000L
+
+/** Sample earlier run timestamp (`2026-11-21T15:00:00Z`) for Compose Previews. */
+private const val PREVIEW_RUN_TWO_START_MILLIS = 1_795_273_200_000L
+
+/** Sample 42-minute duration in seconds for Preview Run 1. */
+private const val PREVIEW_RUN_ONE_DURATION_SECONDS = 2_520L
+
+/** Sample 6,250-meter distance for Preview Run 1. */
+private const val PREVIEW_RUN_ONE_DISTANCE_METERS = 6_250.0
+
+/** Sample 403 sec/km (`6:43 /km`) pace for Preview Run 1. */
+private const val PREVIEW_RUN_ONE_PACE_SEC_PER_KM = 403
+
+/** Sample average heart rate in BPM for Preview Run 1. */
+private const val PREVIEW_RUN_ONE_AVG_BPM = 136
+
+/** Sample peak heart rate in BPM for Preview Run 1. */
+private const val PREVIEW_RUN_ONE_MAX_BPM = 143
+
+/** Sample below-zone seconds for Preview Run 1. */
+private const val PREVIEW_RUN_ONE_BELOW_SEC = 180L
+
+/** Sample in-Zone-2 seconds for Preview Run 1. */
+private const val PREVIEW_RUN_ONE_IN_ZONE_SEC = 2_220L
+
+/** Sample above-zone seconds for Preview Run 1. */
+private const val PREVIEW_RUN_ONE_ABOVE_SEC = 120L
+
+/** Sample Efficiency Factor for Preview Run 1. */
+private const val PREVIEW_RUN_ONE_EF = 1.09
+
+/** Sample first-half Efficiency Factor for Preview Run 1 cardiac drift. */
+private const val PREVIEW_RUN_ONE_FIRST_EF = 1.11
+
+/** Sample second-half Efficiency Factor for Preview Run 1 cardiac drift. */
+private const val PREVIEW_RUN_ONE_SECOND_EF = 1.07
+
+/** Sample first-half average BPM for Preview Run 1 cardiac drift. */
+private const val PREVIEW_RUN_ONE_FIRST_BPM = 134
+
+/** Sample second-half average BPM for Preview Run 1 cardiac drift. */
+private const val PREVIEW_RUN_ONE_SECOND_BPM = 138
+
+/** Sample cardiac drift percentage for Preview Run 1. */
+private const val PREVIEW_RUN_ONE_DRIFT_PERCENT = 3.6
+
+/** Sample 28-minute duration in seconds for Preview Run 2. */
+private const val PREVIEW_RUN_TWO_DURATION_SECONDS = 1_680L
+
+/** Sample 4,800-meter distance for Preview Run 2. */
+private const val PREVIEW_RUN_TWO_DISTANCE_METERS = 4_800.0
+
+/** Sample 350 sec/km (`5:50 /km`) pace for Preview Run 2. */
+private const val PREVIEW_RUN_TWO_PACE_SEC_PER_KM = 350
+
+/** Sample average heart rate in BPM for Preview Run 2. */
+private const val PREVIEW_RUN_TWO_AVG_BPM = 161
+
+/** Sample peak heart rate in BPM for Preview Run 2. */
+private const val PREVIEW_RUN_TWO_MAX_BPM = 176
+
+/** Sample below-zone seconds for Preview Run 2. */
+private const val PREVIEW_RUN_TWO_BELOW_SEC = 120L
+
+/** Sample in-Zone-2 seconds for Preview Run 2. */
+private const val PREVIEW_RUN_TWO_IN_ZONE_SEC = 360L
+
+/** Sample above-zone seconds for Preview Run 2. */
+private const val PREVIEW_RUN_TWO_ABOVE_SEC = 1_200L
+
+/** Sample Efficiency Factor for Preview Run 2. */
+private const val PREVIEW_RUN_TWO_EF = 1.06
+
+/** Sample longest Zone 2 streak in minutes for Base-Builder preview. */
+private const val PREVIEW_LONGEST_Z2_MINUTES = 42
+
+/** Sample suggested next long run in minutes for Base-Builder preview. */
+private const val PREVIEW_NEXT_LONG_RUN_MINUTES = 46
+
+/** Sample weekly Zone 2 minutes for Base-Builder preview. */
+private const val PREVIEW_WEEKLY_Z2_MINUTES = 80
+
+/** Sample weekly easy minutes for NRC 80/20 preview. */
+private const val PREVIEW_EASY_MINUTES = 92
+
+/** Sample weekly hard minutes for NRC 80/20 preview. */
+private const val PREVIEW_HARD_MINUTES = 23
+
+/** Sample weekly easy percentage for NRC 80/20 preview. */
+private const val PREVIEW_EASY_PERCENT = 80
+
+/** Sample weekly hard percentage for NRC 80/20 preview. */
+private const val PREVIEW_HARD_PERCENT = 20
+
+/** Sample weekly run count for Compose Previews. */
+private const val PREVIEW_WEEK_RUN_COUNT = 2
+
+/**
+ * Runs hub combining the two-stage mode toggle (`1. Base → 60m Z2` vs. `2. NRC Plan Mode`),
+ * active Zone 2 target window, stage progression hero card, Efficiency Factor & Cardiac Drift
+ * summary tiles, 1-tap Nike Run Club launchpad, and synced Fitbit Health Connect run feed.
+ *
+ * @param settings Current [UserSettings] governing Zone 2 BPM bounds and [RunningStage].
+ * @param healthPermissions Current [HealthPermissionState] for Fitbit Exercise Health Connect sync.
+ * @param onSelectRunningStage Callback invoked when the user switches running stage from the header.
+ * @param onHealthConnectAction Callback invoked when the user taps the Health Connect action button.
+ * @param runsUiState Reactive [RunsUiState] containing analyzed runs and progression summaries.
+ * @param onLaunchNrc Callback invoked when the user taps `"Open Nike Run Club"`.
+ * @param onSyncRuns Callback invoked when the user taps `"Sync"` to refresh Health Connect runs.
+ * @param onOpenRunDetail Callback invoked with a `sessionId` when a synced run card is tapped.
+ * @param modifier Optional [Modifier] applied to the scrollable root container.
+ */
+@Composable
+fun RunsScreen(
+    settings: UserSettings,
+    healthPermissions: HealthPermissionState,
+    onSelectRunningStage: (RunningStage) -> Unit,
+    onHealthConnectAction: () -> Unit,
+    runsUiState: RunsUiState = RunsUiState(),
+    onLaunchNrc: () -> Unit = {},
+    onSyncRuns: () -> Unit = {},
+    onOpenRunDetail: (String) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(ScreenPadding),
+        verticalArrangement = Arrangement.spacedBy(SectionSpacing),
+    ) {
+        RunsHeaderSection(
+            activeStage = settings.runningStage,
+            onSelectRunningStage = onSelectRunningStage,
+        )
+        Zone2TargetRunCard(settings = settings)
+        StageHeroProgressCard(
+            runningStage = settings.runningStage,
+            runsUiState = runsUiState,
+        )
+        AerobicMetricsSummaryRow(runsUiState = runsUiState)
+        FitbitSyncStatusCard(
+            healthPermissions = healthPermissions,
+            onHealthConnectAction = onHealthConnectAction,
+        )
+        NrcLaunchpadCard(
+            settings = settings,
+            onLaunchNrc = onLaunchNrc,
+        )
+        SyncedFitbitRunsSection(
+            runsUiState = runsUiState,
+            onSyncRuns = onSyncRuns,
+            onOpenRunDetail = onOpenRunDetail,
+        )
+    }
+}
+
+/**
+ * Runs screen title paired with an inline two-stage mode toggle bar.
+ *
+ * @param activeStage Currently persisted [RunningStage].
+ * @param onSelectRunningStage Callback invoked when either stage toggle button is tapped.
+ */
+@Composable
+private fun RunsHeaderSection(
+    activeStage: RunningStage,
+    onSelectRunningStage: (RunningStage) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(CardInnerSpacing)) {
+        Column(verticalArrangement = Arrangement.spacedBy(CompactSpacing)) {
+            Text(
+                text = "Runs",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = "Two-Stage Aerobic Engine • Fitbit Watch Sensor + NRC Audio",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        RunningStageHeaderToggle(
+            activeStage = activeStage,
+            onSelectRunningStage = onSelectRunningStage,
+        )
+    }
+}
+
+/**
+ * Two-option segmented row letting the user toggle between `1. Base → 60m Z2` and `2. NRC Plan Mode`.
+ *
+ * @param activeStage Currently selected [RunningStage].
+ * @param onSelectRunningStage Callback invoked when a stage button is clicked.
+ */
+@Composable
+private fun RunningStageHeaderToggle(
+    activeStage: RunningStage,
+    onSelectRunningStage: (RunningStage) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+    ) {
+        StageToggleOptionButton(
+            label = "1. Base → 60m Z2",
+            selected = activeStage == RunningStage.BASE_BUILDER_60M,
+            testTag = "runs_stage_base",
+            onClick = { onSelectRunningStage(RunningStage.BASE_BUILDER_60M) },
+            modifier = Modifier.weight(HALF_ROW_WEIGHT),
+        )
+        StageToggleOptionButton(
+            label = "2. NRC Plan Mode",
+            selected = activeStage == RunningStage.NRC_PLAN_LOG,
+            testTag = "runs_stage_nrc",
+            onClick = { onSelectRunningStage(RunningStage.NRC_PLAN_LOG) },
+            modifier = Modifier.weight(HALF_ROW_WEIGHT),
+        )
+    }
+}
+
+/**
+ * Individual stage toggle button styled as filled when active and outlined when inactive.
+ *
+ * @param label Concise stage label (`"1. Base → 60m Z2"` or `"2. NRC Plan Mode"`).
+ * @param selected Whether this stage is currently active.
+ * @param testTag Deterministic Compose UI test tag.
+ * @param onClick Callback invoked when tapped.
+ * @param modifier [Modifier] controlling row weight and sizing.
+ */
+@Composable
+private fun StageToggleOptionButton(
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val buttonPadding = PaddingValues(
+        horizontal = ToggleHorizontalPadding,
+        vertical = ToggleVerticalPadding,
+    )
+    if (selected) {
+        Button(
+            onClick = onClick,
+            contentPadding = buttonPadding,
+            modifier = modifier.testTag(testTag),
+        ) {
+            Text(text = label, style = MaterialTheme.typography.labelLarge)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            contentPadding = buttonPadding,
+            modifier = modifier.testTag(testTag),
+        ) {
+            Text(text = label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+/**
+ * Card highlighting the active Zone 2 BPM window and stage-specific physiological focus.
+ *
+ * @param settings Current [UserSettings] containing Zone 2 bounds and [RunningStage].
+ */
+@Composable
+private fun Zone2TargetRunCard(settings: UserSettings) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            Text(
+                text = "Zone 2 Aerobic Target",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            Text(
+                text = "${settings.zone2FloorBpm}–${settings.zone2CeilingBpm} BPM",
+                style = MaterialTheme.typography.headlineLarge,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            Text(
+                text = formatStageCoachingFocus(settings),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+    }
+}
+
+/**
+ * Builds the coaching guidance copy tailored to [settings].
+ *
+ * @param settings Current [UserSettings] snapshot.
+ * @return Stage-specific aerobic coaching explanation string.
+ */
+private fun formatStageCoachingFocus(settings: UserSettings): String {
+    val recoveryCap = recoveryCeilingBpm(settings)
+    return when (settings.runningStage) {
+        RunningStage.BASE_BUILDER_60M ->
+            "Goal: Reach 60 continuous minutes in Zone 2 with < 5% Pa:HR cardiac drift. " +
+                "Post-heavy-legs recovery ceiling: $recoveryCap BPM."
+        RunningStage.NRC_PLAN_LOG ->
+            "Goal: Pair NRC Guided Runs with 80/20 polarization (~80% easy Zone 1–2, ~20% speed/tempo) " +
+                "while tracking Efficiency Factor."
+    }
+}
+
+/**
+ * Dispatches the Stage Hero Progress Card based on [runningStage].
+ *
+ * @param runningStage Active [RunningStage] mode selected by the athlete.
+ * @param runsUiState Current [RunsUiState] supplying Base-Builder or 80/20 metrics.
+ */
+@Composable
+private fun StageHeroProgressCard(
+    runningStage: RunningStage,
+    runsUiState: RunsUiState,
+) {
+    when (runningStage) {
+        RunningStage.BASE_BUILDER_60M -> BaseBuilderMilestoneCard(
+            progress = runsUiState.baseBuilderProgress,
+        )
+        RunningStage.NRC_PLAN_LOG -> NrcPolarizationCard(
+            summary = runsUiState.polarizationSummary,
+        )
+    }
+}
+
+/**
+ * Stage A hero card displaying 60-minute continuous Zone 2 milestone progress and next long-run guidance.
+ *
+ * @param progress Current [BaseBuilderProgress] snapshot.
+ */
+@Composable
+private fun BaseBuilderMilestoneCard(progress: BaseBuilderProgress) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            BaseBuilderHeaderRow(progress = progress)
+            Text(
+                text = "${progress.longestZone2Minutes} / ${progress.milestoneTargetMinutes} min",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            LinearProgressIndicator(
+                progress = { computeMilestoneProgress(progress) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            BaseBuilderGuidanceFooter(progress = progress)
+        }
+    }
+}
+
+/**
+ * Title row inside [BaseBuilderMilestoneCard] with optional deload or milestone status pill.
+ *
+ * @param progress Current [BaseBuilderProgress] snapshot.
+ */
+@Composable
+private fun BaseBuilderHeaderRow(progress: BaseBuilderProgress) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+    ) {
+        Text(
+            text = "60-Min Continuous Zone 2",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(TITLE_FILL_WEIGHT),
+        )
+        if (progress.isMilestoneUnlocked) {
+            StatusPill(label = "Unlocked")
+        } else if (progress.isDeloadWeek) {
+            StatusPill(label = "Deload Week")
+        }
+    }
+}
+
+/**
+ * Footer lines inside [BaseBuilderMilestoneCard] showing next long-run suggestion and weekly Z2 volume.
+ *
+ * @param progress Current [BaseBuilderProgress] snapshot.
+ */
+@Composable
+private fun BaseBuilderGuidanceFooter(progress: BaseBuilderProgress) {
+    Column(verticalArrangement = Arrangement.spacedBy(CompactSpacing)) {
+        Text(
+            text = "Suggested next long run: ${progress.suggestedNextLongRunMinutes} min",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        if (progress.isDeloadWeek) {
+            Text(
+                text = "Deload week active: -20% long-run volume to shed cumulative fatigue.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary,
+            )
+        }
+        Text(
+            text = "This week: ${progress.currentWeekZone2Minutes} Zone 2 min",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * Computes clamped `0f..1f` progress toward the 60-minute continuous Zone 2 milestone.
+ *
+ * @param progress Current [BaseBuilderProgress] snapshot.
+ * @return Clamped progress fraction between [MIN_PROGRESS] and [MAX_PROGRESS].
+ */
+private fun computeMilestoneProgress(progress: BaseBuilderProgress): Float {
+    if (progress.milestoneTargetMinutes <= 0) return MIN_PROGRESS
+    return (progress.longestZone2Minutes.toFloat() / progress.milestoneTargetMinutes.toFloat())
+        .coerceIn(MIN_PROGRESS, MAX_PROGRESS)
+}
+
+/**
+ * Stage B hero card displaying weekly NRC 80/20 easy-vs-hard intensity distribution.
+ *
+ * @param summary Current [PolarizationSummary] snapshot for the ISO week.
+ */
+@Composable
+private fun NrcPolarizationCard(summary: PolarizationSummary) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            Text(
+                text = "NRC Plan 80/20 Balance",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = "${summary.easyPercent}% Easy / ${summary.hardPercent}% Hard",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            LinearProgressIndicator(
+                progress = { (summary.easyPercent / PERCENT_DIVISOR).coerceIn(MIN_PROGRESS, MAX_PROGRESS) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = "${summary.easyMinutes} min Easy • ${summary.hardMinutes} min Hard this week",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = formatPolarizationStatus(summary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * Formats the coaching status caption for [NrcPolarizationCard] based on [summary].
+ *
+ * @param summary Weekly [PolarizationSummary] snapshot.
+ * @return Human-readable 80/20 intensity status string.
+ */
+private fun formatPolarizationStatus(summary: PolarizationSummary): String {
+    val totalMinutes = summary.easyMinutes + summary.hardMinutes
+    if (totalMinutes <= 0) {
+        return "Sync a run this week to track your 80/20 easy-to-speed balance."
+    }
+    if (summary.isOnTarget8020) {
+        return "On 80/20 target: aerobic easy volume is protecting recovery."
+    }
+    return "Hard share elevated: make your next session Easy Z2 or Recovery."
+}
+
+/**
+ * Side-by-side equal-weight summary tiles for Efficiency Factor (Z2 Pace) and Cardiac Drift.
+ *
+ * @param runsUiState Current [RunsUiState] providing formatted latest-run aerobic labels.
+ */
+@Composable
+private fun AerobicMetricsSummaryRow(runsUiState: RunsUiState) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+    ) {
+        AerobicMetricTile(
+            title = "Efficiency (Z2 Pace)",
+            primaryValue = runsUiState.latestZone2PaceLabel,
+            subtitle = "EF ${runsUiState.latestEfficiencyFactorLabel}",
+            modifier = Modifier.weight(HALF_ROW_WEIGHT),
+        )
+        AerobicMetricTile(
+            title = "Cardiac Drift",
+            primaryValue = runsUiState.latestDriftLabel,
+            subtitle = formatDriftStabilitySubtitle(runsUiState.latestRun?.cardiacDrift),
+            modifier = Modifier.weight(HALF_ROW_WEIGHT),
+        )
+    }
+}
+
+/**
+ * Compact metric summary card displaying a physiological KPI label, headline value, and subtitle.
+ *
+ * @param title Short metric category heading.
+ * @param primaryValue Prominent formatted metric value.
+ * @param subtitle Supporting context or stability threshold note.
+ * @param modifier [Modifier] controlling row weight and layout sizing.
+ */
+@Composable
+private fun AerobicMetricTile(
+    title: String,
+    primaryValue: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardPadding),
+            verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = primaryValue,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * Formats the stability subtitle under the Cardiac Drift metric tile.
+ *
+ * @param cardiacDrift Latest run's [CardiacDriftResult], or `null` when unavailable.
+ * @return Concise aerobic decoupling interpretation string.
+ */
+private fun formatDriftStabilitySubtitle(cardiacDrift: CardiacDriftResult?): String {
+    if (cardiacDrift == null) {
+        return "Needs >= 20m steady HR"
+    }
+    return if (cardiacDrift.isAerobicallyStable) {
+        "Stable (< 5% Pa:HR)"
+    } else {
+        "Elevated (>= 5% Pa:HR)"
+    }
+}
+
+/**
+ * Card displaying Fitbit Exercise -> Android Health Connect sync readiness for run ingestion.
+ *
+ * @param healthPermissions Current [HealthPermissionState] snapshot.
+ * @param onHealthConnectAction Callback invoked when the user taps the permission/settings CTA.
+ */
+@Composable
+private fun FitbitSyncStatusCard(
+    healthPermissions: HealthPermissionState,
+    onHealthConnectAction: () -> Unit,
+) {
+    val isReady = healthPermissions.allPermissionsGranted
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            FitbitSyncHeaderRow(isReady = isReady)
+            Text(
+                text = formatFitbitSyncDetail(healthPermissions),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!isReady) {
+                Button(
+                    onClick = onHealthConnectAction,
+                    modifier = Modifier.fillMaxWidth().testTag("runs_hc_action_button"),
+                ) {
+                    Text(text = "Connect Health Connect")
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Title row inside [FitbitSyncStatusCard] indicating whether Fitbit run sync is active.
+ *
+ * @param isReady Whether all required Health Connect permissions are currently granted.
+ */
+@Composable
+private fun FitbitSyncHeaderRow(isReady: Boolean) {
+    val statusIcon = if (isReady) Icons.Default.Check else Icons.Default.Warning
+    val title = if (isReady) {
+        "Fitbit Health Connect Sync Ready"
+    } else {
+        "Fitbit Sync Needs Permissions"
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+    ) {
+        Icon(imageVector = statusIcon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Text(text = title, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/**
+ * Formats the detailed Health Connect sync explanation for [FitbitSyncStatusCard].
+ *
+ * @param healthPermissions Current [HealthPermissionState] snapshot.
+ * @return Human-readable status description for Fitbit Exercise run sync.
+ */
+private fun formatFitbitSyncDetail(healthPermissions: HealthPermissionState): String {
+    return when {
+        healthPermissions.availability == HealthConnectAvailability.UPDATE_REQUIRED ->
+            "Update Android Health Connect from Google Play to import Pixel Watch 3 runs."
+        healthPermissions.availability == HealthConnectAvailability.NOT_SUPPORTED ->
+            "Android Health Connect is not yet installed or supported on this device."
+        healthPermissions.allPermissionsGranted ->
+            "Pixel Watch 3 runs recorded in Fitbit Exercise sync Exercise, 1 Hz Heart Rate, Speed, and Distance automatically."
+        else ->
+            "Grant Health Connect read permissions (${healthPermissions.grantedPermissions.size}/${healthPermissions.requiredPermissions.size} granted) to analyze Fitbit Zone 2 runs."
+    }
+}
+
+/**
+ * 1-tap Nike Run Club audio companion launchpad paired with the Pixel Watch 3 pre-run checklist.
+ *
+ * @param settings Active [UserSettings] supplying the athlete's Zone 2 floor and ceiling BPM.
+ * @param onLaunchNrc Callback invoked when `"Open Nike Run Club"` is pressed.
+ */
+@Composable
+private fun NrcLaunchpadCard(
+    settings: UserSettings,
+    onLaunchNrc: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            Text(
+                text = "1-Tap Nike Run Club Launchpad",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            Text(
+                text = "Fitbit Run · Custom Zone ${settings.zone2FloorBpm}–${settings.zone2CeilingBpm} BPM · Voice Cues OFF",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            Button(
+                onClick = onLaunchNrc,
+                modifier = Modifier.fillMaxWidth().testTag("runs_open_nrc_button"),
+            ) {
+                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null)
+                Spacer(modifier = Modifier.width(InlineSpacing))
+                Text(text = "Open Nike Run Club")
+            }
+        }
+    }
+}
+
+/**
+ * Section listing synced Health Connect runs with a manual `"Sync"` trigger, error banner, and empty state.
+ *
+ * @param runsUiState Current [RunsUiState] containing [AnalyzedRun] items and sync state.
+ * @param onSyncRuns Callback invoked when `"runs_sync_button"` is tapped.
+ * @param onOpenRunDetail Callback invoked with a run's `sessionId` when its summary card is tapped.
+ */
+@Composable
+private fun SyncedFitbitRunsSection(
+    runsUiState: RunsUiState,
+    onSyncRuns: () -> Unit,
+    onOpenRunDetail: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(CardInnerSpacing)) {
+        SyncedRunsHeaderRow(
+            isSyncing = runsUiState.isSyncing,
+            onSyncRuns = onSyncRuns,
+        )
+        if (runsUiState.syncErrorMessage != null) {
+            SyncErrorNoteCard(errorMessage = runsUiState.syncErrorMessage)
+        }
+        if (runsUiState.analyzedRuns.isEmpty()) {
+            EmptySyncedRunsCard()
+        } else {
+            runsUiState.analyzedRuns.forEach { run ->
+                SyncedRunSummaryCard(
+                    run = run,
+                    onClick = { onOpenRunDetail(run.sessionId) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Header row for [SyncedFitbitRunsSection] pairing `"Synced Fitbit Runs"` with the `"Sync"` button.
+ *
+ * @param isSyncing Whether a Health Connect run query is currently in progress.
+ * @param onSyncRuns Callback invoked when `"runs_sync_button"` is pressed.
+ */
+@Composable
+private fun SyncedRunsHeaderRow(
+    isSyncing: Boolean,
+    onSyncRuns: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(CompactSpacing)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+        ) {
+            Text(
+                text = "Synced Fitbit Runs",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.weight(TITLE_FILL_WEIGHT),
+            )
+            OutlinedButton(
+                onClick = onSyncRuns,
+                modifier = Modifier.testTag("runs_sync_button"),
+            ) {
+                Text(text = "Sync")
+            }
+        }
+        if (isSyncing) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/**
+ * Compact error card shown when [RunsUiState.syncErrorMessage] is non-null.
+ *
+ * @param errorMessage Human-readable Health Connect sync error message.
+ */
+@Composable
+private fun SyncErrorNoteCard(errorMessage: String) {
+    Surface(
+        shape = RoundedCornerShape(PillCornerRadius),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(CardPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+        ) {
+            Icon(imageVector = Icons.Default.Warning, contentDescription = null)
+            Text(text = errorMessage, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/**
+ * Placeholder card rendered when no Health Connect running sessions have been synced yet.
+ */
+@Composable
+private fun EmptySyncedRunsCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardPadding),
+            verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+        ) {
+            Text(
+                text = "No synced Fitbit runs yet",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "Record a run in Fitbit Exercise on Pixel Watch 3, then tap Sync to analyze Zone 2 time, Efficiency Factor, and Cardiac Drift.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * Clickable run summary card displaying title, date, tag pill, duration, distance, Avg HR, Zone 2 %, and drift %.
+ *
+ * @param run Analyzed [AnalyzedRun] model to render.
+ * @param onClick Callback invoked when the card is tapped to open Run Detail.
+ */
+@Composable
+private fun SyncedRunSummaryCard(
+    run: AnalyzedRun,
+    onClick: () -> Unit,
+) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("run_card_${run.sessionId}"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            SyncedRunTitleRow(run = run)
+            Text(
+                text = formatRunPrimaryMetricsLine(run),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = formatRunAerobicMetricsLine(run),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * Top row of [SyncedRunSummaryCard] pairing the run title and date with its [RunTag] pill.
+ *
+ * @param run Analyzed [AnalyzedRun] supplying title, start timestamp, and tag.
+ */
+@Composable
+private fun SyncedRunTitleRow(run: AnalyzedRun) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+    ) {
+        Column(
+            modifier = Modifier.weight(TITLE_FILL_WEIGHT),
+            verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+        ) {
+            Text(
+                text = run.displayTitle,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = RunFormatters.formatRunDateLabel(run.startTimeEpochMillis),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        StatusPill(label = run.runTag.displayLabel)
+    }
+}
+
+/**
+ * Compact rounded pill used for [RunTag] labels and milestone/deload badges.
+ *
+ * @param label Short text rendered inside the pill.
+ */
+@Composable
+private fun StatusPill(label: String) {
+    Surface(
+        shape = RoundedCornerShape(PillCornerRadius),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(
+                horizontal = PillHorizontalPadding,
+                vertical = PillVerticalPadding,
+            ),
+        )
+    }
+}
+
+/**
+ * Formats duration, distance, and average heart rate into a concise summary line for [SyncedRunSummaryCard].
+ *
+ * @param run [AnalyzedRun] to summarize.
+ * @return Formatted `"duration • distance • avg HR"` string.
+ */
+private fun formatRunPrimaryMetricsLine(run: AnalyzedRun): String {
+    val duration = RunFormatters.formatDuration(run.durationSeconds)
+    val distance = RunFormatters.formatDistanceKm(run.distanceMeters)
+    val avgHr = run.avgHeartRateBpm?.let { bpm -> "$bpm BPM" } ?: "-- BPM"
+    return "$duration • $distance • Avg $avgHr"
+}
+
+/**
+ * Formats Zone 2 adherence percentage and optional cardiac drift percentage for [SyncedRunSummaryCard].
+ *
+ * @param run [AnalyzedRun] to summarize.
+ * @return Formatted Zone 2 `%` and Pa:HR drift `%` string.
+ */
+private fun formatRunAerobicMetricsLine(run: AnalyzedRun): String {
+    val zone2Label = "${run.zoneBreakdown.inZone2Percent}% Zone 2"
+    val drift = run.cardiacDrift ?: return zone2Label
+    val driftLabel = RunFormatters.formatDriftPercent(drift.driftPercent)
+    return "$zone2Label • Drift $driftLabel"
+}
+
+/**
+ * Builds sample [AnalyzedRun] items used by light and dark Compose Previews.
+ *
+ * @return Two representative [AnalyzedRun] records with complete telemetry.
+ */
+private fun buildPreviewRuns(): List<AnalyzedRun> {
+    return listOf(buildPreviewEasyRun(), buildPreviewSpeedRun())
+}
+
+/**
+ * Constructs a steady Zone 2 [AnalyzedRun] sample for Compose Previews.
+ *
+ * @return Sample easy aerobic [AnalyzedRun].
+ */
+private fun buildPreviewEasyRun(): AnalyzedRun = AnalyzedRun(
+    sessionId = "preview_z2_run",
+    displayTitle = "Morning Aerobic Run",
+    startTimeEpochMillis = PREVIEW_RUN_ONE_START_MILLIS,
+    durationSeconds = PREVIEW_RUN_ONE_DURATION_SECONDS,
+    distanceMeters = PREVIEW_RUN_ONE_DISTANCE_METERS,
+    avgPaceSecondsPerKm = PREVIEW_RUN_ONE_PACE_SEC_PER_KM,
+    avgHeartRateBpm = PREVIEW_RUN_ONE_AVG_BPM,
+    maxHeartRateBpm = PREVIEW_RUN_ONE_MAX_BPM,
+    zoneBreakdown = ZoneBreakdown(
+        belowZoneSeconds = PREVIEW_RUN_ONE_BELOW_SEC,
+        inZone2Seconds = PREVIEW_RUN_ONE_IN_ZONE_SEC,
+        aboveZoneSeconds = PREVIEW_RUN_ONE_ABOVE_SEC,
+    ),
+    efficiencyFactor = PREVIEW_RUN_ONE_EF,
+    cardiacDrift = buildPreviewEasyRunDrift(),
+    longestContinuousZone2Seconds = PREVIEW_RUN_ONE_IN_ZONE_SEC,
+    runTag = RunTag.EASY_Z2,
+    notes = "Relaxed nasal breathing alongside NRC Easy Run.",
+)
+
+/**
+ * Constructs a stable [CardiacDriftResult] sample for [buildPreviewEasyRun].
+ *
+ * @return Sample [CardiacDriftResult] with `< 5%` decoupling.
+ */
+private fun buildPreviewEasyRunDrift(): CardiacDriftResult = CardiacDriftResult(
+    firstHalfEf = PREVIEW_RUN_ONE_FIRST_EF,
+    secondHalfEf = PREVIEW_RUN_ONE_SECOND_EF,
+    firstHalfAvgBpm = PREVIEW_RUN_ONE_FIRST_BPM,
+    secondHalfAvgBpm = PREVIEW_RUN_ONE_SECOND_BPM,
+    firstHalfPaceSecondsPerKm = PREVIEW_RUN_ONE_PACE_SEC_PER_KM,
+    secondHalfPaceSecondsPerKm = PREVIEW_RUN_ONE_PACE_SEC_PER_KM,
+    driftPercent = PREVIEW_RUN_ONE_DRIFT_PERCENT,
+    isAerobicallyStable = true,
+)
+
+/**
+ * Constructs a high-intensity NRC speed [AnalyzedRun] sample for Compose Previews.
+ *
+ * @return Sample speed-interval [AnalyzedRun].
+ */
+private fun buildPreviewSpeedRun(): AnalyzedRun = AnalyzedRun(
+    sessionId = "preview_speed_run",
+    displayTitle = "NRC Fartlek Intervals",
+    startTimeEpochMillis = PREVIEW_RUN_TWO_START_MILLIS,
+    durationSeconds = PREVIEW_RUN_TWO_DURATION_SECONDS,
+    distanceMeters = PREVIEW_RUN_TWO_DISTANCE_METERS,
+    avgPaceSecondsPerKm = PREVIEW_RUN_TWO_PACE_SEC_PER_KM,
+    avgHeartRateBpm = PREVIEW_RUN_TWO_AVG_BPM,
+    maxHeartRateBpm = PREVIEW_RUN_TWO_MAX_BPM,
+    zoneBreakdown = ZoneBreakdown(
+        belowZoneSeconds = PREVIEW_RUN_TWO_BELOW_SEC,
+        inZone2Seconds = PREVIEW_RUN_TWO_IN_ZONE_SEC,
+        aboveZoneSeconds = PREVIEW_RUN_TWO_ABOVE_SEC,
+    ),
+    efficiencyFactor = PREVIEW_RUN_TWO_EF,
+    cardiacDrift = null,
+    longestContinuousZone2Seconds = PREVIEW_RUN_TWO_IN_ZONE_SEC,
+    runTag = RunTag.NRC_SPEED,
+    notes = "Coach Bennett 1-2-3 Fartlek.",
+)
+
+/**
+ * Light-mode Pixel phone Compose Preview for [RunsScreen] in `BASE_BUILDER_60M` mode.
+ */
+@Preview(
+    name = "Runs Screen - Light (Base Builder)",
+    widthDp = PREVIEW_WIDTH_DP,
+    heightDp = PREVIEW_HEIGHT_DP,
+    showBackground = true,
+)
+@Composable
+private fun RunsScreenLightPreview() {
+    FitTheme(darkTheme = false) {
+        Surface {
+            RunsScreen(
+                settings = UserSettings(runningStage = RunningStage.BASE_BUILDER_60M),
+                healthPermissions = HealthPermissionState(
+                    availability = HealthConnectAvailability.AVAILABLE,
+                    grantedPermissions = HealthConnectPermissions.REQUIRED_PERMISSIONS,
+                ),
+                onSelectRunningStage = {},
+                onHealthConnectAction = {},
+                runsUiState = RunsUiState(
+                    analyzedRuns = buildPreviewRuns(),
+                    baseBuilderProgress = BaseBuilderProgress(
+                        longestZone2Minutes = PREVIEW_LONGEST_Z2_MINUTES,
+                        suggestedNextLongRunMinutes = PREVIEW_NEXT_LONG_RUN_MINUTES,
+                        currentWeekZone2Minutes = PREVIEW_WEEKLY_Z2_MINUTES,
+                    ),
+                    currentWeekRunCount = PREVIEW_WEEK_RUN_COUNT,
+                ),
+            )
+        }
+    }
+}
+
+/**
+ * Dark-mode Pixel phone Compose Preview for [RunsScreen] in `NRC_PLAN_LOG` mode.
+ */
+@Preview(
+    name = "Runs Screen - Dark (NRC Plan Mode)",
+    widthDp = PREVIEW_WIDTH_DP,
+    heightDp = PREVIEW_HEIGHT_DP,
+    showBackground = true,
+)
+@Composable
+private fun RunsScreenDarkPreview() {
+    FitTheme(darkTheme = true) {
+        Surface {
+            RunsScreen(
+                settings = UserSettings(runningStage = RunningStage.NRC_PLAN_LOG),
+                healthPermissions = HealthPermissionState(
+                    availability = HealthConnectAvailability.AVAILABLE,
+                    grantedPermissions = HealthConnectPermissions.REQUIRED_PERMISSIONS,
+                ),
+                onSelectRunningStage = {},
+                onHealthConnectAction = {},
+                runsUiState = RunsUiState(
+                    analyzedRuns = buildPreviewRuns(),
+                    polarizationSummary = PolarizationSummary(
+                        easyMinutes = PREVIEW_EASY_MINUTES,
+                        hardMinutes = PREVIEW_HARD_MINUTES,
+                        easyPercent = PREVIEW_EASY_PERCENT,
+                        hardPercent = PREVIEW_HARD_PERCENT,
+                        isOnTarget8020 = true,
+                    ),
+                    currentWeekRunCount = PREVIEW_WEEK_RUN_COUNT,
+                ),
+            )
+        }
+    }
+}

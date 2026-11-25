@@ -1,0 +1,698 @@
+package com.ravi.fit.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.ravi.fit.data.health.HealthConnectAvailability
+import com.ravi.fit.data.health.HealthConnectPermissions
+import com.ravi.fit.data.health.HealthPermissionState
+import com.ravi.fit.data.settings.RunningStage
+import com.ravi.fit.data.settings.UserSettings
+import com.ravi.fit.data.settings.recoveryCeilingBpm
+import com.ravi.fit.ui.theme.FitTheme
+
+/** Horizontal padding around the scrollable settings list. */
+private val ScreenPadding = 16.dp
+
+/** Vertical gap between modular settings cards. */
+private val CardListSpacing = 16.dp
+
+/** Internal padding inside each settings card. */
+private val CardContentPadding = 16.dp
+
+/** Vertical spacing between elements inside a card. */
+private val CardInnerSpacing = 12.dp
+
+/** Compact vertical spacing between paired labels and captions. */
+private val CompactTextSpacing = 4.dp
+
+/** Spacing between stepper buttons and inline icons. */
+private val ControlInlineSpacing = 8.dp
+
+/** Horizontal padding inside compact stepper buttons. */
+private val StepperHorizontalPadding = 14.dp
+
+/** Vertical padding inside compact stepper buttons. */
+private val StepperVerticalPadding = 8.dp
+
+/** Single-BPM increment/decrement delta for Zone 2 stepper buttons. */
+private const val SINGLE_BPM_STEP = 1
+
+/** Single-session increment/decrement delta for the weekly goal stepper. */
+private const val SINGLE_SESSION_STEP = 1
+
+/** Full weight share for flexible text columns inside horizontal rows. */
+private const val FLEX_TEXT_WEIGHT = 1f
+
+/** Pixel phone viewport width in dp used by Compose Previews. */
+private const val PREVIEW_WIDTH_DP = 411
+
+/** Pixel phone viewport height in dp used by Compose Previews. */
+private const val PREVIEW_HEIGHT_DP = 891
+
+/**
+ * Scrollable Phase 1 Settings screen exposing Zone 2 heart-rate controls, running stage selection,
+ * weekly adherence target, Health Connect status, and the Fitbit + NRC setup checklist.
+ *
+ * @param uiState Current [SettingsUiState] snapshot rendered by the cards.
+ * @param onAdjustFloorBpm Callback invoked with a signed BPM delta to adjust the Zone 2 floor.
+ * @param onAdjustCeilingBpm Callback invoked with a signed BPM delta to adjust the Zone 2 ceiling.
+ * @param onResetZoneToDefault Callback invoked to reset Zone 2 bounds to `126–144 BPM`.
+ * @param onSelectRunningStage Callback invoked when the user switches [RunningStage].
+ * @param onAdjustWeeklyGoal Callback invoked with a signed session delta for the weekly goal.
+ * @param onHealthConnectAction Callback invoked to request permissions or open Health Connect.
+ * @param modifier Optional [Modifier] applied to the scrollable root container.
+ */
+@Composable
+fun SettingsScreen(
+    uiState: SettingsUiState,
+    onAdjustFloorBpm: (Int) -> Unit,
+    onAdjustCeilingBpm: (Int) -> Unit,
+    onResetZoneToDefault: () -> Unit,
+    onSelectRunningStage: (RunningStage) -> Unit,
+    onAdjustWeeklyGoal: (Int) -> Unit,
+    onHealthConnectAction: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(ScreenPadding)
+            .testTag("settings_scroll_column"),
+        verticalArrangement = Arrangement.spacedBy(CardListSpacing),
+    ) {
+        SettingsScreenHeader()
+        ZoneBandSettingsCard(
+            settings = uiState.settings,
+            onAdjustFloorBpm = onAdjustFloorBpm,
+            onAdjustCeilingBpm = onAdjustCeilingBpm,
+            onResetZoneToDefault = onResetZoneToDefault,
+        )
+        RunningStageSettingsCard(
+            activeStage = uiState.settings.runningStage,
+            onSelectRunningStage = onSelectRunningStage,
+        )
+        WeeklyGoalSettingsCard(
+            weeklyGoalSessions = uiState.settings.weeklyGoalSessions,
+            onAdjustWeeklyGoal = onAdjustWeeklyGoal,
+        )
+        HealthConnectSettingsCard(
+            healthPermissions = uiState.healthPermissions,
+            onHealthConnectAction = onHealthConnectAction,
+        )
+        FitbitNrcChecklistCard()
+    }
+}
+
+/**
+ * Top title and subtitle introducing the training and sync configuration screen.
+ */
+@Composable
+private fun SettingsScreenHeader() {
+    Column(verticalArrangement = Arrangement.spacedBy(CompactTextSpacing)) {
+        Text(
+            text = "Training & Sync Settings",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Text(
+            text = "Configure your aerobic Zone 2 window, running mode, and Pixel Watch sync.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * Card configuring the user's Zone 2 lower and upper BPM thresholds and default reset action.
+ *
+ * @param settings Current [UserSettings] holding Zone 2 floor and ceiling BPM bounds.
+ * @param onAdjustFloorBpm Callback invoked with a signed BPM step for the floor threshold.
+ * @param onAdjustCeilingBpm Callback invoked with a signed BPM step for the ceiling threshold.
+ * @param onResetZoneToDefault Callback invoked to restore `126–144 BPM` defaults.
+ * @param modifier Optional [Modifier] applied to the card container.
+ */
+@Composable
+fun ZoneBandSettingsCard(
+    settings: UserSettings,
+    onAdjustFloorBpm: (Int) -> Unit,
+    onAdjustCeilingBpm: (Int) -> Unit,
+    onResetZoneToDefault: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardContentPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            ZoneBandCardHeader(settings = settings)
+            BpmControlRow(
+                label = "Zone 2 Floor",
+                bpmValue = settings.zone2FloorBpm,
+                canDecrement = settings.zone2FloorBpm > UserSettings.MIN_BPM,
+                canIncrement = settings.zone2FloorBpm < settings.zone2CeilingBpm - UserSettings.MIN_ZONE_GAP_BPM,
+                minusTestTag = "floor_minus",
+                plusTestTag = "floor_plus",
+                onDecrement = { onAdjustFloorBpm(-SINGLE_BPM_STEP) },
+                onIncrement = { onAdjustFloorBpm(SINGLE_BPM_STEP) },
+            )
+            BpmControlRow(
+                label = "Zone 2 Ceiling",
+                bpmValue = settings.zone2CeilingBpm,
+                canDecrement = settings.zone2CeilingBpm > settings.zone2FloorBpm + UserSettings.MIN_ZONE_GAP_BPM,
+                canIncrement = settings.zone2CeilingBpm < UserSettings.MAX_BPM,
+                minusTestTag = "ceiling_minus",
+                plusTestTag = "ceiling_plus",
+                onDecrement = { onAdjustCeilingBpm(-SINGLE_BPM_STEP) },
+                onIncrement = { onAdjustCeilingBpm(SINGLE_BPM_STEP) },
+            )
+            ZoneResetButton(onResetZoneToDefault = onResetZoneToDefault)
+        }
+    }
+}
+
+/**
+ * Header inside [ZoneBandSettingsCard] displaying the active BPM range and recovery ceiling hint.
+ *
+ * @param settings Current [UserSettings] used to format active and recovery BPM ceilings.
+ */
+@Composable
+private fun ZoneBandCardHeader(settings: UserSettings) {
+    Column(verticalArrangement = Arrangement.spacedBy(CompactTextSpacing)) {
+        Text(
+            text = "Zone 2 Heart-Rate Band",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = "Active window: ${settings.zone2FloorBpm}–${settings.zone2CeilingBpm} BPM " +
+                "(Recovery cap: ${recoveryCeilingBpm(settings)} BPM)",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+/**
+ * Full-width outlined button resetting Zone 2 bounds to `126–144 BPM`.
+ *
+ * @param onResetZoneToDefault Callback invoked when the user taps the reset button.
+ */
+@Composable
+private fun ZoneResetButton(onResetZoneToDefault: () -> Unit) {
+    OutlinedButton(
+        onClick = onResetZoneToDefault,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reset_zone_button"),
+    ) {
+        Icon(imageVector = Icons.Default.Refresh, contentDescription = null)
+        Spacer(modifier = Modifier.width(ControlInlineSpacing))
+        Text(
+            text = "Reset to Default (${UserSettings.DEFAULT_FLOOR_BPM}–${UserSettings.DEFAULT_CEILING_BPM} BPM)",
+        )
+    }
+}
+
+/**
+ * Single heart-rate threshold row with accessible `-` and `+` stepper buttons.
+ *
+ * @param label Human-readable bound label (for example, `"Zone 2 Floor"`).
+ * @param bpmValue Current heart-rate value in beats per minute.
+ * @param canDecrement Whether the decrement button should be enabled.
+ * @param canIncrement Whether the increment button should be enabled.
+ * @param minusTestTag UI test tag attached to the decrement button.
+ * @param plusTestTag UI test tag attached to the increment button.
+ * @param onDecrement Callback invoked when the decrement button is pressed.
+ * @param onIncrement Callback invoked when the increment button is pressed.
+ * @param modifier Optional [Modifier] applied to the row.
+ */
+@Composable
+fun BpmControlRow(
+    label: String,
+    bpmValue: Int,
+    canDecrement: Boolean,
+    canIncrement: Boolean,
+    minusTestTag: String,
+    plusTestTag: String,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+    ) {
+        Column(modifier = Modifier.weight(FLEX_TEXT_WEIGHT)) {
+            Text(text = label, style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "$bpmValue BPM",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        StepperActionButton(label = "−1", enabled = canDecrement, testTag = minusTestTag, onClick = onDecrement)
+        StepperActionButton(label = "+1", enabled = canIncrement, testTag = plusTestTag, onClick = onIncrement)
+    }
+}
+
+/**
+ * Compact outlined stepper button shared by BPM and weekly session goal controls.
+ *
+ * @param label Short button text such as `"−1"` or `"+1"`.
+ * @param enabled Whether the stepper action is within valid physiological/goal bounds.
+ * @param testTag Deterministic Compose UI test tag for automated verification.
+ * @param onClick Callback executed when the button is tapped.
+ */
+@Composable
+private fun StepperActionButton(
+    label: String,
+    enabled: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(
+            horizontal = StepperHorizontalPadding,
+            vertical = StepperVerticalPadding,
+        ),
+        modifier = Modifier.testTag(testTag),
+    ) {
+        Text(text = label, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+/**
+ * Card allowing the user to switch between Stage 1 (60-Min Base Builder) and Stage 2 (NRC Plan Mode).
+ *
+ * @param activeStage Currently persisted [RunningStage].
+ * @param onSelectRunningStage Callback invoked when a stage option button is tapped.
+ * @param modifier Optional [Modifier] applied to the card container.
+ */
+@Composable
+fun RunningStageSettingsCard(
+    activeStage: RunningStage,
+    onSelectRunningStage: (RunningStage) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardContentPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            Text(text = "Aerobic Running Stage", style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = "Start in Base Builder until reaching 60 continuous Zone 2 minutes (< 5% drift), " +
+                    "or switch anytime to NRC Plan & 80/20 Run Log mode.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            StageSelectionButton(
+                title = "1. Base → 60m Z2 (Aerobic Base Builder)",
+                selected = activeStage == RunningStage.BASE_BUILDER_60M,
+                testTag = "stage_base_button",
+                onClick = { onSelectRunningStage(RunningStage.BASE_BUILDER_60M) },
+            )
+            StageSelectionButton(
+                title = "2. NRC Plan Mode (80/20 Run Log)",
+                selected = activeStage == RunningStage.NRC_PLAN_LOG,
+                testTag = "stage_nrc_button",
+                onClick = { onSelectRunningStage(RunningStage.NRC_PLAN_LOG) },
+            )
+        }
+    }
+}
+
+/**
+ * Full-width selectable button representing one [RunningStage] option without horizontal clipping.
+ *
+ * @param title Descriptive stage label shown inside the button.
+ * @param selected Whether this stage is currently active.
+ * @param testTag Compose UI test tag assigned to the button.
+ * @param onClick Callback invoked when this stage option is tapped.
+ */
+@Composable
+private fun StageSelectionButton(
+    title: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    if (selected) {
+        Button(
+            onClick = onClick,
+            modifier = Modifier.fillMaxWidth().testTag(testTag),
+        ) {
+            Icon(imageVector = Icons.Default.Check, contentDescription = null)
+            Spacer(modifier = Modifier.width(ControlInlineSpacing))
+            Text(text = title)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            modifier = Modifier.fillMaxWidth().testTag(testTag),
+        ) {
+            Text(text = title)
+        }
+    }
+}
+
+/**
+ * Card configuring the weekly hybrid workout goal (`3–6` combined run and strength sessions).
+ *
+ * @param weeklyGoalSessions Current target number of sessions per week.
+ * @param onAdjustWeeklyGoal Callback invoked with a signed session step (`-1` or `+1`).
+ * @param modifier Optional [Modifier] applied to the card container.
+ */
+@Composable
+fun WeeklyGoalSettingsCard(
+    weeklyGoalSessions: Int,
+    onAdjustWeeklyGoal: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardContentPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            Text(text = "Weekly Hybrid Target", style = MaterialTheme.typography.titleLarge)
+            WeeklyGoalControlRow(
+                weeklyGoalSessions = weeklyGoalSessions,
+                onAdjustWeeklyGoal = onAdjustWeeklyGoal,
+            )
+        }
+    }
+}
+
+/**
+ * Stepper row inside [WeeklyGoalSettingsCard] displaying the weekly session target and `−1` / `+1` buttons.
+ *
+ * @param weeklyGoalSessions Current target number of sessions per week.
+ * @param onAdjustWeeklyGoal Callback invoked with a signed session step (`-1` or `+1`).
+ */
+@Composable
+private fun WeeklyGoalControlRow(
+    weeklyGoalSessions: Int,
+    onAdjustWeeklyGoal: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+    ) {
+        Column(modifier = Modifier.weight(FLEX_TEXT_WEIGHT)) {
+            Text(
+                text = "$weeklyGoalSessions Workouts / Week",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = "Combines Fitbit runs & logged strength (${UserSettings.MIN_WEEKLY_GOAL}–${UserSettings.MAX_WEEKLY_GOAL})",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        StepperActionButton(
+            label = "−1",
+            enabled = weeklyGoalSessions > UserSettings.MIN_WEEKLY_GOAL,
+            testTag = "goal_minus",
+            onClick = { onAdjustWeeklyGoal(-SINGLE_SESSION_STEP) },
+        )
+        StepperActionButton(
+            label = "+1",
+            enabled = weeklyGoalSessions < UserSettings.MAX_WEEKLY_GOAL,
+            testTag = "goal_plus",
+            onClick = { onAdjustWeeklyGoal(SINGLE_SESSION_STEP) },
+        )
+    }
+}
+
+/**
+ * Card summarizing Android Health Connect availability, permission progress, and primary action.
+ *
+ * @param healthPermissions Current [HealthPermissionState] snapshot.
+ * @param onHealthConnectAction Callback invoked to request permissions or launch Health Connect.
+ * @param modifier Optional [Modifier] applied to the card container.
+ */
+@Composable
+fun HealthConnectSettingsCard(
+    healthPermissions: HealthPermissionState,
+    onHealthConnectAction: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardContentPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            HealthConnectStatusHeader(healthPermissions = healthPermissions)
+            Text(
+                text = formatHealthStatusDescription(healthPermissions),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = onHealthConnectAction,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("hc_action_button"),
+            ) {
+                Text(text = resolveHealthActionLabel(healthPermissions))
+            }
+        }
+    }
+}
+
+/**
+ * Header row inside [HealthConnectSettingsCard] pairing a status icon with the granted count.
+ *
+ * @param healthPermissions Current [HealthPermissionState] snapshot.
+ */
+@Composable
+private fun HealthConnectStatusHeader(healthPermissions: HealthPermissionState) {
+    val statusIcon = if (healthPermissions.allPermissionsGranted) {
+        Icons.Default.Check
+    } else {
+        Icons.Default.Warning
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+    ) {
+        Icon(
+            imageVector = statusIcon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+            text = "Health Connect (${healthPermissions.grantedPermissions.size}/${healthPermissions.requiredPermissions.size} Granted)",
+            style = MaterialTheme.typography.titleLarge,
+        )
+    }
+}
+
+/**
+ * Formats a clear human-readable explanation for [healthPermissions].
+ *
+ * @param healthPermissions Current [HealthPermissionState] snapshot.
+ * @return Status summary string explaining readiness or next step.
+ */
+private fun formatHealthStatusDescription(healthPermissions: HealthPermissionState): String {
+    return when {
+        healthPermissions.availability == HealthConnectAvailability.UPDATE_REQUIRED ->
+            "Health Connect needs an update from Google Play to sync Pixel Watch 3 runs."
+        healthPermissions.availability == HealthConnectAvailability.NOT_SUPPORTED ->
+            "Health Connect is unavailable on this device or requires installation."
+        healthPermissions.allPermissionsGranted ->
+            "Connected! Reading Fitbit run HR/speed streams and writing logged strength sessions."
+        else ->
+            "Grant Exercise, Heart Rate, Distance, and Speed access so completed Fitbit runs sync automatically."
+    }
+}
+
+/**
+ * Resolves the button label for [HealthConnectSettingsCard] based on [healthPermissions].
+ *
+ * @param healthPermissions Current [HealthPermissionState] snapshot.
+ * @return Action label string displayed on `"hc_action_button"`.
+ */
+private fun resolveHealthActionLabel(healthPermissions: HealthPermissionState): String {
+    return when {
+        healthPermissions.availability == HealthConnectAvailability.UPDATE_REQUIRED ->
+            "Update Health Connect"
+        healthPermissions.availability == HealthConnectAvailability.NOT_SUPPORTED ->
+            "Install Health Connect"
+        healthPermissions.allPermissionsGranted ->
+            "Manage Health Connect"
+        else ->
+            "Grant Health Permissions"
+    }
+}
+
+/**
+ * Guidance card summarizing the zero-duplicate-workout and zero-audio-focus setup across
+ * Pixel Watch 3 (Fitbit), Nike Run Club, and Fit.
+ *
+ * @param modifier Optional [Modifier] applied to the card container.
+ */
+@Composable
+fun FitbitNrcChecklistCard(modifier: Modifier = Modifier) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardContentPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+            ) {
+                Icon(imageVector = Icons.Default.Info, contentDescription = null)
+                Text(text = "Pixel Watch 3 + NRC Setup", style = MaterialTheme.typography.titleLarge)
+            }
+            ChecklistItemRow(
+                title = "1. Fitbit Exercise (Pixel Watch 3)",
+                detail = "Set Custom HR Zone to match your Zone 2 BPM bounds, turn Voice Cues OFF, and keep Health Connect sync ON.",
+            )
+            HorizontalDivider()
+            ChecklistItemRow(
+                title = "2. Nike Run Club (Pixel Phone)",
+                detail = "Keep Guided Run coaching audio ON, and turn Health Connect write OFF to avoid duplicate runs.",
+            )
+            HorizontalDivider()
+            ChecklistItemRow(
+                title = "3. Zero Audio Focus Guarantee",
+                detail = "Fit never interrupts NRC, Spotify, or podcasts — all timers use haptics and visual cues only.",
+            )
+        }
+    }
+}
+
+/**
+ * Single numbered checklist item row inside [FitbitNrcChecklistCard].
+ *
+ * @param title Bold step heading.
+ * @param detail Supporting setup instruction text.
+ */
+@Composable
+private fun ChecklistItemRow(
+    title: String,
+    detail: String,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(CompactTextSpacing)) {
+        Text(text = title, style = MaterialTheme.typography.titleSmall)
+        Text(
+            text = detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * Light-mode Pixel phone Compose Preview for [SettingsScreen].
+ */
+@Preview(
+    name = "Settings Screen - Light",
+    widthDp = PREVIEW_WIDTH_DP,
+    heightDp = PREVIEW_HEIGHT_DP,
+    showBackground = true,
+)
+@Composable
+private fun SettingsScreenLightPreview() {
+    FitTheme(darkTheme = false) {
+        Surface {
+            SettingsScreen(
+                uiState = SettingsUiState(
+                    healthPermissions = HealthPermissionState(
+                        availability = HealthConnectAvailability.AVAILABLE,
+                        grantedPermissions = HealthConnectPermissions.REQUIRED_PERMISSIONS,
+                    ),
+                ),
+                onAdjustFloorBpm = {},
+                onAdjustCeilingBpm = {},
+                onResetZoneToDefault = {},
+                onSelectRunningStage = {},
+                onAdjustWeeklyGoal = {},
+                onHealthConnectAction = {},
+            )
+        }
+    }
+}
+
+/**
+ * Dark-mode Pixel phone Compose Preview for [SettingsScreen].
+ */
+@Preview(
+    name = "Settings Screen - Dark",
+    widthDp = PREVIEW_WIDTH_DP,
+    heightDp = PREVIEW_HEIGHT_DP,
+    showBackground = true,
+)
+@Composable
+private fun SettingsScreenDarkPreview() {
+    FitTheme(darkTheme = true) {
+        Surface {
+            SettingsScreen(
+                uiState = SettingsUiState(
+                    settings = UserSettings(runningStage = RunningStage.NRC_PLAN_LOG),
+                    healthPermissions = HealthPermissionState(
+                        availability = HealthConnectAvailability.AVAILABLE,
+                        grantedPermissions = emptySet(),
+                    ),
+                ),
+                onAdjustFloorBpm = {},
+                onAdjustCeilingBpm = {},
+                onResetZoneToDefault = {},
+                onSelectRunningStage = {},
+                onAdjustWeeklyGoal = {},
+                onHealthConnectAction = {},
+            )
+        }
+    }
+}

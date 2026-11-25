@@ -1,0 +1,202 @@
+package com.ravi.fit
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
+import androidx.compose.runtime.Composable
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ravi.fit.data.health.HealthConnectAvailability
+import com.ravi.fit.data.health.HealthConnectManager
+import com.ravi.fit.data.health.HealthConnectPermissions
+import com.ravi.fit.data.health.HealthPermissionState
+import com.ravi.fit.ui.navigation.FitApp
+import com.ravi.fit.ui.runs.RunsViewModel
+import com.ravi.fit.ui.settings.SettingsViewModel
+import com.ravi.fit.ui.theme.FitTheme
+import kotlinx.coroutines.launch
+
+/**
+ * Primary single-activity entry point hosting the Fit Material 3 Compose shell, splash screen,
+ * 1-tap Nike Run Club launcher, and Android Health Connect permission + run sync lifecycle.
+ */
+class MainActivity : ComponentActivity() {
+    private lateinit var appContainer: AppContainer
+    private lateinit var runsViewModel: RunsViewModel
+
+    /**
+     * Installs the system splash screen, enables edge-to-edge rendering, initializes [AppContainer]
+     * and [RunsViewModel], and mounts the [FitTheme] + [FitApp] Compose hierarchy.
+     *
+     * @param savedInstanceState Previously saved instance state bundle, or `null` on cold launch.
+     */
+    override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        appContainer = AppContainer(applicationContext)
+        runsViewModel = ViewModelProvider(
+            this,
+            RunsViewModel.factory(
+                appContainer.runRepository,
+                appContainer.settingsRepository,
+            ),
+        )[RunsViewModel::class.java]
+        setContent {
+            MountFitRootContent()
+        }
+    }
+
+    /**
+     * Wires [SettingsViewModel], [RunsViewModel], Nike Run Club handoff, and the Health Connect
+     * permission result contract inside [FitTheme].
+     */
+    @Composable
+    private fun MountFitRootContent() {
+        val settingsViewModel: SettingsViewModel = viewModel(
+            factory = SettingsViewModel.factory(
+                settingsRepository = appContainer.settingsRepository,
+                healthConnectManager = appContainer.healthConnectManager,
+            ),
+        )
+        val permissionLauncher = rememberLauncherForActivityResult(
+            contract = HealthConnectManager.createPermissionRequestContract(),
+            onResult = { grantedPermissions ->
+                handleHealthPermissionsResult(grantedPermissions, settingsViewModel)
+            },
+        )
+        FitTheme {
+            FitApp(
+                viewModel = settingsViewModel,
+                onRequestHealthPermissions = { permissionState ->
+                    handleHealthConnectAction(permissionState, permissionLauncher)
+                },
+                runsViewModel = runsViewModel,
+                onLaunchNrc = { appContainer.nrcLauncher.launchNikeRunClub() },
+            )
+        }
+    }
+
+    /**
+     * Refreshes Health Connect availability and granted permissions whenever the user returns
+     * to the activity, triggering an automatic run sync when read access is granted.
+     */
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch {
+            val permissionState = appContainer.healthConnectManager.refreshPermissionState()
+            syncRunsIfPermitted(permissionState)
+        }
+    }
+
+    /**
+     * Applies newly granted Health Connect permissions to [settingsViewModel] and triggers
+     * an immediate run sync when exercise read access is satisfied.
+     *
+     * @param grantedPermissions Permission strings returned by the Health Connect dialog.
+     * @param settingsViewModel Active [SettingsViewModel] updating permission UI state.
+     */
+    private fun handleHealthPermissionsResult(
+        grantedPermissions: Set<String>,
+        settingsViewModel: SettingsViewModel,
+    ) {
+        settingsViewModel.onHealthPermissionsResult(grantedPermissions)
+        syncRunsIfPermitted(appContainer.healthConnectManager.permissionState.value)
+    }
+
+    /**
+     * Triggers [RunsViewModel.syncRuns] whenever [permissionState] permits reading exercise sessions.
+     *
+     * @param permissionState Current [HealthPermissionState] snapshot to inspect.
+     */
+    private fun syncRunsIfPermitted(permissionState: HealthPermissionState) {
+        if (canSyncRuns(permissionState)) {
+            runsViewModel.syncRuns()
+        }
+    }
+
+    /**
+     * Checks whether Health Connect is available and either all permissions or `READ_EXERCISE` is granted.
+     *
+     * @param permissionState Current [HealthPermissionState] snapshot.
+     * @return `true` when Health Connect run sessions can be queried safely.
+     */
+    private fun canSyncRuns(permissionState: HealthPermissionState): Boolean {
+        if (!permissionState.isAvailable) return false
+        return permissionState.allPermissionsGranted ||
+            HealthConnectPermissions.READ_EXERCISE in permissionState.grantedPermissions
+    }
+
+    /**
+     * Routes the user's Health Connect CTA to the runtime permission dialog when available and
+     * incomplete, or falls back gracefully to Health Connect settings / Google Play.
+     *
+     * @param permissionState Snapshot of current [HealthPermissionState].
+     * @param permissionLauncher Registered [ActivityResultLauncher] for Health Connect permissions.
+     */
+    private fun handleHealthConnectAction(
+        permissionState: HealthPermissionState,
+        permissionLauncher: ActivityResultLauncher<Set<String>>,
+    ) {
+        if (permissionState.availability != HealthConnectAvailability.AVAILABLE) {
+            launchProviderInstallOrSettings()
+            return
+        }
+        if (permissionState.missingPermissions.isEmpty()) {
+            launchIntentSafely(HealthConnectManager.buildHealthConnectSettingsIntent())
+            return
+        }
+        launchPermissionDialogOrFallback(permissionState.missingPermissions, permissionLauncher)
+    }
+
+    /**
+     * Launches the Health Connect runtime permission sheet, falling back to system settings
+     * if the contract activity cannot be resolved.
+     *
+     * @param missingPermissions Unsatisfied Health Connect permission identifiers to request.
+     * @param permissionLauncher Registered [ActivityResultLauncher] for Health Connect permissions.
+     */
+    private fun launchPermissionDialogOrFallback(
+        missingPermissions: Set<String>,
+        permissionLauncher: ActivityResultLauncher<Set<String>>,
+    ) {
+        try {
+            permissionLauncher.launch(missingPermissions)
+        } catch (_: ActivityNotFoundException) {
+            launchIntentSafely(HealthConnectManager.buildHealthConnectSettingsIntent())
+        }
+    }
+
+    /**
+     * Attempts to open the Health Connect Play Store listing, falling back to system Health Connect
+     * settings when Google Play is absent.
+     */
+    private fun launchProviderInstallOrSettings() {
+        val launchedPlayStore = launchIntentSafely(HealthConnectManager.buildPlayStoreInstallIntent())
+        if (!launchedPlayStore) {
+            launchIntentSafely(HealthConnectManager.buildHealthConnectSettingsIntent())
+        }
+    }
+
+    /**
+     * Starts [intent] safely without crashing if no matching system activity is installed.
+     *
+     * @param intent External [Intent] to launch.
+     * @return `true` when the activity started, or `false` if [ActivityNotFoundException] occurred.
+     */
+    private fun launchIntentSafely(intent: Intent): Boolean {
+        return try {
+            startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+}

@@ -1,0 +1,237 @@
+package com.ravi.fit.ui.runs
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.ravi.fit.data.local.RunAnnotationEntity
+import com.ravi.fit.data.runs.RunRepository
+import com.ravi.fit.data.settings.SettingsRepository
+import com.ravi.fit.data.settings.UserSettings
+import com.ravi.fit.domain.aerobic.AerobicAnalyzer
+import com.ravi.fit.domain.aerobic.AnalyzedRun
+import com.ravi.fit.domain.aerobic.BaseBuilderProgress
+import com.ravi.fit.domain.aerobic.PolarizationSummary
+import com.ravi.fit.domain.aerobic.RawRunRecord
+import com.ravi.fit.domain.aerobic.RunFormatters
+import com.ravi.fit.domain.aerobic.RunTag
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+/**
+ * Unidirectional UI state snapshot for the Phase 2 Runs experience, combining analyzed Health
+ * Connect sessions, Stage A Base-Builder progression, Stage B 80/20 polarization, and sync status.
+ *
+ * @property analyzedRuns Health Connect runs analyzed against Zone 2 bounds, ordered newest first.
+ * @property baseBuilderProgress Stage A 60-minute continuous Zone 2 milestone progression summary.
+ * @property polarizationSummary Stage B weekly easy-vs-hard minute distribution summary.
+ * @property currentWeekRunCount Number of runs recorded in the current Monday–Sunday ISO week.
+ * @property isSyncing `true` while Health Connect run ingestion is actively executing.
+ * @property syncErrorMessage Human-readable error message from the most recent sync, or `null`.
+ */
+data class RunsUiState(
+    val analyzedRuns: List<AnalyzedRun> = emptyList(),
+    val baseBuilderProgress: BaseBuilderProgress = BaseBuilderProgress(),
+    val polarizationSummary: PolarizationSummary = PolarizationSummary(),
+    val currentWeekRunCount: Int = 0,
+    val isSyncing: Boolean = false,
+    val syncErrorMessage: String? = null,
+) {
+    /** Most recent analyzed run session, or `null` when no runs have been synced. */
+    val latestRun: AnalyzedRun? get() = analyzedRuns.firstOrNull()
+
+    /** Formatted average pace label (`"m:ss /km"` or `"-- /km"`) for [latestRun]. */
+    val latestZone2PaceLabel: String get() = RunFormatters.formatPaceMinPerKm(latestRun?.avgPaceSecondsPerKm)
+
+    /** Formatted Efficiency Factor label (`"1.42"` or `"--"`) for [latestRun]. */
+    val latestEfficiencyFactorLabel: String get() = RunFormatters.formatEfficiencyFactor(latestRun?.efficiencyFactor)
+
+    /** Formatted Cardiac Drift percentage label (`"3.8%"` or `"--"`) for [latestRun]. */
+    val latestDriftLabel: String get() = RunFormatters.formatDriftPercent(latestRun?.cardiacDrift?.driftPercent)
+}
+
+/**
+ * Presentation state holder orchestrating Health Connect run syncing, local [RunTag] / note
+ * annotations, and reactive sports-science analysis via [AerobicAnalyzer].
+ *
+ * @property runRepository Repository supplying raw Health Connect runs and persisted annotations.
+ * @property settingsRepository Repository supplying the athlete's configured Zone 2 BPM bounds.
+ * @property clockMillis Clock provider returning current UTC epoch milliseconds for week calculations.
+ * @property zoneId Local [ZoneId] used to resolve Monday–Sunday ISO training weeks.
+ */
+class RunsViewModel(
+    private val runRepository: RunRepository,
+    private val settingsRepository: SettingsRepository,
+    private val clockMillis: () -> Long = System::currentTimeMillis,
+    private val zoneId: ZoneId = ZoneId.systemDefault(),
+) : ViewModel() {
+
+    /** Continuous stream of [RunsUiState] observed by the Runs hub and run detail destination. */
+    val uiState: StateFlow<RunsUiState> = combine(
+        runRepository.rawRunsFlow,
+        runRepository.observeAnnotationsMap(),
+        settingsRepository.settingsFlow,
+        runRepository.isSyncingFlow,
+        runRepository.syncErrorFlow,
+        ::buildRunsUiState,
+    ).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = buildRunsUiState(
+            rawRuns = runRepository.rawRunsFlow.value,
+            annotationsBySessionId = emptyMap(),
+            settings = UserSettings(),
+            isSyncing = runRepository.isSyncingFlow.value,
+            syncErrorMessage = runRepository.syncErrorFlow.value,
+        ),
+    )
+
+    /**
+     * Launches an asynchronous Health Connect run sync via [RunRepository.syncRecentRuns].
+     */
+    fun syncRuns() {
+        viewModelScope.launch {
+            runRepository.syncRecentRuns()
+        }
+    }
+
+    /**
+     * Persists [runTag] and [notes] for [sessionId] via [RunRepository.saveRunAnnotation].
+     *
+     * @param sessionId Unique Health Connect exercise session identifier to annotate.
+     * @param runTag Selected [RunTag] classification for 80/20 training polarization.
+     * @param notes Post-run qualitative notes entered by the athlete.
+     */
+    fun saveRunAnnotation(
+        sessionId: String,
+        runTag: RunTag,
+        notes: String,
+    ) {
+        viewModelScope.launch {
+            runRepository.saveRunAnnotation(
+                sessionId = sessionId,
+                runTag = runTag,
+                notes = notes,
+            )
+        }
+    }
+
+    /**
+     * Finds the [AnalyzedRun] matching [sessionId] in the latest [uiState], or returns `null`
+     * when [sessionId] is blank or not present.
+     *
+     * @param sessionId Unique Health Connect exercise session identifier to look up.
+     */
+    fun findRun(sessionId: String): AnalyzedRun? {
+        if (sessionId.isBlank()) return null
+        return uiState.value.analyzedRuns.firstOrNull { run -> run.sessionId == sessionId }
+    }
+
+    /**
+     * Combines raw runs, Room annotations, Zone 2 settings, and sync status into [RunsUiState].
+     *
+     * @param rawRuns Unsorted or pre-sorted raw Health Connect run sessions.
+     * @param annotationsBySessionId Persisted [RunAnnotationEntity] map keyed by `sessionId`.
+     * @param settings Current [UserSettings] providing Zone 2 floor and ceiling BPM bounds.
+     * @param isSyncing Whether a Health Connect run sync is currently in progress.
+     * @param syncErrorMessage Optional error message emitted by the last sync attempt.
+     */
+    private fun buildRunsUiState(
+        rawRuns: List<RawRunRecord>,
+        annotationsBySessionId: Map<String, RunAnnotationEntity>,
+        settings: UserSettings,
+        isSyncing: Boolean,
+        syncErrorMessage: String?,
+    ): RunsUiState {
+        val nowMillis = clockMillis()
+        val analyzedRuns = rawRuns
+            .sortedByDescending { raw -> raw.startTimeEpochMillis }
+            .map { raw -> analyzeSingleRun(raw, annotationsBySessionId[raw.sessionId], settings) }
+        return RunsUiState(
+            analyzedRuns = analyzedRuns,
+            baseBuilderProgress = AerobicAnalyzer.computeBaseBuilderProgress(analyzedRuns, nowMillis, zoneId),
+            polarizationSummary = AerobicAnalyzer.computeWeeklyPolarization(analyzedRuns, nowMillis, zoneId),
+            currentWeekRunCount = countCurrentWeekRuns(analyzedRuns, nowMillis),
+            isSyncing = isSyncing,
+            syncErrorMessage = syncErrorMessage,
+        )
+    }
+
+    /**
+     * Evaluates a single [RawRunRecord] with its optional [annotation] against [settings].
+     *
+     * @param raw Raw Health Connect run record to analyze.
+     * @param annotation Optional persisted [RunAnnotationEntity] for `raw.sessionId`.
+     * @param settings Active [UserSettings] defining the Zone 2 heart-rate window.
+     */
+    private fun analyzeSingleRun(
+        raw: RawRunRecord,
+        annotation: RunAnnotationEntity?,
+        settings: UserSettings,
+    ): AnalyzedRun = AerobicAnalyzer.analyzeRun(
+        raw = raw,
+        floorBpm = settings.zone2FloorBpm,
+        ceilingBpm = settings.zone2CeilingBpm,
+        runTag = RunTag.fromStoredName(annotation?.runTagName),
+        notes = annotation?.notes.orEmpty(),
+    )
+
+    /**
+     * Counts how many [runs] started within the current Monday–Sunday ISO week in [zoneId].
+     *
+     * @param runs Analyzed runs to filter against the current ISO week.
+     * @param nowEpochMillis Current reference UTC epoch timestamp in milliseconds.
+     */
+    private fun countCurrentWeekRuns(
+        runs: List<AnalyzedRun>,
+        nowEpochMillis: Long,
+    ): Int {
+        val currentWeekMonday = resolveIsoWeekMonday(nowEpochMillis)
+        return runs.count { run ->
+            resolveIsoWeekMonday(run.startTimeEpochMillis) == currentWeekMonday
+        }
+    }
+
+    /**
+     * Resolves the Monday [LocalDate] anchoring the ISO week containing [epochMillis] in [zoneId].
+     *
+     * @param epochMillis UTC epoch timestamp in milliseconds.
+     */
+    private fun resolveIsoWeekMonday(epochMillis: Long): LocalDate =
+        Instant.ofEpochMilli(epochMillis)
+            .atZone(zoneId)
+            .toLocalDate()
+            .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+
+    /**
+     * Factory builder for constructing [RunsViewModel] without reflection or DI frameworks.
+     */
+    companion object {
+        /**
+         * Creates a [ViewModelProvider.Factory] wired to [runRepository] and [settingsRepository].
+         *
+         * @param runRepository Repository providing synced Health Connect runs and annotations.
+         * @param settingsRepository Repository providing persisted Zone 2 and stage settings.
+         */
+        fun factory(
+            runRepository: RunRepository,
+            settingsRepository: SettingsRepository,
+        ): ViewModelProvider.Factory = viewModelFactory {
+            initializer {
+                RunsViewModel(
+                    runRepository = runRepository,
+                    settingsRepository = settingsRepository,
+                )
+            }
+        }
+    }
+}
