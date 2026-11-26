@@ -197,8 +197,8 @@ private const val PREVIEW_TOP_ONE_RM_LBS = 215.8
 private const val PREVIEW_BACKOFF_ONE_RM_LBS = 209.0
 
 /**
- * Unidirectional UI callback bundle for the Phase 5 Strength & Timed-Circuit logger, defaulted to
- * no-ops so Compose Previews and legacy call sites stay concise.
+ * Unidirectional UI callback bundle for the Phase 5–6 Strength & Timed-Circuit logger and
+ * Template Studio, defaulted to no-ops so Compose Previews and legacy call sites stay concise.
  *
  * @property onStartTemplate Clones and starts a new live workout from the given `templateId`.
  * @property onAdjustWeight Adjusts `setId` load by a signed pound delta (`-5.0` or `+5.0`).
@@ -221,6 +221,7 @@ private const val PREVIEW_BACKOFF_ONE_RM_LBS = 209.0
  * @property onDismissFinishPrompt Dismisses the end-of-workout template update choice prompt.
  * @property onDiscardSession Discards the in-progress workout session without saving to history.
  * @property onSelectCompletedSessionForCoach Focuses a completed `sessionId` inside the Strength AI Coach.
+ * @property studioCallbacks [TemplateStudioCallbacks] dispatching Phase 6 Program & Template Studio actions.
  */
 data class StrengthLoggerCallbacks(
     val onStartTemplate: (String) -> Unit = {},
@@ -244,6 +245,7 @@ data class StrengthLoggerCallbacks(
     val onDismissFinishPrompt: () -> Unit = {},
     val onDiscardSession: () -> Unit = {},
     val onSelectCompletedSessionForCoach: (String) -> Unit = {},
+    val studioCallbacks: TemplateStudioCallbacks = TemplateStudioCallbacks(),
 )
 
 /**
@@ -285,7 +287,8 @@ fun ActiveStrengthWorkoutCard(
                 notes = session.notes,
                 availableExercises = availableExercises,
                 showAddPicker = showAddPicker,
-                onToggleAddPicker = { showAddPicker = !showAddPicker },
+                onOpenAddPicker = { showAddPicker = true },
+                onDismissAddPicker = { showAddPicker = false },
                 showFinishTemplatePrompt = showFinishTemplatePrompt,
                 callbacks = callbacks,
             )
@@ -939,9 +942,10 @@ private fun SetRirSelectorRow(
  * the conditional structural-change template prompt, and Finish / Discard buttons.
  *
  * @param notes Current workout session notes text.
- * @param availableExercises Exercise library shown when [showAddPicker] is `true`.
- * @param showAddPicker Whether the inline exercise picker is expanded.
- * @param onToggleAddPicker Callback toggling the inline exercise picker.
+ * @param availableExercises Exercise library shown inside [ExercisePickerSheet] when [showAddPicker] is `true`.
+ * @param showAddPicker Whether the modal [ExercisePickerSheet] is open.
+ * @param onOpenAddPicker Callback opening [ExercisePickerSheet].
+ * @param onDismissAddPicker Callback closing [ExercisePickerSheet].
  * @param showFinishTemplatePrompt Whether to show the Keep vs. Update Template choice card.
  * @param callbacks [StrengthLoggerCallbacks] dispatching add-exercise, notes, finish, and discard actions.
  */
@@ -950,20 +954,25 @@ private fun ActiveSessionBottomControls(
     notes: String,
     availableExercises: List<ExerciseDefinition>,
     showAddPicker: Boolean,
-    onToggleAddPicker: () -> Unit,
+    onOpenAddPicker: () -> Unit,
+    onDismissAddPicker: () -> Unit,
     showFinishTemplatePrompt: Boolean,
     callbacks: StrengthLoggerCallbacks,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(ExerciseInnerSpacing)) {
         HorizontalDivider()
-        OutlinedButton(onClick = onToggleAddPicker, modifier = Modifier.fillMaxWidth().testTag("add_exercise_button")) {
+        OutlinedButton(onClick = onOpenAddPicker, modifier = Modifier.fillMaxWidth().testTag("add_exercise_button")) {
             Text(text = "+ Add Exercise")
         }
         if (showAddPicker) {
-            AddExerciseLibraryPicker(availableExercises) { definition ->
-                callbacks.onAddExercise(definition)
-                onToggleAddPicker()
-            }
+            ExercisePickerSheet(
+                availableExercises = availableExercises,
+                onSelectExercise = { definition ->
+                    callbacks.onAddExercise(definition)
+                    onDismissAddPicker()
+                },
+                onDismiss = onDismissAddPicker,
+            )
         }
         OutlinedTextField(
             value = notes,
@@ -976,37 +985,6 @@ private fun ActiveSessionBottomControls(
             FinishTemplateChoicePromptCard(callbacks = callbacks)
         }
         SessionFinishAndDiscardRow(onRequestFinish = callbacks.onRequestFinish, onDiscardSession = callbacks.onDiscardSession)
-    }
-}
-
-/**
- * Inline exercise picker listing entries from [availableExercises] to append to the active workout.
- *
- * @param availableExercises Movement-Pattern Exercise Library entries.
- * @param onSelectExercise Callback invoked when an [ExerciseDefinition] is chosen.
- */
-@Composable
-private fun AddExerciseLibraryPicker(
-    availableExercises: List<ExerciseDefinition>,
-    onSelectExercise: (ExerciseDefinition) -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(NestedCornerRadius),
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth().testTag("add_exercise_picker"),
-    ) {
-        Column(modifier = Modifier.padding(SetRowPadding), verticalArrangement = Arrangement.spacedBy(TightGap)) {
-            Text(text = "Select Exercise to Add", style = MaterialTheme.typography.labelMedium)
-            availableExercises.forEach { exercise ->
-                OutlinedButton(
-                    onClick = { onSelectExercise(exercise) },
-                    modifier = Modifier.fillMaxWidth().testTag("add_exercise_option_${exercise.exerciseId}"),
-                ) {
-                    Text(text = exercise.name, modifier = Modifier.weight(FLEX_WEIGHT))
-                    Text(text = exercise.movementPattern.displayLabel, style = MaterialTheme.typography.labelSmall)
-                }
-            }
-        }
     }
 }
 

@@ -1,6 +1,6 @@
 # Product Requirements Document (PRD) — Personal Hybrid Fitness Coach (`:app` Pixel Phone)
 
-> **Status:** In Progress (`V0-01` & `V0-02` Shipped; Reprioritized post-Run #1 for Splits, Bug Fixes & Cloud Gemini Coach)  
+> **Status:** In Progress (`V0-01` through `V0-06` Shipped; `V0-07` Active)  
 > **Target Hardware:** Google Pixel 11 Pro (App Host) + Pixel Watch 3 (Fitbit Native Run Sensor)  
 > **Dev Environment:** Apple Silicon MacBook Air (macOS), Android Studio, `adb`
 
@@ -52,7 +52,7 @@ This is a single-module, local-first Android fitness coach (`:app`, `com.ravi.fi
 | **UI** | Jetpack Compose Material 3, Navigation Compose | `v0` |
 | **Health Data** | Android Health Connect SDK (`androidx.health.connect:connect-client`) — Read `ExerciseSessionRecord`, `HeartRateRecord`, `SpeedRecord`, `DistanceRecord`, `StepsCadenceRecord`, `ElevationGainedRecord`; Write Strength `ExerciseSessionRecord` | `v0` |
 | **AI Coach** | Google Gemini REST API (`HttpsURLConnection` + `org.json`) + `AndroidKeyStore` (`AES-256-GCM`) key vault | `v0` |
-| **Persistence** | Room Database (`version = 2` with explicit non-destructive migrations: run annotations, coach chat threads, strength templates/sessions/sets) + Jetpack DataStore | `v0` |
+| **Persistence** | Room Database (`version = 4` with explicit non-destructive migrations: run annotations, coach chat threads, strength templates/sessions/sets, template archiving) + Jetpack DataStore | `v0` |
 | **Timers & Alerts** | `VibrationEffect` + visual timers (**strictly zero Android audio focus**) | `v0` |
 | **Future Cloud / Export (`v1+`)** | Optional Firebase Auth/Firestore cloud backup, Strava/FIT export, Google Sheets sync | `v1+` (Locked) |
 
@@ -78,13 +78,33 @@ This is a single-module, local-first Android fitness coach (`:app`, `com.ravi.fi
 - [x] **Phase 5 — `V0-05` (Priority #3): Autoregulated Strength & Timed-Circuit Logger + Live Strength Coach** *(Completed & Deployed)*
   - [x] Pre-seeded Movement-Pattern Exercise Library + 4 Personal Templates (*Heavy Benchpress*, *Heavy Squat*, *Heavy Deadlift*, *Home Full Body Timed Circuit*).
   - [x] Mutable live `WorkoutSession` cloning, ghost numbers, live Epley 1RM, `+ Add Set` / `Remove Set`, `RIR 0–4` autoregulation hints, mid-session reorder & movement-pattern swaps, haptics-only timers, Health Connect `EXERCISE_TYPE_STRENGTH_TRAINING` writes, *"Keep Original vs. Update Template"* prompt, and post-lift **Strength AI Coach** debrief.
-- [ ] **Phase 6 — `V0-06` (Priority #4): Program & Template Studio + Hybrid Today Fatigue Guardrail**
-  - [ ] Dedicated Template & Program Editor (create, edit, duplicate, reorder, archive templates & custom exercises).
-  - [ ] Hybrid Today Adherence Ring (deduplicating app-written strength sessions), multi-week streak, and `24–36h` Heavy Squat/Deadlift lower-body fatigue guardrail.
+- [x] **Phase 6 — `V0-06` (Priority #4 + UX Priority 1): Program & Template Studio, Hybrid Today Guardrail & Above-the-Fold UX** *(Completed)*
+  - [x] **Full-Screen `TemplateStudioScreen` & Shared `ExercisePickerSheet`:** Dedicated `NavHost` route (`template_studio`) + reusable searchable `ModalBottomSheet` with `MovementPattern` filter chips and Custom Exercise authoring (create, edit, duplicate, reorder, archive, and restore routines; Room `Migration(3, 4)` adding `isArchived`).
+  - [x] **Hybrid Today Command Center & Guardrail:** Circular **Weekly Adherence Ring** (deduplicating app-written strength sessions), multi-week consistency streak (`Streak: X wks • Gate X/3`), **`24–36h` Heavy Squat/Deadlift lower-body fatigue guardrail** positioned right above the NRC Launchpad, **1-tap `"Start Next Lift"`** card (replacing redundant `"Go to Runs"` / `"Go to Strength"` nav cards), **`PullToRefreshBox`** on `Today` and `Runs`, and auto-hiding `FitbitSyncStatusCard` on `Runs` once permissions are granted so synced runs appear above the fold.
+- [ ] **Phase 7 — `V0-07` (UX Priority 2): Gym-Floor Ergonomics, Guided Circuit Player & Visual Polish Sprint**
+  - [ ] **Full-Screen Active Strength Logger:** Dedicated `NavHost` route hiding Bottom Nav, sticky pinned Rest Timer bar, compact tabular set layout (`Set | lbs | Reps | RIR | ✓`), direct decimal/numeric keypad input supporting **`2.5 lb` micro-loading**, `48 dp` minimum touch targets, high-contrast RIR chips, `SetType.WARMUP` 1RM suppression, and a `Discard Workout` confirmation `AlertDialog`.
+  - [ ] **Guided Auto-Advancing Circuit Player:** Dedicated player for `isTimedCircuit` templates with giant countdown, active station + `"Up Next"` preview, auto-advancing `Work → Jump Rope/Transition → Next Station → Round Rest` loop with `VibrationEffect` cues (zero audio focus), and bodyweight-friendly rows hiding `0 lb` steppers by default.
+  - [ ] **Visual, Iconography & AI Coach Polish:** Bespoke `24dp` XML vector icons (`Runs`, `Strength`, `Coach`, `NRC Launch`), Material 3 tonal surface hierarchy (`surfaceContainerLow` / `surfaceContainer` / `surfaceContainerHigh`), athlete-friendly copy & pluralization (eliminating engineering jargon like `"Room"`, `"noBackupFilesDir"`, `"Re-Analyze Splits"` on Strength, and `"1 sets"`), concise AI Coach user bubbles + bold markdown rendering, quick Run Tag strip + Coach jump chip on `RunDetailScreen`, and collapsible configured setup cards in `SettingsScreen`.
 
 ---
 
-## 4. Future Backlog (`v1+` — Locked Until Requested)
-- Optional Firebase Auth + Cloud Firestore cross-device backup.
-- Garmin `.fit` / Strava API v3 export & Google Sheets Cloud Function mirroring.
-- Optional Wear OS companion if wrist rest-timer buzzes are ever desired.
+## 4. Post-`v0` Roadmap (`v1.0 → v2.0` — Phases 8–11, Locked Until `v0` Complete)
+
+### Phase 8 — `v1.0`: Visual Analytics & Hypertrophy Volume Landmarks
+- **Vico Compose Longitudinal Charts:** Multi-month trendlines for Zone 2 Pace / Efficiency Factor (`Speed ÷ HR`), Weekly Zone 2 Minutes, Epley 1RM curves per movement, and Cardiac Drift trends.
+- **Weekly Movement-Pattern Set Landmarks:** Tracks weekly hard working sets (`RIR 0–3`) per biomechanical pattern against sports-science hypertrophy bands (`MEV` / `MAV` ~`10–20 sets/wk`).
+
+### Phase 9 — `v1.1`: Pixel Watch Biometrics & Readiness Correlation
+- Reads passive recovery metrics already synced to **Android Health Connect** by Pixel Watch 3 / Fitbit:
+  - **Resting Heart Rate (`RestingHeartRateRecord`)**
+  - **Heart Rate Variability (`HeartRateVariabilityRmssdRecord`)**
+  - **Sleep Duration & Stages (`SleepSessionRecord`)**
+- Integrates biometric recovery trends alongside the `24–36h` lower-body lifting load on the `Today` readiness banner.
+
+### Phase 10 — `v1.2`: Cloud Backup & Data Portability
+- Encrypted cloud backup/sync (single-user Firebase Auth + offline Cloud Firestore or Google Drive backup) so phone upgrades never lose training history.
+- 1-tap CSV / Google Sheets mirroring and optional `.fit` / Strava API v3 workout sync.
+
+### Phase 11 — `v2.0`: Mesocycle & Race-Taper Periodization
+- 4–6 week strength accumulation → deload blocks (`RIR 3 → RIR 1 → Deload`) that automatically scale lower-body lifting volume down during NRC 10K / Half-Marathon peak and taper weeks.
+- Optional lightweight Wear OS companion tile/receiver if wrist gym rest-timer buzzes are ever desired.

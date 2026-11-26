@@ -151,6 +151,7 @@ data class TemplateExerciseSlot(
  * @property restSeconds Default rest timer duration in seconds between sets or rounds.
  * @property roundsCount Number of circuit rounds when [isTimedCircuit] is `true`.
  * @property slots Ordered list of [TemplateExerciseSlot] entries comprising the routine.
+ * @property isArchived `true` when hidden from the active Strength Hub into the archive drawer.
  */
 data class WorkoutTemplate(
     val templateId: String,
@@ -162,7 +163,37 @@ data class WorkoutTemplate(
     val restSeconds: Int,
     val roundsCount: Int,
     val slots: List<TemplateExerciseSlot>,
+    val isArchived: Boolean = false,
 )
+
+/**
+ * Mutable editor blueprint used inside the Phase 6 (`V0-06`) Program & Template Studio when
+ * creating a brand-new routine or editing an existing [WorkoutTemplate].
+ *
+ * @property editingTemplateId Existing `templateId` being edited, or `null` when creating a new routine.
+ * @property title User-editable routine display name.
+ * @property focusBadge Short biomechanical or interval-format subtitle pill.
+ * @property isTimedCircuit `true` for interval circuits; `false` for straight/ramping strength routines.
+ * @property workSeconds Work station interval in seconds when [isTimedCircuit] is `true`.
+ * @property transitionSeconds Station transition / jump-rope interval in seconds when [isTimedCircuit] is `true`.
+ * @property restSeconds Rest duration in seconds between sets or circuit rounds.
+ * @property roundsCount Number of rounds when [isTimedCircuit] is `true`.
+ * @property slots Ordered [TemplateExerciseSlot] list configured in the editor.
+ */
+data class TemplateStudioDraft(
+    val editingTemplateId: String? = null,
+    val title: String = "",
+    val focusBadge: String = "Custom Hybrid Routine",
+    val isTimedCircuit: Boolean = false,
+    val workSeconds: Int = 0,
+    val transitionSeconds: Int = 0,
+    val restSeconds: Int = 120,
+    val roundsCount: Int = 1,
+    val slots: List<TemplateExerciseSlot> = emptyList(),
+) {
+    /** Whether [title] is non-blank and at least one [TemplateExerciseSlot] has been configured. */
+    val canSave: Boolean get() = title.isNotBlank() && slots.isNotEmpty()
+}
 
 /**
  * Mutable set row inside an [ActiveWorkoutSession] supporting steppers, RIR `0..4`, and Epley 1RM.
@@ -285,23 +316,28 @@ data class CompletedStrengthWorkoutSummary(
 )
 
 /**
- * Unidirectional UI state snapshot driving the Phase 5 Strength Hub and live workout logger.
+ * Unidirectional UI state snapshot driving the Phase 5–6 Strength Hub, Program & Template Studio,
+ * and live workout logger.
  *
- * @property templates Ordered master [WorkoutTemplate] routines (4 personal routines pre-seeded).
- * @property exercises Movement-Pattern Exercise Library entries available for `⇄` swaps and additions.
+ * @property templates Ordered active master [WorkoutTemplate] routines (4 personal routines pre-seeded).
+ * @property archivedTemplates Archived [WorkoutTemplate] routines available for 1-tap restoration.
+ * @property exercises Movement-Pattern Exercise Library entries available for swaps, studio, and additions.
  * @property activeSession Currently active mutable [ActiveWorkoutSession], or `null` when idle.
  * @property completedSessions Recent finished [CompletedStrengthWorkoutSummary] sessions newest first.
  * @property restTimer Haptics-only [RestTimerState] for rest intervals and timed-circuit stations.
  * @property showFinishTemplatePrompt `true` when Finish requires choosing Keep vs. Update Template.
  * @property selectedCoachSessionId Optional `sessionId` of a completed workout focused in AI Coach.
+ * @property studioDraft Active [TemplateStudioDraft] when the Template Studio editor is open, or `null`.
  */
 data class StrengthHubViewState(
     val templates: List<WorkoutTemplate> = emptyList(),
+    val archivedTemplates: List<WorkoutTemplate> = emptyList(),
     val exercises: List<ExerciseDefinition> = emptyList(),
     val activeSession: ActiveWorkoutSession? = null,
     val completedSessions: List<CompletedStrengthWorkoutSummary> = emptyList(),
     val restTimer: RestTimerState = RestTimerState(),
     val showFinishTemplatePrompt: Boolean = false,
     val selectedCoachSessionId: String? = null,
+    val studioDraft: TemplateStudioDraft? = null,
 )
 

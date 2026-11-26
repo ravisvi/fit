@@ -33,6 +33,7 @@ data class ExerciseEntity(
  * @property restSeconds Default rest timer duration in seconds.
  * @property roundsCount Number of circuit rounds.
  * @property slotsJson Deterministic JSON array of `TemplateExerciseSlot` items.
+ * @property isArchived `true` when hidden from active routines in the Template Studio.
  */
 @Entity(tableName = "workout_templates")
 data class WorkoutTemplateEntity(
@@ -46,6 +47,7 @@ data class WorkoutTemplateEntity(
     val restSeconds: Int,
     val roundsCount: Int,
     val slotsJson: String,
+    val isArchived: Boolean = false,
 )
 
 /**

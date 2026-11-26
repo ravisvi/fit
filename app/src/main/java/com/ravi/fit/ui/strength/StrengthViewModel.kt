@@ -9,8 +9,11 @@ import com.ravi.fit.data.strength.StrengthRepository
 import com.ravi.fit.domain.strength.ActiveWorkoutSession
 import com.ravi.fit.domain.strength.CompletedStrengthWorkoutSummary
 import com.ravi.fit.domain.strength.ExerciseDefinition
+import com.ravi.fit.domain.strength.MovementPattern
 import com.ravi.fit.domain.strength.RestTimerState
 import com.ravi.fit.domain.strength.StrengthHubViewState
+import com.ravi.fit.domain.strength.TemplateStudioDraft
+import com.ravi.fit.domain.strength.TemplateStudioDraftReducer
 import com.ravi.fit.domain.strength.WorkoutTemplate
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -24,10 +27,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Presentation state holder coordinating the Phase 5 Strength & Timed-Circuit Logger, haptics-only
- * rest/circuit countdown timers, template/session separation, and Strength AI Coach selection.
+ * Presentation state holder coordinating the Phase 5–6 Strength & Timed-Circuit Logger,
+ * Program & Template Studio, haptics-only rest/circuit countdown timers, template/session
+ * separation, and Strength AI Coach selection.
  *
- * @property repository Offline-first [StrengthRepository] managing templates, live sessions, and sets.
+ * @property repository Offline-first [StrengthRepository] managing templates, studio edits, live sessions, and sets.
  * @property hapticCueEmitter Haptics-only [HapticCueEmitter] buzzing on timer completion (zero audio focus).
  * @property tickDelayMillis Coroutine tick interval in milliseconds (`1000L` in production).
  */
@@ -40,20 +44,26 @@ class StrengthViewModel(
     private val restTimerFlow = MutableStateFlow(RestTimerState())
     private val finishPromptFlow = MutableStateFlow(false)
     private val selectedCoachSessionIdFlow = MutableStateFlow<String?>(null)
+    private val studioDraftFlow = MutableStateFlow<TemplateStudioDraft?>(null)
     private var timerJob: Job? = null
 
     /** Combined stream of [StrengthHubViewState] observed by `StrengthHubScreen`. */
     val uiState: StateFlow<StrengthHubViewState> = combine(
         combine(
             repository.templatesFlow.onStart { emit(emptyList()) },
+            repository.archivedTemplatesFlow.onStart { emit(emptyList()) },
             repository.exercisesFlow.onStart { emit(emptyList()) },
             repository.activeSessionFlow.onStart { emit(null) },
             repository.completedSessionsFlow.onStart { emit(emptyList()) },
             ::CatalogAndSessionSnapshot,
         ),
-        restTimerFlow,
-        finishPromptFlow,
-        selectedCoachSessionIdFlow,
+        combine(
+            restTimerFlow,
+            finishPromptFlow,
+            selectedCoachSessionIdFlow,
+            studioDraftFlow,
+            ::EphemeralUiSnapshot,
+        ),
         ::assembleViewState,
     ).stateIn(
         scope = viewModelScope,
@@ -68,11 +78,12 @@ class StrengthViewModel(
     }
 
     /**
-     * Clones [templateId] into a mutable live workout session.
+     * Clones [templateId] into a mutable live workout session and closes any open studio draft.
      *
      * @param templateId Master [WorkoutTemplate] identifier to start.
      */
     fun startWorkout(templateId: String) {
+        studioDraftFlow.value = null
         viewModelScope.launch {
             repository.startSessionFromTemplate(templateId)
         }
@@ -194,6 +205,270 @@ class StrengthViewModel(
     }
 
     /**
+     * Opens the Program & Template Studio initialized with a blank [TemplateStudioDraft].
+     */
+    fun openNewTemplateStudio() {
+        studioDraftFlow.value = TemplateStudioDraftReducer.newBlankDraft()
+    }
+
+    /**
+     * Opens the Program & Template Studio pre-populated from [templateId] when found.
+     *
+     * @param templateId Existing [WorkoutTemplate] identifier to edit.
+     */
+    fun openEditTemplateStudio(templateId: String) {
+        val existing = (uiState.value.templates + uiState.value.archivedTemplates)
+            .firstOrNull { template -> template.templateId == templateId } ?: return
+        studioDraftFlow.value = TemplateStudioDraftReducer.fromTemplate(existing)
+    }
+
+    /**
+     * Closes the Program & Template Studio without persisting unsaved draft changes.
+     */
+    fun closeTemplateStudio() {
+        studioDraftFlow.value = null
+    }
+
+    /**
+     * Updates the routine [title] inside the open [TemplateStudioDraft].
+     *
+     * @param title Updated routine display name.
+     */
+    fun updateStudioTitle(title: String) {
+        studioDraftFlow.update { draft -> draft?.copy(title = title) }
+    }
+
+    /**
+     * Updates the routine [focusBadge] inside the open [TemplateStudioDraft].
+     *
+     * @param focusBadge Updated movement-focus subtitle badge.
+     */
+    fun updateStudioFocusBadge(focusBadge: String) {
+        studioDraftFlow.update { draft -> draft?.copy(focusBadge = focusBadge) }
+    }
+
+    /**
+     * Switches the open [TemplateStudioDraft] between straight-set strength and timed-circuit modes.
+     *
+     * @param isTimedCircuit `true` for timed circuit; `false` for strength sets.
+     */
+    fun toggleStudioTimedCircuit(isTimedCircuit: Boolean) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.toggleTimedCircuit(current, isTimedCircuit) }
+        }
+    }
+
+    /**
+     * Adjusts default rest seconds inside the open [TemplateStudioDraft] by [deltaSeconds].
+     *
+     * @param deltaSeconds Signed duration delta in seconds.
+     */
+    fun adjustStudioRestSeconds(deltaSeconds: Int) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.adjustRestSeconds(current, deltaSeconds) }
+        }
+    }
+
+    /**
+     * Adjusts circuit work seconds inside the open [TemplateStudioDraft] by [deltaSeconds].
+     *
+     * @param deltaSeconds Signed duration delta in seconds.
+     */
+    fun adjustStudioWorkSeconds(deltaSeconds: Int) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.adjustWorkSeconds(current, deltaSeconds) }
+        }
+    }
+
+    /**
+     * Adjusts circuit transition seconds inside the open [TemplateStudioDraft] by [deltaSeconds].
+     *
+     * @param deltaSeconds Signed duration delta in seconds.
+     */
+    fun adjustStudioTransitionSeconds(deltaSeconds: Int) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.adjustTransitionSeconds(current, deltaSeconds) }
+        }
+    }
+
+    /**
+     * Adjusts circuit round count inside the open [TemplateStudioDraft] by [deltaRounds].
+     *
+     * @param deltaRounds Signed round step (`-1` or `+1`).
+     */
+    fun adjustStudioRoundsCount(deltaRounds: Int) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.adjustRoundsCount(current, deltaRounds) }
+        }
+    }
+
+    /**
+     * Appends [exercise] as a slot inside the open [TemplateStudioDraft].
+     *
+     * @param exercise [ExerciseDefinition] selected from the library.
+     */
+    fun addExerciseToStudioDraft(exercise: ExerciseDefinition) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.appendExerciseSlot(current, exercise) }
+        }
+    }
+
+    /**
+     * Removes the slot at [slotIndex] from the open [TemplateStudioDraft].
+     *
+     * @param slotIndex 0-based slot index to remove.
+     */
+    fun removeStudioSlot(slotIndex: Int) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.removeSlotAt(current, slotIndex) }
+        }
+    }
+
+    /**
+     * Reorders the slot at [slotIndex] by [deltaOrder] (`-1` up, `+1` down) inside the studio draft.
+     *
+     * @param slotIndex Current 0-based slot position.
+     * @param deltaOrder Relative offset (`-1` or `+1`).
+     */
+    fun moveStudioSlot(slotIndex: Int, deltaOrder: Int) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.moveSlot(current, slotIndex, deltaOrder) }
+        }
+    }
+
+    /**
+     * Adjusts target set count on [slotIndex] inside the studio draft by [deltaSets].
+     *
+     * @param slotIndex 0-based slot position.
+     * @param deltaSets Signed set count step.
+     */
+    fun adjustStudioSlotSets(slotIndex: Int, deltaSets: Int) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.adjustSlotSets(current, slotIndex, deltaSets) }
+        }
+    }
+
+    /**
+     * Adjusts target reps or seconds on [slotIndex] inside the studio draft by [delta].
+     *
+     * @param slotIndex 0-based slot position.
+     * @param delta Signed repetition or second delta.
+     */
+    fun adjustStudioSlotRepsOrSeconds(slotIndex: Int, delta: Int) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.adjustSlotRepsOrSeconds(current, slotIndex, delta) }
+        }
+    }
+
+    /**
+     * Adjusts default starting load on [slotIndex] inside the studio draft by [deltaLbs].
+     *
+     * @param slotIndex 0-based slot position.
+     * @param deltaLbs Signed weight delta in pounds.
+     */
+    fun adjustStudioSlotWeight(slotIndex: Int, deltaLbs: Double) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.adjustSlotWeight(current, slotIndex, deltaLbs) }
+        }
+    }
+
+    /**
+     * Toggles warm-up set inclusion on [slotIndex] inside the studio draft.
+     *
+     * @param slotIndex 0-based slot position.
+     */
+    fun toggleStudioSlotWarmup(slotIndex: Int) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.toggleSlotWarmup(current, slotIndex) }
+        }
+    }
+
+    /**
+     * Toggles heavy top-set tagging on [slotIndex] inside the studio draft.
+     *
+     * @param slotIndex 0-based slot position.
+     */
+    fun toggleStudioSlotTopSet(slotIndex: Int) {
+        studioDraftFlow.update { draft ->
+            draft?.let { current -> TemplateStudioDraftReducer.toggleSlotTopSet(current, slotIndex) }
+        }
+    }
+
+    /**
+     * Persists the open [TemplateStudioDraft] to Room when valid and closes the studio editor.
+     */
+    fun saveStudioTemplate() {
+        val draft = studioDraftFlow.value ?: return
+        if (!draft.canSave) return
+        viewModelScope.launch {
+            val savedId = repository.saveTemplateDraft(draft)
+            if (savedId != null) {
+                studioDraftFlow.value = null
+            }
+        }
+    }
+
+    /**
+     * Duplicates [templateId] as a new active routine in the Strength Hub.
+     *
+     * @param templateId Source template identifier to copy.
+     */
+    fun duplicateTemplate(templateId: String) {
+        viewModelScope.launch { repository.duplicateTemplate(templateId) }
+    }
+
+    /**
+     * Reorders [templateId] by [deltaOrder] (`-1` up, `+1` down) among active Strength Hub templates.
+     *
+     * @param templateId Target template identifier.
+     * @param deltaOrder Relative sort position delta (`-1` or `+1`).
+     */
+    fun moveTemplate(templateId: String, deltaOrder: Int) {
+        viewModelScope.launch { repository.moveTemplateOrder(templateId, deltaOrder) }
+    }
+
+    /**
+     * Moves [templateId] into the archived routines drawer.
+     *
+     * @param templateId Target template identifier to archive.
+     */
+    fun archiveTemplate(templateId: String) {
+        viewModelScope.launch { repository.setTemplateArchived(templateId, archived = true) }
+    }
+
+    /**
+     * Restores [templateId] from the archived drawer back into active Strength Hub routines.
+     *
+     * @param templateId Target template identifier to restore.
+     */
+    fun restoreTemplate(templateId: String) {
+        viewModelScope.launch { repository.setTemplateArchived(templateId, archived = false) }
+    }
+
+    /**
+     * Creates a custom [ExerciseDefinition] in the Movement-Pattern Exercise Library and, when
+     * [appendToStudioDraft] is `true`, appends it directly to the open [TemplateStudioDraft].
+     *
+     * @param name Custom exercise display name.
+     * @param movementPattern Biomechanical [MovementPattern] category.
+     * @param isTimedDefault Whether sets default to seconds rather than repetitions.
+     * @param appendToStudioDraft Whether to append the created exercise into an open studio draft.
+     */
+    fun createCustomExercise(
+        name: String,
+        movementPattern: MovementPattern,
+        isTimedDefault: Boolean = false,
+        appendToStudioDraft: Boolean = true,
+    ) {
+        viewModelScope.launch {
+            val created = repository.createCustomExercise(name, movementPattern, isTimedDefault) ?: return@launch
+            if (appendToStudioDraft) {
+                addExerciseToStudioDraft(created)
+            }
+        }
+    }
+
+    /**
      * Starts a haptics-only visual countdown timer for [durationSeconds] labeled with [label].
      *
      * @param label Short timer phase name (e.g., `"Rest Timer"`, `"45s Work"`, `"30s Jump Rope"`).
@@ -309,41 +584,56 @@ class StrengthViewModel(
     }
 
     /**
-     * Assembles [StrengthHubViewState] from repository streams and ephemeral timer/dialog state.
+     * Assembles [StrengthHubViewState] from repository streams and ephemeral timer/dialog/studio state.
      *
      * @param snapshot Grouped repository flows.
-     * @param restTimer Current haptics-only [RestTimerState].
-     * @param showPrompt Whether the structural-change finish prompt is visible.
-     * @param selectedCoachId Optional focused completed session ID.
+     * @param ephemeral Grouped timer, prompt, coach selection, and studio draft state.
      */
     private fun assembleViewState(
         snapshot: CatalogAndSessionSnapshot,
-        restTimer: RestTimerState,
-        showPrompt: Boolean,
-        selectedCoachId: String?,
+        ephemeral: EphemeralUiSnapshot,
     ): StrengthHubViewState = StrengthHubViewState(
         templates = snapshot.templates,
+        archivedTemplates = snapshot.archivedTemplates,
         exercises = snapshot.exercises,
         activeSession = snapshot.activeSession,
         completedSessions = snapshot.completedSessions,
-        restTimer = restTimer,
-        showFinishTemplatePrompt = showPrompt,
-        selectedCoachSessionId = selectedCoachId ?: snapshot.completedSessions.firstOrNull()?.sessionId,
+        restTimer = ephemeral.restTimer,
+        showFinishTemplatePrompt = ephemeral.showFinishPrompt,
+        selectedCoachSessionId = ephemeral.selectedCoachId ?: snapshot.completedSessions.firstOrNull()?.sessionId,
+        studioDraft = ephemeral.studioDraft,
     )
 
     /**
-     * Internal holder grouping the four repository streams inside `combine`.
+     * Internal holder grouping the five repository streams inside `combine`.
      *
-     * @property templates Ordered master workout templates.
+     * @property templates Ordered active master workout templates.
+     * @property archivedTemplates Archived workout templates.
      * @property exercises Available exercise definitions.
      * @property activeSession Current live workout session, if any.
      * @property completedSessions Recent finished workouts.
      */
     private data class CatalogAndSessionSnapshot(
         val templates: List<WorkoutTemplate>,
+        val archivedTemplates: List<WorkoutTemplate>,
         val exercises: List<ExerciseDefinition>,
         val activeSession: ActiveWorkoutSession?,
         val completedSessions: List<CompletedStrengthWorkoutSummary>,
+    )
+
+    /**
+     * Internal holder grouping the four ViewModel-local ephemeral UI flows inside `combine`.
+     *
+     * @property restTimer Current haptics-only [RestTimerState].
+     * @property showFinishPrompt Whether the structural-change finish prompt is visible.
+     * @property selectedCoachId Optional focused completed session ID.
+     * @property studioDraft Optional active [TemplateStudioDraft] inside Template Studio.
+     */
+    private data class EphemeralUiSnapshot(
+        val restTimer: RestTimerState,
+        val showFinishPrompt: Boolean,
+        val selectedCoachId: String?,
+        val studioDraft: TemplateStudioDraft?,
     )
 
     /**

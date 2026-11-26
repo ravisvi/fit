@@ -34,10 +34,30 @@ interface StrengthDao {
     suspend fun upsertExercises(entities: List<ExerciseEntity>)
 
     /**
-     * Streams all master workout templates ordered by `sortOrder`.
+     * Streams all active (non-archived) master workout templates ordered by `sortOrder`.
      */
-    @Query("SELECT * FROM workout_templates ORDER BY sortOrder ASC")
+    @Query("SELECT * FROM workout_templates WHERE isArchived = 0 ORDER BY sortOrder ASC, templateId ASC")
     fun observeAllTemplates(): Flow<List<WorkoutTemplateEntity>>
+
+    /**
+     * Streams archived master workout templates ordered by `sortOrder`.
+     */
+    @Query("SELECT * FROM workout_templates WHERE isArchived = 1 ORDER BY sortOrder ASC, templateId ASC")
+    fun observeArchivedTemplates(): Flow<List<WorkoutTemplateEntity>>
+
+    /**
+     * Fetches all active (non-archived) master workout templates synchronously for reordering.
+     */
+    @Query("SELECT * FROM workout_templates WHERE isArchived = 0 ORDER BY sortOrder ASC, templateId ASC")
+    suspend fun getActiveTemplates(): List<WorkoutTemplateEntity>
+
+    /**
+     * Counts persisted exercises by [exerciseId] to prevent duplicate custom slugs.
+     *
+     * @param exerciseId Candidate exercise identifier.
+     */
+    @Query("SELECT COUNT(*) FROM exercises WHERE exerciseId = :exerciseId")
+    suspend fun countExerciseById(exerciseId: String): Int
 
     /**
      * Counts persisted workout templates so the 4 personal routines seed once on first launch.

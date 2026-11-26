@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -13,18 +14,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,7 +38,6 @@ import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.health.HealthPermissionState
 import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.UserSettings
-import com.ravi.fit.data.settings.recoveryCeilingBpm
 import com.ravi.fit.domain.aerobic.AnalyzedRun
 import com.ravi.fit.domain.aerobic.BaseBuilderProgress
 import com.ravi.fit.domain.aerobic.CardiacDriftResult
@@ -79,6 +80,18 @@ private val PillHorizontalPadding = 10.dp
 
 /** Vertical padding inside compact status and tag pills. */
 private val PillVerticalPadding = 4.dp
+
+/** Horizontal padding inside the compact Zone 2 target pill. */
+private val ZonePillHorizontalPadding = 12.dp
+
+/** Vertical padding inside the compact Zone 2 target pill. */
+private val ZonePillVerticalPadding = 6.dp
+
+/** Vertical padding inside the compact 1-tap NRC launchpad card. */
+private val CompactLaunchVerticalPadding = 10.dp
+
+/** Minimum accessible touch target height for primary CTA buttons. */
+private val TouchTargetMinHeight = 48.dp
 
 /** Equal width weight for side-by-side buttons and metric cards. */
 private const val HALF_ROW_WEIGHT = 1f
@@ -220,19 +233,21 @@ private const val PREVIEW_WEEK_RUN_COUNT = 2
 
 /**
  * Runs hub combining the two-stage mode toggle (`1. Base → 60m Z2` vs. `2. NRC Plan Mode`),
- * active Zone 2 target window, stage progression hero card, Efficiency Factor & Cardiac Drift
- * summary tiles, 1-tap Nike Run Club launchpad, and synced Fitbit Health Connect run feed.
+ * compact Zone 2 target pill, stage progression hero card, Efficiency Factor & Cardiac Drift
+ * summary tiles, conditional Health Connect prompt when permissions are missing, compact
+ * 1-tap Nike Run Club launchpad, and synced Fitbit Health Connect run feed inside a pull-to-refresh box.
  *
  * @param settings Current [UserSettings] governing Zone 2 BPM bounds and [RunningStage].
  * @param healthPermissions Current [HealthPermissionState] for Fitbit Exercise Health Connect sync.
  * @param onSelectRunningStage Callback invoked when the user switches running stage from the header.
  * @param onHealthConnectAction Callback invoked when the user taps the Health Connect action button.
  * @param runsUiState Reactive [RunsUiState] containing analyzed runs and progression summaries.
- * @param onLaunchNrc Callback invoked when the user taps `"Open Nike Run Club"`.
- * @param onSyncRuns Callback invoked when the user taps `"Sync"` to refresh Health Connect runs.
+ * @param onLaunchNrc Callback invoked when the user taps `"Open NRC"`.
+ * @param onSyncRuns Callback invoked when the user pulls to refresh or taps `"Sync"`.
  * @param onOpenRunDetail Callback invoked with a `sessionId` when a synced run card is tapped.
- * @param modifier Optional [Modifier] applied to the scrollable root container.
+ * @param modifier Optional [Modifier] applied to the pull-to-refresh root container.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RunsScreen(
     settings: UserSettings,
@@ -245,36 +260,43 @@ fun RunsScreen(
     onOpenRunDetail: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    PullToRefreshBox(
+        isRefreshing = runsUiState.isSyncing,
+        onRefresh = onSyncRuns,
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(ScreenPadding),
-        verticalArrangement = Arrangement.spacedBy(SectionSpacing),
+            .testTag("runs_pull_refresh"),
     ) {
-        RunsHeaderSection(
-            activeStage = settings.runningStage,
-            onSelectRunningStage = onSelectRunningStage,
-        )
-        Zone2TargetRunCard(settings = settings)
-        StageHeroProgressCard(
-            runningStage = settings.runningStage,
-            runsUiState = runsUiState,
-        )
-        AerobicMetricsSummaryRow(runsUiState = runsUiState)
-        FitbitSyncStatusCard(
-            healthPermissions = healthPermissions,
-            onHealthConnectAction = onHealthConnectAction,
-        )
-        NrcLaunchpadCard(
-            settings = settings,
-            onLaunchNrc = onLaunchNrc,
-        )
-        SyncedFitbitRunsSection(
-            runsUiState = runsUiState,
-            onSyncRuns = onSyncRuns,
-            onOpenRunDetail = onOpenRunDetail,
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(ScreenPadding),
+            verticalArrangement = Arrangement.spacedBy(SectionSpacing),
+        ) {
+            RunsHeaderSection(
+                activeStage = settings.runningStage,
+                onSelectRunningStage = onSelectRunningStage,
+            )
+            Zone2TargetPill(settings = settings)
+            StageHeroProgressCard(
+                runningStage = settings.runningStage,
+                runsUiState = runsUiState,
+            )
+            AerobicMetricsSummaryRow(runsUiState = runsUiState)
+            if (!healthPermissions.allPermissionsGranted) {
+                FitbitSyncStatusCard(
+                    healthPermissions = healthPermissions,
+                    onHealthConnectAction = onHealthConnectAction,
+                )
+            }
+            NrcLaunchpadCard(onLaunchNrc = onLaunchNrc)
+            SyncedFitbitRunsSection(
+                runsUiState = runsUiState,
+                onSyncRuns = onSyncRuns,
+                onOpenRunDetail = onOpenRunDetail,
+            )
+        }
     }
 }
 
@@ -382,54 +404,26 @@ private fun StageToggleOptionButton(
 }
 
 /**
- * Card highlighting the active Zone 2 BPM window and stage-specific physiological focus.
+ * Compact single-row pill highlighting the athlete's active Zone 2 heart-rate window.
  *
- * @param settings Current [UserSettings] containing Zone 2 bounds and [RunningStage].
+ * @param settings Current [UserSettings] containing Zone 2 floor and ceiling BPM.
  */
 @Composable
-private fun Zone2TargetRunCard(settings: UserSettings) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+private fun Zone2TargetPill(settings: UserSettings) {
+    Surface(
+        shape = RoundedCornerShape(PillCornerRadius),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier = Modifier.testTag("runs_zone2_target_pill"),
     ) {
-        Column(
-            modifier = Modifier.padding(CardPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
-        ) {
-            Text(
-                text = "Zone 2 Aerobic Target",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-            Text(
-                text = "${settings.zone2FloorBpm}–${settings.zone2CeilingBpm} BPM",
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-            Text(
-                text = formatStageCoachingFocus(settings),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-        }
-    }
-}
-
-/**
- * Builds the coaching guidance copy tailored to [settings].
- *
- * @param settings Current [UserSettings] snapshot.
- * @return Stage-specific aerobic coaching explanation string.
- */
-private fun formatStageCoachingFocus(settings: UserSettings): String {
-    val recoveryCap = recoveryCeilingBpm(settings)
-    return when (settings.runningStage) {
-        RunningStage.BASE_BUILDER_60M ->
-            "Goal: Reach 60 continuous minutes in Zone 2 with < 5% Pa:HR cardiac drift. " +
-                "Post-heavy-legs recovery ceiling: $recoveryCap BPM."
-        RunningStage.NRC_PLAN_LOG ->
-            "Goal: Pair NRC Guided Runs with 80/20 polarization (~80% easy Zone 1–2, ~20% speed/tempo) " +
-                "while tracking Efficiency Factor."
+        Text(
+            text = "Zone 2 Target: ${settings.zone2FloorBpm}–${settings.zone2CeilingBpm} BPM",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(
+                horizontal = ZonePillHorizontalPadding,
+                vertical = ZonePillVerticalPadding,
+            ),
+        )
     }
 }
 
@@ -704,7 +698,7 @@ private fun formatDriftStabilitySubtitle(cardiacDrift: CardiacDriftResult?): Str
 }
 
 /**
- * Card displaying Fitbit Exercise -> Android Health Connect sync readiness for run ingestion.
+ * Conditional Health Connect permission prompt card shown only when Fitbit sync permissions are missing.
  *
  * @param healthPermissions Current [HealthPermissionState] snapshot.
  * @param onHealthConnectAction Callback invoked when the user taps the permission/settings CTA.
@@ -714,52 +708,46 @@ private fun FitbitSyncStatusCard(
     healthPermissions: HealthPermissionState,
     onHealthConnectAction: () -> Unit,
 ) {
-    val isReady = healthPermissions.allPermissionsGranted
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("runs_hc_sync_card"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
             verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
         ) {
-            FitbitSyncHeaderRow(isReady = isReady)
+            FitbitSyncHeaderRow()
             Text(
                 text = formatFitbitSyncDetail(healthPermissions),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (!isReady) {
-                Button(
-                    onClick = onHealthConnectAction,
-                    modifier = Modifier.fillMaxWidth().testTag("runs_hc_action_button"),
-                ) {
-                    Text(text = "Connect Health Connect")
-                }
+            Button(
+                onClick = onHealthConnectAction,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("runs_hc_action_button"),
+            ) {
+                Text(text = "Connect Health Connect")
             }
         }
     }
 }
 
 /**
- * Title row inside [FitbitSyncStatusCard] indicating whether Fitbit run sync is active.
- *
- * @param isReady Whether all required Health Connect permissions are currently granted.
+ * Title row inside [FitbitSyncStatusCard] alerting the athlete that Fitbit sync permissions are incomplete.
  */
 @Composable
-private fun FitbitSyncHeaderRow(isReady: Boolean) {
-    val statusIcon = if (isReady) Icons.Default.Check else Icons.Default.Warning
-    val title = if (isReady) {
-        "Fitbit Health Connect Sync Ready"
-    } else {
-        "Fitbit Sync Needs Permissions"
-    }
+private fun FitbitSyncHeaderRow() {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
     ) {
-        Icon(imageVector = statusIcon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-        Text(text = title, style = MaterialTheme.typography.titleMedium)
+        Icon(imageVector = Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Text(text = "Fitbit Sync Needs Permissions", style = MaterialTheme.typography.titleMedium)
     }
 }
 
@@ -770,54 +758,58 @@ private fun FitbitSyncHeaderRow(isReady: Boolean) {
  * @return Human-readable status description for Fitbit Exercise run sync.
  */
 private fun formatFitbitSyncDetail(healthPermissions: HealthPermissionState): String {
-    return when {
-        healthPermissions.availability == HealthConnectAvailability.UPDATE_REQUIRED ->
+    return when (healthPermissions.availability) {
+        HealthConnectAvailability.UPDATE_REQUIRED ->
             "Update Android Health Connect from Google Play to import Pixel Watch 3 runs."
-        healthPermissions.availability == HealthConnectAvailability.NOT_SUPPORTED ->
+        HealthConnectAvailability.NOT_SUPPORTED ->
             "Android Health Connect is not yet installed or supported on this device."
-        healthPermissions.allPermissionsGranted ->
-            "Pixel Watch 3 runs recorded in Fitbit Exercise sync Exercise, 1 Hz Heart Rate, Speed, and Distance automatically."
-        else ->
+        HealthConnectAvailability.AVAILABLE ->
             "Grant Health Connect read permissions (${healthPermissions.grantedPermissions.size}/${healthPermissions.requiredPermissions.size} granted) to analyze Fitbit Zone 2 runs."
     }
 }
 
 /**
- * 1-tap Nike Run Club audio companion launchpad paired with the Pixel Watch 3 pre-run checklist.
+ * Compact single-row 1-tap Nike Run Club audio companion launchpad keeping Synced Runs above the fold.
  *
- * @param settings Active [UserSettings] supplying the athlete's Zone 2 floor and ceiling BPM.
- * @param onLaunchNrc Callback invoked when `"Open Nike Run Club"` is pressed.
+ * @param onLaunchNrc Callback invoked when `"Open NRC"` is pressed.
  */
 @Composable
-private fun NrcLaunchpadCard(
-    settings: UserSettings,
-    onLaunchNrc: () -> Unit,
-) {
+private fun NrcLaunchpadCard(onLaunchNrc: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
     ) {
-        Column(
-            modifier = Modifier.padding(CardPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = CardPadding, vertical = CompactLaunchVerticalPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
         ) {
-            Text(
-                text = "1-Tap Nike Run Club Launchpad",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-            Text(
-                text = "Fitbit Run · Custom Zone ${settings.zone2FloorBpm}–${settings.zone2CeilingBpm} BPM · Voice Cues OFF",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
+            Column(
+                modifier = Modifier.weight(TITLE_FILL_WEIGHT),
+                verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+            ) {
+                Text(
+                    text = "Nike Run Club",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text(
+                    text = "Fitbit Watch HR • Voice Cues OFF",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
             Button(
                 onClick = onLaunchNrc,
-                modifier = Modifier.fillMaxWidth().testTag("runs_open_nrc_button"),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("runs_open_nrc_button"),
             ) {
                 Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null)
-                Spacer(modifier = Modifier.width(InlineSpacing))
-                Text(text = "Open Nike Run Club")
+                Spacer(modifier = Modifier.width(CompactSpacing))
+                Text(text = "Open NRC")
             }
         }
     }

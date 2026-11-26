@@ -43,14 +43,17 @@ abstract class FitDatabase : RoomDatabase() {
      * Schema migrations and process-wide singleton holder for [FitDatabase].
      */
     companion object {
-        /** Current Room schema version (`3`: adds Strength library, templates, sessions, and sets). */
-        const val SCHEMA_VERSION: Int = 3
+        /** Current Room schema version (`4`: adds `isArchived` to `workout_templates` for Template Studio). */
+        const val SCHEMA_VERSION: Int = 4
 
         /** Initial Room schema version shipped in Phases 1–2 (`run_annotations`). */
         const val VERSION_1: Int = 1
 
         /** Phase 4 Room schema version (`coach_messages`). */
         const val VERSION_2: Int = 2
+
+        /** Phase 5 Room schema version (`exercises`, `workout_templates`, `workout_sessions`, `session_sets`). */
+        const val VERSION_3: Int = 3
 
         /** SQLite database filename stored inside the application's private databases directory. */
         const val DATABASE_NAME: String = "fit_database.db"
@@ -70,10 +73,10 @@ abstract class FitDatabase : RoomDatabase() {
         }
 
         /**
-         * Non-destructive migration from [VERSION_2] to [SCHEMA_VERSION] (`3`) adding the four
+         * Non-destructive migration from [VERSION_2] to [VERSION_3] adding the four
          * Phase 5 Strength tables while preserving all `run_annotations` and `coach_messages` rows.
          */
-        val MIGRATION_2_3: Migration = object : Migration(VERSION_2, SCHEMA_VERSION) {
+        val MIGRATION_2_3: Migration = object : Migration(VERSION_2, VERSION_3) {
             /**
              * Creates `exercises`, `workout_templates`, `workout_sessions`, and `session_sets` on [db].
              *
@@ -83,6 +86,23 @@ abstract class FitDatabase : RoomDatabase() {
                 createStrengthCatalogTables(db)
                 createWorkoutSessionsTable(db)
                 createSessionSetsTable(db)
+            }
+        }
+
+        /**
+         * Non-destructive migration from [VERSION_3] to [SCHEMA_VERSION] (`4`) adding `isArchived`
+         * to `workout_templates` while preserving all existing templates, sessions, sets, and notes.
+         */
+        val MIGRATION_3_4: Migration = object : Migration(VERSION_3, SCHEMA_VERSION) {
+            /**
+             * Appends the non-null `isArchived` column defaulting to `0` (`false`) on [db].
+             *
+             * @param db Open [SupportSQLiteDatabase] migrating from v3 to v4.
+             */
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `workout_templates` ADD COLUMN `isArchived` INTEGER NOT NULL DEFAULT 0",
+                )
             }
         }
 
@@ -103,14 +123,14 @@ abstract class FitDatabase : RoomDatabase() {
         }
 
         /**
-         * Constructs the disk-backed [FitDatabase] with both [MIGRATION_1_2] and [MIGRATION_2_3].
+         * Constructs the disk-backed [FitDatabase] with [MIGRATION_1_2], [MIGRATION_2_3], and [MIGRATION_3_4].
          *
          * @param context Android [Context] used to locate the database directory.
          */
         private fun buildDatabase(context: Context): FitDatabase {
             val appContext = context.applicationContext ?: context
             return Room.databaseBuilder(appContext, FitDatabase::class.java, DATABASE_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
 

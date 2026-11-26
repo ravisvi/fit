@@ -24,6 +24,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,11 @@ import com.ravi.fit.domain.coach.StrengthCoachContext
 import com.ravi.fit.domain.coach.StrengthExerciseCoachSummary
 import com.ravi.fit.domain.coach.StrengthSetCoachSummary
 import com.ravi.fit.domain.coach.WorkoutCoachContext
+import com.ravi.fit.domain.hybrid.HybridReadinessAnalyzer
+import com.ravi.fit.domain.hybrid.HybridTodaySummary
+import com.ravi.fit.domain.strength.CompletedStrengthWorkoutSummary
+import com.ravi.fit.domain.strength.StrengthHubViewState
+import com.ravi.fit.domain.strength.WorkoutTemplate
 import com.ravi.fit.ui.coach.CoachUiState
 import com.ravi.fit.ui.coach.CoachViewModel
 import com.ravi.fit.ui.coach.WorkoutCoachCard
@@ -62,10 +68,11 @@ import com.ravi.fit.ui.runs.RunsViewModel
 import com.ravi.fit.ui.settings.SettingsScreen
 import com.ravi.fit.ui.settings.SettingsUiState
 import com.ravi.fit.ui.settings.SettingsViewModel
-import com.ravi.fit.domain.strength.StrengthHubViewState
 import com.ravi.fit.ui.strength.StrengthHubScreen
 import com.ravi.fit.ui.strength.StrengthLoggerCallbacks
 import com.ravi.fit.ui.strength.StrengthViewModel
+import com.ravi.fit.ui.strength.TemplateStudioCallbacks
+import com.ravi.fit.ui.strength.TemplateStudioScreen
 import com.ravi.fit.ui.theme.FitTheme
 import com.ravi.fit.ui.today.TodayScreen
 
@@ -119,6 +126,15 @@ private const val TEMPLATE_COACH_TARGET_REPS = 5
 
 /** Default RIR target (`2`) used for Strength Coach planning queries. */
 private const val TEMPLATE_COACH_TARGET_RIR = 2
+
+/** Fallback epoch timestamp when no synced run or strength session is present. */
+private const val NO_WORKOUT_TIMESTAMP_MILLIS = 0L
+
+/** First template index offset used when rotating to the next recommended workout. */
+private const val FIRST_TEMPLATE_INDEX = 0
+
+/** Single-step rotation increment used to pick the next recommended template. */
+private const val NEXT_TEMPLATE_STEP = 1
 
 /**
  * Bundles Cloud Gemini AI Coach state and Settings callbacks passed through [FitAppShell] so
@@ -258,8 +274,41 @@ private fun buildStrengthLoggerCallbacks(vm: StrengthViewModel?): StrengthLogger
         onDismissFinishPrompt = vm::dismissFinishPrompt,
         onDiscardSession = vm::discardActiveWorkout,
         onSelectCompletedSessionForCoach = vm::selectCompletedSessionForCoach,
+        studioCallbacks = buildTemplateStudioCallbacks(vm),
     )
 }
+
+/**
+ * Maps [StrengthViewModel] Program & Template Studio methods into a [TemplateStudioCallbacks] bundle.
+ *
+ * @param vm Active [StrengthViewModel] handling template draft edits, library additions, and archives.
+ */
+private fun buildTemplateStudioCallbacks(vm: StrengthViewModel): TemplateStudioCallbacks = TemplateStudioCallbacks(
+    onOpenNewTemplate = vm::openNewTemplateStudio,
+    onOpenEditTemplate = vm::openEditTemplateStudio,
+    onCloseStudio = vm::closeTemplateStudio,
+    onUpdateTitle = vm::updateStudioTitle,
+    onUpdateFocusBadge = vm::updateStudioFocusBadge,
+    onToggleTimedCircuit = vm::toggleStudioTimedCircuit,
+    onAdjustRestSeconds = vm::adjustStudioRestSeconds,
+    onAdjustWorkSeconds = vm::adjustStudioWorkSeconds,
+    onAdjustTransitionSeconds = vm::adjustStudioTransitionSeconds,
+    onAdjustRoundsCount = vm::adjustStudioRoundsCount,
+    onAddSlot = vm::addExerciseToStudioDraft,
+    onRemoveSlot = vm::removeStudioSlot,
+    onMoveSlot = vm::moveStudioSlot,
+    onAdjustSlotSets = vm::adjustStudioSlotSets,
+    onAdjustSlotRepsOrSeconds = vm::adjustStudioSlotRepsOrSeconds,
+    onAdjustSlotWeight = vm::adjustStudioSlotWeight,
+    onToggleSlotWarmup = vm::toggleStudioSlotWarmup,
+    onToggleSlotTopSet = vm::toggleStudioSlotTopSet,
+    onSaveTemplate = vm::saveStudioTemplate,
+    onDuplicateTemplate = vm::duplicateTemplate,
+    onMoveTemplate = vm::moveTemplate,
+    onArchiveTemplate = vm::archiveTemplate,
+    onRestoreTemplate = vm::restoreTemplate,
+    onCreateCustomExercise = { name, pattern, isTimed -> vm.createCustomExercise(name, pattern, isTimed) },
+)
 
 /**
  * Collects [StrengthViewModel.uiState] with lifecycle awareness when [strengthViewModel] is provided,
@@ -348,12 +397,13 @@ fun FitAppShell(
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: TopLevelTab.TODAY.route
-    val isRunDetailRoute = currentRoute == AppRoutes.RUN_DETAIL_PATTERN
+    val isFullScreenRoute = currentRoute == AppRoutes.RUN_DETAIL_PATTERN ||
+        currentRoute == AppRoutes.TEMPLATE_STUDIO
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         bottomBar = {
-            if (!isRunDetailRoute) {
+            if (!isFullScreenRoute) {
                 FitBottomNavigationBar(
                     currentRoute = currentRoute,
                     onSelectTab = { tab -> navigateToTopLevelTab(navController, tab) },
@@ -363,7 +413,7 @@ fun FitAppShell(
     ) { innerPadding ->
         FitShellBody(
             innerPadding = innerPadding,
-            isRunDetailRoute = isRunDetailRoute,
+            isFullScreenRoute = isFullScreenRoute,
             navController = navController,
             uiState = uiState,
             runsUiState = runsUiState,
@@ -385,7 +435,7 @@ fun FitAppShell(
  * Inner content column inside [FitAppShell] stacking the optional [HealthConnectBanner] above [FitNavHost].
  *
  * @param innerPadding Inset [PaddingValues] supplied by the outer [Scaffold].
- * @param isRunDetailRoute Whether the full-screen Run Detail route is currently active.
+ * @param isFullScreenRoute Whether a full-screen detail or studio route is currently active.
  * @param navController Active [NavHostController] managing routes.
  * @param uiState Snapshot of [SettingsUiState] rendered across tabs and banner.
  * @param runsUiState Snapshot of [RunsUiState] supplying analyzed runs and progression summaries.
@@ -403,7 +453,7 @@ fun FitAppShell(
 @Composable
 private fun FitShellBody(
     innerPadding: PaddingValues,
-    isRunDetailRoute: Boolean,
+    isFullScreenRoute: Boolean,
     navController: NavHostController,
     uiState: SettingsUiState,
     runsUiState: RunsUiState,
@@ -423,7 +473,7 @@ private fun FitShellBody(
             .fillMaxSize()
             .padding(innerPadding),
     ) {
-        if (!isRunDetailRoute && !uiState.healthPermissions.allPermissionsGranted) {
+        if (!isFullScreenRoute && !uiState.healthPermissions.allPermissionsGranted) {
             HealthConnectBanner(
                 healthPermissions = uiState.healthPermissions,
                 onActionClick = onHealthConnectAction,
@@ -619,7 +669,7 @@ private fun FitNavHost(
 ) {
     NavHost(navController = navController, startDestination = TopLevelTab.TODAY.route, modifier = modifier) {
         composable(TopLevelTab.TODAY.route) {
-            TodayDestination(navController, uiState.settings, runsUiState, onLaunchNrc)
+            TodayDestination(navController, uiState.settings, runsUiState, coachCallbacks, onLaunchNrc, onSyncRuns)
         }
         composable(TopLevelTab.RUNS.route) {
             RunsDestination(navController, uiState, runsUiState, onSelectRunningStage, onHealthConnectAction, onLaunchNrc, onSyncRuns)
@@ -632,6 +682,9 @@ private fun FitNavHost(
         }
         composable(AppRoutes.RUN_DETAIL_PATTERN) { backStackEntry ->
             RunDetailDestination(backStackEntry, navController, uiState.settings, runsUiState, { navController.popBackStack() }, onSaveRunAnnotation, coachCallbacks)
+        }
+        composable(AppRoutes.TEMPLATE_STUDIO) {
+            TemplateStudioDestination(navController = navController, coachCallbacks = coachCallbacks)
         }
     }
 }
@@ -652,9 +705,22 @@ private fun StrengthDestination(
     val strengthState = coachCallbacks.strengthViewState
     val strengthContext = resolveActiveStrengthCoachContext(strengthState, settings.athleteProfileSummary)
     val coachState = coachCallbacks.coachUiState
+    val baseStudioCallbacks = coachCallbacks.strengthCallbacks.studioCallbacks
+    val navAwareCallbacks = coachCallbacks.strengthCallbacks.copy(
+        studioCallbacks = baseStudioCallbacks.copy(
+            onOpenNewTemplate = {
+                baseStudioCallbacks.onOpenNewTemplate()
+                navigateToTemplateStudio(navController)
+            },
+            onOpenEditTemplate = { templateId ->
+                baseStudioCallbacks.onOpenEditTemplate(templateId)
+                navigateToTemplateStudio(navController)
+            },
+        ),
+    )
     StrengthHubScreen(
         viewState = strengthState,
-        callbacks = coachCallbacks.strengthCallbacks,
+        callbacks = navAwareCallbacks,
         coachContent = {
             WorkoutCoachCard(
                 context = strengthContext,
@@ -760,29 +826,136 @@ private fun SettingsDestination(
 }
 
 /**
- * Hosts [TodayScreen] inside [FitNavHost] and wires tab/detail transitions.
+ * Hosts the full-screen [TemplateStudioScreen] inside [FitNavHost] and returns cleanly to Strength
+ * when closed or after saving clears `studioDraft`.
+ *
+ * @param navController Active [NavHostController] managing studio entry and exit pops.
+ * @param coachCallbacks [ShellCoachCallbacks] supplying `strengthViewState` and studio callbacks.
+ */
+@Composable
+private fun TemplateStudioDestination(
+    navController: NavHostController,
+    coachCallbacks: ShellCoachCallbacks,
+) {
+    val strengthState = coachCallbacks.strengthViewState
+    val studioDraft = strengthState.studioDraft
+    if (studioDraft == null) {
+        LaunchedEffect(Unit) {
+            popFromTemplateStudio(navController)
+        }
+        return
+    }
+    val baseStudioCallbacks = coachCallbacks.strengthCallbacks.studioCallbacks
+    val studioCallbacksWithNavPop = baseStudioCallbacks.copy(
+        onCloseStudio = {
+            baseStudioCallbacks.onCloseStudio()
+            popFromTemplateStudio(navController)
+        },
+    )
+    TemplateStudioScreen(
+        draft = studioDraft,
+        availableExercises = strengthState.exercises,
+        callbacks = studioCallbacksWithNavPop,
+    )
+}
+
+/**
+ * Hosts [TodayScreen] inside [FitNavHost], evaluating unified [HybridTodaySummary] readiness,
+ * next-recommended strength template rotation, pull-to-refresh sync, and tab/detail transitions.
  *
  * @param navController Active [NavHostController] executing navigation actions.
  * @param settings Current [UserSettings] snapshot.
- * @param runsUiState Current [RunsUiState] supplying weekly run count and latest run.
+ * @param runsUiState Current [RunsUiState] supplying analyzed runs, sync status, and weekly run count.
+ * @param coachCallbacks [ShellCoachCallbacks] providing Strength templates, completed lifts, and start action.
  * @param onLaunchNrc Callback invoked when launching Nike Run Club.
+ * @param onSyncRuns Callback invoked when pulling to refresh runs on Today.
  */
 @Composable
 private fun TodayDestination(
     navController: NavHostController,
     settings: UserSettings,
     runsUiState: RunsUiState,
+    coachCallbacks: ShellCoachCallbacks,
     onLaunchNrc: () -> Unit,
+    onSyncRuns: () -> Unit,
 ) {
+    val strengthState = coachCallbacks.strengthViewState
+    val hybridSummary = evaluateTodayHybridSummary(
+        runsUiState = runsUiState,
+        completedSessions = strengthState.completedSessions,
+        settings = settings,
+    )
+    val nextRecommendedTemplate = resolveNextRecommendedTemplate(
+        templates = strengthState.templates,
+        completedSessions = strengthState.completedSessions,
+    )
     TodayScreen(
         settings = settings,
         onNavigateToRuns = { navigateToTopLevelTab(navController, TopLevelTab.RUNS) },
         onNavigateToStrength = { navigateToTopLevelTab(navController, TopLevelTab.STRENGTH) },
-        completedWorkoutsThisWeek = runsUiState.currentWeekRunCount,
+        completedWorkoutsThisWeek = hybridSummary.completedWorkoutsThisWeek,
         latestRun = runsUiState.latestRun,
         onLaunchNrc = onLaunchNrc,
         onOpenRunDetail = { sessionId -> navigateToRunDetail(navController, sessionId) },
+        hybridSummary = hybridSummary,
+        nextRecommendedTemplate = nextRecommendedTemplate,
+        onStartNextLift = { templateId ->
+            coachCallbacks.strengthCallbacks.onStartTemplate(templateId)
+            navigateToTopLevelTab(navController, TopLevelTab.STRENGTH)
+        },
+        isSyncingRuns = runsUiState.isSyncing,
+        onSyncRuns = onSyncRuns,
     )
+}
+
+/**
+ * Evaluates [HybridTodaySummary] while reconciling any injected historical or future test clocks
+ * in [RunsUiState.currentWeekRunCount] without altering real wall-clock `> 36h` fatigue expiry.
+ *
+ * @param runsUiState Current [RunsUiState] containing analyzed runs and weekly run count.
+ * @param completedSessions Completed Room strength sessions newest first.
+ * @param settings Active [UserSettings] supplying weekly goal and Zone 2 BPM bounds.
+ */
+private fun evaluateTodayHybridSummary(
+    runsUiState: RunsUiState,
+    completedSessions: List<CompletedStrengthWorkoutSummary>,
+    settings: UserSettings,
+): HybridTodaySummary {
+    val latestRunTimestamp = runsUiState.analyzedRuns.maxOfOrNull { run -> run.startTimeEpochMillis } ?: NO_WORKOUT_TIMESTAMP_MILLIS
+    val latestStrengthTimestamp = completedSessions.maxOfOrNull { session -> session.completedAtEpochMillis } ?: NO_WORKOUT_TIMESTAMP_MILLIS
+    val latestWorkoutTimestamp = maxOf(latestRunTimestamp, latestStrengthTimestamp)
+    val referenceMillis = maxOf(System.currentTimeMillis(), latestWorkoutTimestamp)
+    val evaluated = HybridReadinessAnalyzer.evaluate(
+        runs = runsUiState.analyzedRuns,
+        completedStrengthSessions = completedSessions,
+        settings = settings,
+        nowEpochMillis = referenceMillis,
+    )
+    val reconciledWeekRuns = maxOf(evaluated.currentWeekRuns, runsUiState.currentWeekRunCount)
+    if (reconciledWeekRuns == evaluated.currentWeekRuns) return evaluated
+    return evaluated.copy(
+        currentWeekRuns = reconciledWeekRuns,
+        currentWeekGoalMet = (reconciledWeekRuns + evaluated.currentWeekStrengthSessions) >= settings.weeklyGoalSessions,
+    )
+}
+
+/**
+ * Selects the next [WorkoutTemplate] in rotation after the athlete's most recently completed session,
+ * wrapping around to the start of [templates] or returning `null` if no active templates exist.
+ *
+ * @param templates Ordered list of active [WorkoutTemplate] routines.
+ * @param completedSessions Completed strength workout summaries ordered newest first.
+ */
+private fun resolveNextRecommendedTemplate(
+    templates: List<WorkoutTemplate>,
+    completedSessions: List<CompletedStrengthWorkoutSummary>,
+): WorkoutTemplate? {
+    if (templates.isEmpty()) return null
+    val lastTemplateId = completedSessions.firstOrNull()?.sourceTemplateId ?: return templates.first()
+    val lastIndex = templates.indexOfFirst { template -> template.templateId == lastTemplateId }
+    if (lastIndex < FIRST_TEMPLATE_INDEX) return templates.first()
+    val nextIndex = (lastIndex + NEXT_TEMPLATE_STEP) % templates.size
+    return templates[nextIndex]
 }
 
 /**
@@ -948,6 +1121,31 @@ private fun navigateToRunDetail(
 ) {
     navController.navigate(AppRoutes.runDetail(sessionId)) {
         launchSingleTop = true
+    }
+}
+
+/**
+ * Navigates to the full-screen [AppRoutes.TEMPLATE_STUDIO] destination with single-top semantics.
+ *
+ * @param navController [NavHostController] executing the route push.
+ */
+private fun navigateToTemplateStudio(navController: NavHostController) {
+    navController.navigate(AppRoutes.TEMPLATE_STUDIO) {
+        launchSingleTop = true
+    }
+}
+
+/**
+ * Pops back from [AppRoutes.TEMPLATE_STUDIO] when active, falling back to [TopLevelTab.STRENGTH]
+ * if the studio route was entered without a prior back-stack entry.
+ *
+ * @param navController [NavHostController] managing back-stack state.
+ */
+private fun popFromTemplateStudio(navController: NavHostController) {
+    if (navController.currentBackStackEntry?.destination?.route != AppRoutes.TEMPLATE_STUDIO) return
+    val popped = navController.popBackStack()
+    if (!popped) {
+        navigateToTopLevelTab(navController, TopLevelTab.STRENGTH)
     }
 }
 

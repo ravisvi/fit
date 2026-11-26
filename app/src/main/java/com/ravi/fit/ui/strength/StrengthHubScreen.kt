@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -17,11 +18,13 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,8 +71,32 @@ private val ReviewButtonHorizontalPadding = 12.dp
 /** Vertical padding inside the compact `"Coach Review"` button. */
 private val ReviewButtonVerticalPadding = 6.dp
 
+/** Compact horizontal gap between inline management action buttons. */
+private val CompactActionGap = 4.dp
+
+/** Minimum height (`48.dp`) for primary and management action touch targets. */
+private val TouchTargetMinHeight = 48.dp
+
+/** Minimum width for compact arrow reorder buttons (`↑` / `↓`). */
+private val CompactArrowMinWidth = 38.dp
+
+/** Horizontal padding inside routine management row buttons. */
+private val ManagementButtonHorizontalPadding = 8.dp
+
+/** Vertical padding inside routine management row buttons. */
+private val ManagementButtonVerticalPadding = 4.dp
+
 /** Full layout weight assigned to expanding summary text columns. */
 private const val FLEX_TEXT_WEIGHT = 1f
+
+/** First 0-based index among active templates. */
+private const val FIRST_TEMPLATE_INDEX = 0
+
+/** Relative reorder offset (`-1` up, `+1` down). */
+private const val TEMPLATE_REORDER_STEP = 1
+
+/** Single-line constraint preventing management button labels from wrapping on `411dp`. */
+private const val SINGLE_LINE = 1
 
 /** Pixel phone viewport width in dp used by Compose Previews. */
 private const val PREVIEW_WIDTH_DP = 411
@@ -161,10 +188,11 @@ fun StrengthHubScreen(
 }
 
 /**
- * Renders either the active mutable workout logger or the reusable workout templates list.
+ * Renders either the active mutable workout logger or the reusable workout templates list and
+ * optional archived routines drawer.
  *
  * @param viewState Current [StrengthHubViewState] snapshot.
- * @param callbacks [StrengthLoggerCallbacks] forwarding logger and template start actions.
+ * @param callbacks [StrengthLoggerCallbacks] forwarding logger, studio, and template actions.
  */
 @Composable
 private fun StrengthPrimaryContent(
@@ -179,8 +207,18 @@ private fun StrengthPrimaryContent(
             showFinishTemplatePrompt = viewState.showFinishTemplatePrompt,
             callbacks = callbacks,
         )
-    } else {
-        StrengthTemplatesSection(templates = viewState.templates, onStartTemplate = callbacks.onStartTemplate)
+        return
+    }
+    StrengthTemplatesSection(
+        templates = viewState.templates,
+        onStartTemplate = callbacks.onStartTemplate,
+        studioCallbacks = callbacks.studioCallbacks,
+    )
+    if (viewState.archivedTemplates.isNotEmpty()) {
+        ArchivedTemplatesSection(
+            archivedTemplates = viewState.archivedTemplates,
+            onRestoreTemplate = callbacks.studioCallbacks.onRestoreTemplate,
+        )
     }
 }
 
@@ -196,7 +234,7 @@ private fun StrengthHubHeader() {
             color = MaterialTheme.colorScheme.onBackground,
         )
         Text(
-            text = "4 personal routines • RIR autoregulation & haptics-only rest timers",
+            text = "Personal routines • RIR autoregulation & haptics-only rest timers",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -204,38 +242,63 @@ private fun StrengthHubHeader() {
 }
 
 /**
- * Renders Room-backed [WorkoutTemplate] cards with `"Start Workout"` triggers when populated, or
- * falls back to [DefaultStrengthRoutines] when [templates] is empty.
+ * Renders the `"+ New Template"` entry CTA followed by Room-backed [WorkoutTemplate] cards
+ * (or [DefaultStrengthRoutines] fallback when [templates] is empty).
  *
  * @param templates Master [WorkoutTemplate] list loaded from persistence.
  * @param onStartTemplate Callback invoked with `templateId` when `"Start Workout"` is tapped.
+ * @param studioCallbacks [TemplateStudioCallbacks] handling new template, edit, copy, reorder, and archive actions.
  */
 @Composable
 private fun StrengthTemplatesSection(
     templates: List<WorkoutTemplate>,
     onStartTemplate: (String) -> Unit,
+    studioCallbacks: TemplateStudioCallbacks,
 ) {
-    if (templates.isNotEmpty()) {
-        templates.forEach { template ->
-            WorkoutTemplateCard(template = template, onStartTemplate = onStartTemplate)
-        }
-    } else {
+    FilledTonalButton(
+        onClick = studioCallbacks.onOpenNewTemplate,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = TouchTargetMinHeight)
+            .testTag("open_new_template_studio_button"),
+    ) {
+        Text(text = "+ New Template")
+    }
+    if (templates.isEmpty()) {
         DefaultStrengthRoutines.forEach { routine ->
             StrengthRoutineCard(routine = routine)
         }
+        return
+    }
+    val lastTemplateIndex = templates.lastIndex
+    templates.forEachIndexed { index, template ->
+        WorkoutTemplateCard(
+            template = template,
+            templateIndex = index,
+            lastTemplateIndex = lastTemplateIndex,
+            onStartTemplate = onStartTemplate,
+            studioCallbacks = studioCallbacks,
+        )
     }
 }
 
 /**
- * Material 3 card presenting a persisted [WorkoutTemplate] and its `"Start Workout"` action button.
+ * Material 3 card presenting a persisted [WorkoutTemplate], its management action strip, and its
+ * primary `"Start Workout"` action button.
  *
  * @param template Master [WorkoutTemplate] blueprint to render.
+ * @param templateIndex 0-based order of [template] in the active templates list.
+ * @param lastTemplateIndex Last 0-based index in the active templates list.
  * @param onStartTemplate Callback invoked with `template.templateId` to start a cloned session.
+ * @param studioCallbacks [TemplateStudioCallbacks] dispatching edit, duplicate, reorder, and archive actions.
  */
 @Composable
 private fun WorkoutTemplateCard(
     template: WorkoutTemplate,
+    templateIndex: Int,
+    lastTemplateIndex: Int,
     onStartTemplate: (String) -> Unit,
+    studioCallbacks: TemplateStudioCallbacks,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().testTag("template_card_${template.templateId}"),
@@ -249,11 +312,141 @@ private fun WorkoutTemplateCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            TemplateManagementActionRow(
+                templateId = template.templateId,
+                templateIndex = templateIndex,
+                lastTemplateIndex = lastTemplateIndex,
+                studioCallbacks = studioCallbacks,
+            )
             Button(
                 onClick = { onStartTemplate(template.templateId) },
                 modifier = Modifier.fillMaxWidth().testTag("start_template_${template.templateId}"),
             ) {
                 Text(text = "Start Workout")
+            }
+        }
+    }
+}
+
+/**
+ * Compact horizontal management strip on [WorkoutTemplateCard] providing `↑`, `↓`, `Edit`,
+ * `Copy`, and `Archive` actions.
+ *
+ * @param templateId Identifier of the parent [WorkoutTemplate].
+ * @param templateIndex 0-based index of the template in the active list.
+ * @param lastTemplateIndex Last 0-based index in the active list.
+ * @param studioCallbacks [TemplateStudioCallbacks] dispatching template mutations.
+ */
+@Composable
+private fun TemplateManagementActionRow(
+    templateId: String,
+    templateIndex: Int,
+    lastTemplateIndex: Int,
+    studioCallbacks: TemplateStudioCallbacks,
+) {
+    val compactPadding = PaddingValues(horizontal = ManagementButtonHorizontalPadding, vertical = ManagementButtonVerticalPadding)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(CompactActionGap),
+    ) {
+        OutlinedButton(
+            onClick = { studioCallbacks.onMoveTemplate(templateId, -TEMPLATE_REORDER_STEP) },
+            enabled = templateIndex > FIRST_TEMPLATE_INDEX,
+            contentPadding = compactPadding,
+            modifier = Modifier
+                .defaultMinSize(CompactArrowMinWidth, TouchTargetMinHeight)
+                .testTag("move_template_up_$templateId"),
+        ) { Text(text = "↑", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
+        OutlinedButton(
+            onClick = { studioCallbacks.onMoveTemplate(templateId, TEMPLATE_REORDER_STEP) },
+            enabled = templateIndex < lastTemplateIndex,
+            contentPadding = compactPadding,
+            modifier = Modifier
+                .defaultMinSize(CompactArrowMinWidth, TouchTargetMinHeight)
+                .testTag("move_template_down_$templateId"),
+        ) { Text(text = "↓", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
+        TextButton(
+            onClick = { studioCallbacks.onOpenEditTemplate(templateId) },
+            contentPadding = compactPadding,
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("edit_template_$templateId"),
+        ) { Text(text = "Edit", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
+        TextButton(
+            onClick = { studioCallbacks.onDuplicateTemplate(templateId) },
+            contentPadding = compactPadding,
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("duplicate_template_$templateId"),
+        ) { Text(text = "Copy", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
+        TextButton(
+            onClick = { studioCallbacks.onArchiveTemplate(templateId) },
+            contentPadding = compactPadding,
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("archive_template_$templateId"),
+        ) { Text(text = "Archive", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
+    }
+}
+
+/**
+ * Archived templates drawer rendered beneath active templates with 1-tap `"Restore"` buttons.
+ *
+ * @param archivedTemplates List of archived [WorkoutTemplate] entries.
+ * @param onRestoreTemplate Callback invoked with `templateId` to restore a routine.
+ */
+@Composable
+private fun ArchivedTemplatesSection(
+    archivedTemplates: List<WorkoutTemplate>,
+    onRestoreTemplate: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("archived_templates_section"),
+        verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+    ) {
+        Text(
+            text = "Archived Routines",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        archivedTemplates.forEach { template ->
+            ArchivedTemplateCard(template = template, onRestore = { onRestoreTemplate(template.templateId) })
+        }
+    }
+}
+
+/**
+ * Compact card displaying an archived [WorkoutTemplate] paired with a `"Restore"` action.
+ *
+ * @param template Archived [WorkoutTemplate] snapshot.
+ * @param onRestore Callback invoked when `"Restore"` is tapped.
+ */
+@Composable
+private fun ArchivedTemplateCard(
+    template: WorkoutTemplate,
+    onRestore: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(CardPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+        ) {
+            Column(modifier = Modifier.weight(FLEX_TEXT_WEIGHT), verticalArrangement = Arrangement.spacedBy(HeaderTextSpacing)) {
+                Text(text = template.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                Text(text = template.focusBadge, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            OutlinedButton(
+                onClick = onRestore,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("restore_template_${template.templateId}"),
+            ) {
+                Text(text = "Restore")
             }
         }
     }

@@ -1,0 +1,768 @@
+package com.ravi.fit.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.os.Looper
+import android.view.View
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.ravi.fit.data.health.HealthConnectAvailability
+import com.ravi.fit.data.health.HealthConnectGateway
+import com.ravi.fit.data.health.HealthConnectManager
+import com.ravi.fit.data.health.HealthConnectPermissions
+import com.ravi.fit.data.local.FitDatabase
+import com.ravi.fit.data.local.RunAnnotationDao
+import com.ravi.fit.data.local.RunAnnotationEntity
+import com.ravi.fit.data.runs.HealthConnectRunSource
+import com.ravi.fit.data.runs.OfflineFirstRunRepository
+import com.ravi.fit.data.settings.RunningStage
+import com.ravi.fit.data.settings.SettingsRepository
+import com.ravi.fit.data.settings.UserSettings
+import com.ravi.fit.data.settings.adjustCeilingBpm
+import com.ravi.fit.data.settings.adjustFloorBpm
+import com.ravi.fit.data.settings.adjustWeeklyGoal
+import com.ravi.fit.data.strength.HealthConnectStrengthGateway
+import com.ravi.fit.data.strength.OfflineFirstStrengthRepository
+import com.ravi.fit.data.strength.StrengthSeedCatalog
+import com.ravi.fit.domain.aerobic.HeartRateSamplePoint
+import com.ravi.fit.domain.aerobic.RawRunRecord
+import com.ravi.fit.domain.aerobic.SpeedSamplePoint
+import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.RunCoachContext
+import com.ravi.fit.ui.navigation.FitApp
+import com.ravi.fit.ui.runs.RunsViewModel
+import com.ravi.fit.ui.settings.SettingsViewModel
+import com.ravi.fit.ui.strength.HapticCueEmitter
+import com.ravi.fit.ui.strength.StrengthViewModel
+import com.ravi.fit.ui.theme.FitTheme
+import java.io.File
+import java.io.FileOutputStream
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+
+/**
+ * End-to-end Robolectric + Compose UI regression and Pixel (`411dp × 891dp`, `xxhdpi`, API 34)
+ * Skia screenshot suite covering Phase 6 (`V0-06`): full-screen `TemplateStudioScreen`, modal
+ * `ExercisePickerSheet` + custom exercise creation, archive/restore, decluttered `TodayScreen`
+ * with adherence ring + streak + `24–36h` fatigue guardrail above NRC + `"Start Next Lift"`,
+ * and above-the-fold `RunsScreen` sync list.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
+class Phase6StudioAndHybridGuardrailUiTest {
+
+    /** Compose test rule hosting composables inside a Robolectric-backed activity. */
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    /** Root Android host view captured inside `setContent` for synchronous Skia bitmap rendering. */
+    private var hostView: View? = null
+
+    /** In-memory Room [FitDatabase] closed deterministically after each test. */
+    private var activeDatabase: FitDatabase? = null
+
+    /**
+     * Releases the active in-memory [FitDatabase] and resets captured view references after each test.
+     */
+    @After
+    fun tearDown() {
+        activeDatabase?.close()
+        activeDatabase = null
+        hostView = null
+    }
+
+    /**
+     * Verifies full-screen `TemplateStudioScreen` hides bottom navigation, supports `ExercisePickerSheet`
+     * filtering and custom movement-pattern exercise creation, saves a new routine, archives it,
+     * and restores it back to active templates while capturing `p6_template_studio_light.png`.
+     */
+    @Test
+    fun templateStudio_hidesBottomNav_createsCustomExercise_savesArchivesAndRestoresLight() {
+        val fixture = createPhase6Fixture(rawRuns = emptyList())
+        mountPhase6FitApp(fixture = fixture, darkTheme = false)
+        openTemplateStudioFromStrength(fixture = fixture)
+
+        composeRule.onNodeWithTag("studio_title_input").performTextInput(STUDIO_ROUTINE_TITLE)
+        pickGobletSquatFromSheet()
+        createCustomCoreExerciseFromSheet(fixture = fixture)
+        composeRule.onNodeWithTag("studio_rest_plus").performScrollTo().performClick()
+        captureArtifactScreenshot(SHOT_TEMPLATE_STUDIO_LIGHT)
+
+        composeRule.onNodeWithTag("save_template_studio_button").performClick()
+        awaitCondition {
+            fixture.strengthViewModel.uiState.value.studioDraft == null &&
+                fixture.strengthViewModel.uiState.value.templates.any { it.title == STUDIO_ROUTINE_TITLE }
+        }
+        composeRule.onNodeWithTag("nav_strength").assertIsDisplayed()
+        composeRule.onNodeWithTag("template_card_$STUDIO_ROUTINE_SLUG").performScrollTo().assertIsDisplayed()
+
+        verifyArchiveAndRestoreRoutine(fixture = fixture)
+    }
+
+    /**
+     * Verifies end-to-end Hybrid Today integration: synced runs + completed `heavy_squat` lift
+     * drive `today_adherence_ring`, combined `Runs + Strength` count, `today_streak_badge`,
+     * `today_fatigue_guardrail_card` (`"Cap ≤ 139 BPM"`) strictly above `today_open_nrc_button`,
+     * and 1-tap `today_start_next_lift_button` rotating to `Heavy Deadlift Based`.
+     */
+    @Test
+    fun hybridToday_rendersRingStreakGuardrailAboveNrc_andStartsNextLiftLight() {
+        val nowMillis = System.currentTimeMillis()
+        val rawRuns = buildCurrentAndPriorWeeksRuns(nowMillis = nowMillis)
+        val fixture = createPhase6Fixture(rawRuns = rawRuns, initialClockMillis = nowMillis)
+        seedCompletedHeavySquatSession(fixture = fixture, nowMillis = nowMillis)
+
+        mountPhase6FitApp(fixture = fixture, darkTheme = false)
+        awaitCondition {
+            fixture.runsViewModel.uiState.value.analyzedRuns.isNotEmpty() &&
+                fixture.strengthViewModel.uiState.value.completedSessions.isNotEmpty() &&
+                fixture.strengthViewModel.uiState.value.templates.size == SEEDED_TEMPLATE_COUNT
+        }
+
+        assertHybridTodayCardAndGuardrailOrder()
+        captureArtifactScreenshot(SHOT_TODAY_GUARDRAIL_LIGHT)
+
+        composeRule.onNodeWithTag("today_start_next_lift_button").performScrollTo().performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.activeSession != null }
+        composeRule.onNodeWithTag("nav_strength").assertIsSelected()
+        composeRule.onNodeWithText(TITLE_HEAVY_DEADLIFT).assertIsDisplayed()
+    }
+
+    /**
+     * Verifies on `RunsScreen` (with all permissions granted) that `runs_hc_sync_card` is hidden
+     * and the first synced run card starts above the `891dp` fold without scrolling, plus captures
+     * dark-mode `RunsScreen` and `ExercisePickerSheet` screenshots.
+     */
+    @Test
+    fun runsScreen_hidesSyncCardAndShowsFirstRunAboveFold_andCapturesPickerDark() {
+        val nowMillis = System.currentTimeMillis()
+        val rawRuns = listOf(buildSimpleRunRecord(PRIMARY_RUN_ID, "Morning Zone 2 Loop", nowMillis - TWO_HOURS_MILLIS))
+        val fixture = createPhase6Fixture(rawRuns = rawRuns, initialClockMillis = nowMillis)
+        mountPhase6FitApp(fixture = fixture, darkTheme = true)
+        awaitCondition {
+            fixture.runsViewModel.uiState.value.analyzedRuns.isNotEmpty() &&
+                fixture.strengthViewModel.uiState.value.templates.size == SEEDED_TEMPLATE_COUNT
+        }
+
+        composeRule.onNodeWithTag("nav_runs").performClick()
+        composeRule.onNodeWithTag("runs_hc_sync_card").assertDoesNotExist()
+        composeRule.onNodeWithTag("run_card_$PRIMARY_RUN_ID").assertIsDisplayed()
+        val firstRunBounds = composeRule.onNodeWithTag("run_card_$PRIMARY_RUN_ID").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected first synced run card top (${firstRunBounds.top}) above 891dp fold.",
+            firstRunBounds.top < VIEWPORT_HEIGHT_DP.dp,
+        )
+        captureArtifactScreenshot(SHOT_RUNS_ABOVE_FOLD_DARK)
+
+        openExercisePickerSheetInDarkMode(fixture = fixture)
+        captureArtifactScreenshot(SHOT_EXERCISE_PICKER_DARK)
+    }
+
+    /**
+     * Navigates to `Strength`, opens `TemplateStudioScreen`, and verifies `nav_strength` is hidden.
+     *
+     * @param fixture Active [Phase6UiFixture] holding [StrengthViewModel].
+     */
+    private fun openTemplateStudioFromStrength(fixture: Phase6UiFixture) {
+        composeRule.onNodeWithTag("nav_strength").performClick()
+        awaitCondition {
+            fixture.strengthViewModel.uiState.value.templates.size == SEEDED_TEMPLATE_COUNT &&
+                fixture.strengthViewModel.uiState.value.exercises.isNotEmpty()
+        }
+        composeRule.onNodeWithTag("open_new_template_studio_button").performClick()
+        composeRule.onNodeWithTag("template_studio_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_strength").assertDoesNotExist()
+    }
+
+    /**
+     * Opens `ExercisePickerSheet`, filters by `SQUAT`, searches `"Goblet"`, and adds `goblet_squats`.
+     */
+    private fun pickGobletSquatFromSheet() {
+        composeRule.onNodeWithTag("studio_open_picker_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("exercise_picker_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("exercise_picker_filter_SQUAT").performClick()
+        composeRule.onNodeWithTag("exercise_picker_search_input").performTextInput("Goblet")
+        composeRule.onNodeWithTag("exercise_picker_option_goblet_squats").performClick()
+        composeRule.onNodeWithTag("studio_slot_0").assertIsDisplayed()
+    }
+
+    /**
+     * Opens `ExercisePickerSheet`, expands custom creator, and submits a new `CORE` exercise.
+     *
+     * @param fixture Active [Phase6UiFixture] tracking Room exercise & draft state.
+     */
+    private fun createCustomCoreExerciseFromSheet(fixture: Phase6UiFixture) {
+        composeRule.onNodeWithTag("studio_open_picker_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("studio_toggle_custom_exercise_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("custom_exercise_creator_panel").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("custom_exercise_name_input").performTextInput(CUSTOM_EXERCISE_NAME)
+        composeRule.onNodeWithTag("custom_exercise_pattern_CORE").performClick()
+        composeRule.onNodeWithTag("create_custom_exercise_submit_button").performClick()
+        awaitCondition {
+            fixture.strengthViewModel.uiState.value.exercises.any { it.name == CUSTOM_EXERCISE_NAME } &&
+                fixture.strengthViewModel.uiState.value.studioDraft?.slots?.size == TWO_SLOTS
+        }
+        composeRule.onNodeWithTag("studio_slot_1").performScrollTo().assertIsDisplayed()
+    }
+
+    /**
+     * Archives [STUDIO_ROUTINE_SLUG], confirms it appears in `archived_templates_section`, and restores it.
+     *
+     * @param fixture Active [Phase6UiFixture] tracking Room template streams.
+     */
+    private fun verifyArchiveAndRestoreRoutine(fixture: Phase6UiFixture) {
+        composeRule.onNodeWithTag("archive_template_$STUDIO_ROUTINE_SLUG").performScrollTo().performClick()
+        awaitCondition {
+            fixture.strengthViewModel.uiState.value.archivedTemplates.any {
+                it.templateId == STUDIO_ROUTINE_SLUG
+            }
+        }
+        composeRule.onNodeWithTag("archived_templates_section").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("template_card_$STUDIO_ROUTINE_SLUG").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("restore_template_$STUDIO_ROUTINE_SLUG").performScrollTo().performClick()
+        awaitCondition {
+            fixture.strengthViewModel.uiState.value.archivedTemplates.isEmpty() &&
+                fixture.strengthViewModel.uiState.value.templates.any { it.templateId == STUDIO_ROUTINE_SLUG }
+        }
+        composeRule.onNodeWithTag("template_card_$STUDIO_ROUTINE_SLUG").performScrollTo().assertIsDisplayed()
+    }
+
+    /**
+     * Asserts `today_adherence_ring`, `2 / 3 Workouts This Week`, `today_streak_badge`,
+     * `today_fatigue_guardrail_card` strictly above `today_open_nrc_button`, and `Heavy Deadlift Based`.
+     */
+    private fun assertHybridTodayCardAndGuardrailOrder() {
+        composeRule.onNodeWithTag("today_adherence_ring").assertIsDisplayed()
+        composeRule.onNodeWithText("2 / 3 Workouts This Week").assertIsDisplayed()
+        composeRule.onNodeWithText("1 Fitbit run • 1 strength session").assertIsDisplayed()
+        composeRule.onNodeWithTag("today_streak_badge").assertIsDisplayed()
+        composeRule.onNodeWithText("Streak: 2 wks • Gate 2/3").assertIsDisplayed()
+        composeRule.onNodeWithTag("today_fatigue_guardrail_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Cap ≤ 139 BPM").assertIsDisplayed()
+        composeRule.onNodeWithText(TITLE_HEAVY_DEADLIFT).performScrollTo().assertIsDisplayed()
+
+        val guardrailBounds = composeRule.onNodeWithTag("today_fatigue_guardrail_card").getUnclippedBoundsInRoot()
+        val nrcButtonBounds = composeRule.onNodeWithTag("today_open_nrc_button").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected fatigue guardrail (${guardrailBounds.bottom}) above NRC button (${nrcButtonBounds.top}).",
+            guardrailBounds.bottom <= nrcButtonBounds.top,
+        )
+    }
+
+    /**
+     * Opens `Strength` -> `TemplateStudioScreen` -> `ExercisePickerSheet` in dark mode for inspection.
+     *
+     * @param fixture Active [Phase6UiFixture] driving navigation and studio state.
+     */
+    private fun openExercisePickerSheetInDarkMode(fixture: Phase6UiFixture) {
+        composeRule.onNodeWithTag("nav_strength").performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.exercises.isNotEmpty() }
+        composeRule.onNodeWithTag("open_new_template_studio_button").performClick()
+        composeRule.onNodeWithTag("studio_open_picker_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("exercise_picker_sheet").assertIsDisplayed()
+    }
+
+    /**
+     * Seeds and finishes a `heavy_squat` session within the active ISO week and `<= 36h` window.
+     *
+     * @param fixture Active [Phase6UiFixture] exposing [OfflineFirstStrengthRepository].
+     * @param nowMillis Reference wall-clock UTC epoch timestamp.
+     */
+    private fun seedCompletedHeavySquatSession(
+        fixture: Phase6UiFixture,
+        nowMillis: Long,
+    ) {
+        val mondayStartMillis = resolveCurrentIsoMondayMillis(nowMillis)
+        val twentyFiveHoursAgo = nowMillis - TWENTY_FIVE_HOURS_MILLIS
+        val squatTimestamp = maxOf(twentyFiveHoursAgo, mondayStartMillis + ONE_HOUR_MILLIS)
+        fixture.clockMillis = squatTimestamp - TWENTY_MINUTES_MILLIS
+        runBlocking {
+            fixture.strengthRepository.ensureSeeded()
+            val sessionId = checkNotNull(
+                fixture.strengthRepository.startSessionFromTemplate(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT),
+            )
+            val topSet = fixture.strengthRepository.activeSessionFlow.first()!!
+                .exerciseGroups.first().sets[SECOND_SET_INDEX]
+            fixture.strengthRepository.toggleSetCompleted(topSet.setId)
+            fixture.clockMillis = squatTimestamp
+            fixture.strengthRepository.finishSession(sessionId, updateMasterTemplate = false)
+        }
+        fixture.clockMillis = nowMillis
+    }
+
+    /**
+     * Builds 1 run in the current ISO week plus 3 runs in each of the 2 preceding ISO weeks so
+     * `today_streak_badge` displays `Streak: 2 wks • Gate 2/3`.
+     *
+     * @param nowMillis Reference wall-clock UTC epoch timestamp.
+     */
+    private fun buildCurrentAndPriorWeeksRuns(nowMillis: Long): List<RawRunRecord> {
+        val mondayMillis = resolveCurrentIsoMondayMillis(nowMillis)
+        val currentWeekRun = buildSimpleRunRecord(PRIMARY_RUN_ID, "Current Week Z2 Run", mondayMillis + TWO_HOURS_MILLIS)
+        val weekMinusOne = (0 until WEEKLY_GOAL_THREE).map { index ->
+            val start = mondayMillis - ONE_WEEK_MILLIS + (index + 1) * FOUR_HOURS_MILLIS
+            buildSimpleRunRecord("prev-w1-$index", "Prior W1 Run $index", start)
+        }
+        val weekMinusTwo = (0 until WEEKLY_GOAL_THREE).map { index ->
+            val start = mondayMillis - TWO_WEEKS_MILLIS + (index + 1) * FOUR_HOURS_MILLIS
+            buildSimpleRunRecord("prev-w2-$index", "Prior W2 Run $index", start)
+        }
+        return listOf(currentWeekRun) + weekMinusOne + weekMinusTwo
+    }
+
+    /**
+     * Resolves the UTC epoch millisecond start (`00:00` local) of the current Monday–Sunday ISO week.
+     *
+     * @param nowMillis Current UTC epoch timestamp in milliseconds.
+     */
+    private fun resolveCurrentIsoMondayMillis(nowMillis: Long): Long {
+        val zone = ZoneId.systemDefault()
+        return Instant.ofEpochMilli(nowMillis)
+            .atZone(zone)
+            .toLocalDate()
+            .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            .atStartOfDay(zone)
+            .toInstant()
+            .toEpochMilli()
+    }
+
+    /**
+     * Creates a minimal valid [RawRunRecord] with Zone 2 HR and steady speed telemetry.
+     *
+     * @param sessionId Canonical Health Connect session ID.
+     * @param title Run display title.
+     * @param startEpochMillis Session start UTC epoch milliseconds.
+     */
+    private fun buildSimpleRunRecord(
+        sessionId: String,
+        title: String,
+        startEpochMillis: Long,
+    ): RawRunRecord {
+        val hrSamples = List(TEN_SAMPLES) { idx ->
+            HeartRateSamplePoint(startEpochMillis + idx * ONE_MINUTE_MILLIS, ZONE2_HR_BPM)
+        }
+        val speedSamples = List(TEN_SAMPLES) { idx ->
+            SpeedSamplePoint(startEpochMillis + idx * ONE_MINUTE_MILLIS, STEADY_SPEED_MPS)
+        }
+        return RawRunRecord(
+            sessionId = sessionId,
+            title = title,
+            startTimeEpochMillis = startEpochMillis,
+            endTimeEpochMillis = startEpochMillis + TEN_MINUTES_MILLIS,
+            distanceMeters = SHORT_RUN_DISTANCE_METERS,
+            heartRateSamples = hrSamples,
+            speedSamples = speedSamples,
+        )
+    }
+
+    /**
+     * Constructs an isolated [Phase6UiFixture] wired to Room, repositories, and real ViewModels.
+     *
+     * @param rawRuns Seeded Health Connect running records returned by [FakePhase6RunSource].
+     * @param initialClockMillis Initial deterministic clock timestamp in milliseconds.
+     */
+    private fun createPhase6Fixture(
+        rawRuns: List<RawRunRecord>,
+        initialClockMillis: Long = System.currentTimeMillis(),
+    ): Phase6UiFixture {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, FitDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        activeDatabase = db
+        val fixtureClock = ClockHolder(initialClockMillis)
+        val settingsRepo = InMemoryPhase6SettingsRepository()
+        val settingsVm = createGrantedSettingsViewModel(settingsRepo)
+        val runRepo = OfflineFirstRunRepository(FakePhase6RunSource(rawRuns), InMemoryPhase6AnnotationDao()) {
+            fixtureClock.nowMillis
+        }
+        val runsVm = RunsViewModel(runRepo, settingsRepo, { fixtureClock.nowMillis }).also { vm -> vm.syncRuns() }
+        val strengthRepo = OfflineFirstStrengthRepository(
+            strengthDao = db.strengthDao(),
+            healthConnectGateway = RecordingPhase6StrengthGateway(),
+            clockMillis = { fixtureClock.nowMillis },
+            sessionIdGenerator = { "p6-session-${fixtureClock.nextSessionIndex++}" },
+        )
+        val strengthVm = StrengthViewModel(strengthRepo, HapticCueEmitter {}, tickDelayMillis = MANUAL_TICK_DISABLED)
+        return Phase6UiFixture(settingsVm, runsVm, strengthRepo, strengthVm, fixtureClock)
+    }
+
+    /**
+     * Creates a [SettingsViewModel] with all 7 Health Connect scopes granted.
+     *
+     * @param settingsRepository Backing [SettingsRepository] double.
+     */
+    private fun createGrantedSettingsViewModel(settingsRepository: SettingsRepository): SettingsViewModel {
+        val gateway = object : HealthConnectGateway {
+            /** Reports Health Connect SDK as installed and available. */
+            override fun checkAvailability(): HealthConnectAvailability = HealthConnectAvailability.AVAILABLE
+
+            /** Returns all 7 required Health Connect read/write permission scopes. */
+            override suspend fun getGrantedPermissions(): Set<String> = HealthConnectPermissions.REQUIRED_PERMISSIONS
+        }
+        return SettingsViewModel(settingsRepository, HealthConnectManager(gateway)).also { vm ->
+            vm.refreshHealthPermissions()
+        }
+    }
+
+    /**
+     * Mounts [FitApp] inside [FitTheme] connected to [fixture] and records `hostView`.
+     *
+     * @param fixture Active [Phase6UiFixture] wiring ViewModels.
+     * @param darkTheme Whether dark Material 3 theme tokens are applied.
+     */
+    private fun mountPhase6FitApp(
+        fixture: Phase6UiFixture,
+        darkTheme: Boolean,
+    ) {
+        composeRule.setContent {
+            hostView = LocalView.current
+            FitTheme(darkTheme = darkTheme) {
+                FitApp(
+                    viewModel = fixture.settingsViewModel,
+                    onRequestHealthPermissions = {},
+                    runsViewModel = fixture.runsViewModel,
+                    strengthViewModel = fixture.strengthViewModel,
+                )
+            }
+        }
+    }
+
+    /**
+     * Pumps the Robolectric main looper until [predicate] becomes `true` or fails on timeout.
+     *
+     * @param predicate Condition inspected after each looper idle cycle.
+     */
+    private fun awaitCondition(predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + AWAIT_TIMEOUT_MILLIS
+        while (!predicate() && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(AWAIT_POLL_MILLIS)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("Timed out waiting for Phase 6 UI/Room state.", predicate())
+    }
+
+    /**
+     * Renders `hostView` (and any open `ModalBottomSheet` dialog overlay) synchronously to
+     * `/Users/ravi/.gemini/antigravity/brain/014ae953-260f-4ae9-811b-1ef675f48f1f/[pngFileName]`.
+     *
+     * @param pngFileName Target PNG filename inside the conversation artifact directory.
+     */
+    private fun captureArtifactScreenshot(pngFileName: String) {
+        composeRule.waitForIdle()
+        val view = checkNotNull(hostView) { "Expected captured hostView for $pngFileName" }
+        assertTrue("Expected positive hostView width for $pngFileName", view.width > ZERO_INT)
+        assertTrue("Expected positive hostView height for $pngFileName", view.height > ZERO_INT)
+
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        view.draw(canvas)
+        val activeDialog = ShadowDialog.getLatestDialog()?.takeIf { dialog -> dialog.isShowing }
+        activeDialog?.window?.decorView?.let { dialogView ->
+            dialogView.measure(
+                View.MeasureSpec.makeMeasureSpec(view.width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(view.height, View.MeasureSpec.EXACTLY),
+            )
+            dialogView.layout(ZERO_INT, ZERO_INT, view.width, view.height)
+            dialogView.draw(canvas)
+        }
+        assertNonBlankRenderedBitmap(bitmap, pngFileName)
+
+        val outFile = File(ARTIFACT_SCREENSHOT_DIR, pngFileName)
+        outFile.parentFile?.mkdirs()
+        FileOutputStream(outFile).use { stream ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, FULL_PNG_QUALITY, stream)
+        }
+        assertTrue("Expected non-empty PNG output at ${outFile.absolutePath}", outFile.isFile && outFile.length() > ZERO_LONG)
+    }
+
+    /**
+     * Verifies [bitmap] contains multiple distinct opaque colors across a sample grid.
+     *
+     * @param bitmap Synchronously drawn [Bitmap] to inspect.
+     * @param pngFileName Output filename for failure diagnostics.
+     */
+    private fun assertNonBlankRenderedBitmap(
+        bitmap: Bitmap,
+        pngFileName: String,
+    ) {
+        val distinctColors = HashSet<Int>()
+        var opaqueCount = ZERO_INT
+        for (gx in ZERO_INT until PIXEL_GRID_SAMPLES) {
+            val x = (gx * (bitmap.width - SINGLE_STEP)) / (PIXEL_GRID_SAMPLES - SINGLE_STEP)
+            for (gy in ZERO_INT until PIXEL_GRID_SAMPLES) {
+                val y = (gy * (bitmap.height - SINGLE_STEP)) / (PIXEL_GRID_SAMPLES - SINGLE_STEP)
+                val pixel = bitmap.getPixel(x, y)
+                if (Color.alpha(pixel) > ZERO_INT) {
+                    opaqueCount += SINGLE_STEP
+                    distinctColors.add(pixel)
+                }
+            }
+        }
+        assertTrue("Expected opaque pixels in $pngFileName", opaqueCount > ZERO_INT)
+        assertTrue("Expected >= $MIN_DISTINCT_COLORS colors in $pngFileName", distinctColors.size >= MIN_DISTINCT_COLORS)
+    }
+
+    /**
+     * Mutable deterministic clock and session counter shared across repositories and fixtures.
+     *
+     * @property nowMillis Current UTC epoch timestamp in milliseconds.
+     * @property nextSessionIndex Monotonically increasing synthetic session suffix.
+     */
+    private class ClockHolder(
+        var nowMillis: Long,
+        var nextSessionIndex: Int = SINGLE_STEP,
+    )
+
+    /**
+     * Bundles real ViewModels, Room-backed [OfflineFirstStrengthRepository], and [ClockHolder].
+     *
+     * @property settingsViewModel Real [SettingsViewModel] instance.
+     * @property runsViewModel Real [RunsViewModel] instance.
+     * @property strengthRepository Real Room-backed [OfflineFirstStrengthRepository].
+     * @property strengthViewModel Real [StrengthViewModel] instance.
+     * @property clockHolder Shared [ClockHolder] controlling deterministic timestamps.
+     */
+    private class Phase6UiFixture(
+        val settingsViewModel: SettingsViewModel,
+        val runsViewModel: RunsViewModel,
+        val strengthRepository: OfflineFirstStrengthRepository,
+        val strengthViewModel: StrengthViewModel,
+        private val clockHolder: ClockHolder,
+    ) {
+        /** Current deterministic UTC epoch timestamp in milliseconds. */
+        var clockMillis: Long
+            get() = clockHolder.nowMillis
+            set(value) {
+                clockHolder.nowMillis = value
+            }
+    }
+
+    /**
+     * In-memory [HealthConnectRunSource] filtering [runs] by `[startTimeMillis, endTimeMillis]`.
+     *
+     * @property runs Seeded Health Connect [RawRunRecord] list.
+     */
+    private class FakePhase6RunSource(
+        private val runs: List<RawRunRecord>,
+    ) : HealthConnectRunSource {
+        /**
+         * Returns seeded runs falling inside `[startTimeMillis, endTimeMillis]`.
+         *
+         * @param startTimeMillis Inclusive lower epoch bound.
+         * @param endTimeMillis Inclusive upper epoch bound.
+         */
+        override suspend fun readRuns(
+            startTimeMillis: Long,
+            endTimeMillis: Long,
+        ): List<RawRunRecord> = runs.filter { run ->
+            run.startTimeEpochMillis in startTimeMillis..endTimeMillis
+        }
+    }
+
+    /**
+     * In-memory [RunAnnotationDao] double for Phase 6 UI verification.
+     */
+    private class InMemoryPhase6AnnotationDao : RunAnnotationDao {
+        private val mapFlow = MutableStateFlow<Map<String, RunAnnotationEntity>>(emptyMap())
+
+        /** Emits all stored [RunAnnotationEntity] rows. */
+        override fun observeAllAnnotations(): Flow<List<RunAnnotationEntity>> = mapFlow.map { it.values.toList() }
+
+        /**
+         * Returns the [RunAnnotationEntity] matching [sessionId], or `null` when absent.
+         *
+         * @param sessionId Health Connect session identifier.
+         */
+        override suspend fun getAnnotation(sessionId: String): RunAnnotationEntity? = mapFlow.value[sessionId]
+
+        /**
+         * Inserts or replaces [entity] keyed by `entity.sessionId`.
+         *
+         * @param entity [RunAnnotationEntity] to store.
+         */
+        override suspend fun upsertAnnotation(entity: RunAnnotationEntity) {
+            mapFlow.value = mapFlow.value + (entity.sessionId to entity)
+        }
+    }
+
+    /**
+     * In-memory [HealthConnectStrengthGateway] returning deterministic `"hc-<id>"` identifiers.
+     */
+    private class RecordingPhase6StrengthGateway : HealthConnectStrengthGateway {
+        /**
+         * Records a completed strength workout write and returns `"hc-$clientRecordId"`.
+         *
+         * @param clientRecordId Local session ID.
+         * @param title Routine display title.
+         * @param startTimeEpochMillis Start UTC epoch milliseconds.
+         * @param endTimeEpochMillis End UTC epoch milliseconds.
+         * @param notes Workout notes text.
+         */
+        override suspend fun writeCompletedStrengthSession(
+            clientRecordId: String,
+            title: String,
+            startTimeEpochMillis: Long,
+            endTimeEpochMillis: Long,
+            notes: String,
+        ): String = "hc-$clientRecordId"
+    }
+
+    /**
+     * In-memory [SettingsRepository] supporting Phase 6 Today, Runs, and Settings UI tests.
+     *
+     * @property initialSettings Starting [UserSettings] snapshot.
+     */
+    private class InMemoryPhase6SettingsRepository(
+        initialSettings: UserSettings = UserSettings(),
+    ) : SettingsRepository {
+        private val state = MutableStateFlow(initialSettings)
+
+        /** Stream of [UserSettings] updates. */
+        override val settingsFlow: Flow<UserSettings> = state.asStateFlow()
+
+        /**
+         * Adjusts Zone 2 floor BPM by [deltaBpm].
+         *
+         * @param deltaBpm Signed BPM delta.
+         */
+        override suspend fun updateFloorBpm(deltaBpm: Int) {
+            state.update { adjustFloorBpm(it, deltaBpm) }
+        }
+
+        /**
+         * Adjusts Zone 2 ceiling BPM by [deltaBpm].
+         *
+         * @param deltaBpm Signed BPM delta.
+         */
+        override suspend fun updateCeilingBpm(deltaBpm: Int) {
+            state.update { adjustCeilingBpm(it, deltaBpm) }
+        }
+
+        /** Restores Zone 2 bounds to `126–144 BPM`. */
+        override suspend fun resetZoneToDefault() {
+            state.update { it.copy(zone2FloorBpm = UserSettings.DEFAULT_FLOOR_BPM, zone2CeilingBpm = UserSettings.DEFAULT_CEILING_BPM) }
+        }
+
+        /**
+         * Adjusts weekly hybrid goal by [deltaSessions].
+         *
+         * @param deltaSessions Signed session delta.
+         */
+        override suspend fun updateWeeklyGoal(deltaSessions: Int) {
+            state.update { adjustWeeklyGoal(it, deltaSessions) }
+        }
+
+        /**
+         * Updates [RunningStage] to [stage].
+         *
+         * @param stage Target [RunningStage].
+         */
+        override suspend fun updateRunningStage(stage: RunningStage) {
+            state.update { it.copy(runningStage = stage) }
+        }
+
+        /**
+         * Updates [GeminiCoachModel] to [model].
+         *
+         * @param model Selected [GeminiCoachModel].
+         */
+        override suspend fun updateCoachModel(model: GeminiCoachModel) {
+            state.update { it.copy(coachModel = model) }
+        }
+
+        /**
+         * Updates athlete profile context to [profileSummary].
+         *
+         * @param profileSummary Athlete profile text.
+         */
+        override suspend fun updateAthleteProfileSummary(profileSummary: String) {
+            val clean = profileSummary.trim().ifEmpty { RunCoachContext.DEFAULT_ATHLETE_PROFILE }
+            state.update { it.copy(athleteProfileSummary = clean) }
+        }
+    }
+
+    /**
+     * Constants for Phase 6 Compose UI regression checks and artifact screenshot rendering.
+     */
+    companion object {
+        private const val ARTIFACT_SCREENSHOT_DIR: String =
+            "/Users/ravi/.gemini/antigravity/brain/014ae953-260f-4ae9-811b-1ef675f48f1f"
+        private const val SHOT_TEMPLATE_STUDIO_LIGHT: String = "p6_template_studio_light.png"
+        private const val SHOT_TODAY_GUARDRAIL_LIGHT: String = "p6_today_guardrail_light.png"
+        private const val SHOT_RUNS_ABOVE_FOLD_DARK: String = "p6_runs_above_fold_dark.png"
+        private const val SHOT_EXERCISE_PICKER_DARK: String = "p6_exercise_picker_dark.png"
+
+        private const val STUDIO_ROUTINE_TITLE: String = "Runner Mobility & Squat"
+        private const val STUDIO_ROUTINE_SLUG: String = "runner_mobility_squat"
+        private const val CUSTOM_EXERCISE_NAME: String = "Split Stance Calf Raise"
+        private const val TITLE_HEAVY_DEADLIFT: String = "Heavy Deadlift Based"
+        private const val PRIMARY_RUN_ID: String = "p6-primary-run"
+
+        private const val SEEDED_TEMPLATE_COUNT: Int = 4
+        private const val TWO_SLOTS: Int = 2
+        private const val SECOND_SET_INDEX: Int = 1
+        private const val WEEKLY_GOAL_THREE: Int = 3
+        private const val VIEWPORT_HEIGHT_DP: Int = 891
+        private const val MANUAL_TICK_DISABLED: Long = 0L
+        private const val AWAIT_TIMEOUT_MILLIS: Long = 6_000L
+        private const val AWAIT_POLL_MILLIS: Long = 15L
+
+        private const val ONE_MINUTE_MILLIS: Long = 60_000L
+        private const val TEN_MINUTES_MILLIS: Long = 600_000L
+        private const val TWENTY_MINUTES_MILLIS: Long = 1_200_000L
+        private const val ONE_HOUR_MILLIS: Long = 3_600_000L
+        private const val TWO_HOURS_MILLIS: Long = 7_200_000L
+        private const val FOUR_HOURS_MILLIS: Long = 14_400_000L
+        private const val TWENTY_FIVE_HOURS_MILLIS: Long = 90_000_000L
+        private const val ONE_WEEK_MILLIS: Long = 604_800_000L
+        private const val TWO_WEEKS_MILLIS: Long = 1_209_600_000L
+
+        private const val TEN_SAMPLES: Int = 10
+        private const val ZONE2_HR_BPM: Int = 135
+        private const val STEADY_SPEED_MPS: Double = 2.4
+        private const val SHORT_RUN_DISTANCE_METERS: Double = 1_440.0
+
+        private const val FULL_PNG_QUALITY: Int = 100
+        private const val PIXEL_GRID_SAMPLES: Int = 16
+        private const val MIN_DISTINCT_COLORS: Int = 4
+        private const val SINGLE_STEP: Int = 1
+        private const val ZERO_INT: Int = 0
+        private const val ZERO_LONG: Long = 0L
+    }
+}

@@ -35,6 +35,9 @@ object AppRoutes {
     /** Navigation Compose route pattern for the full-screen Run Detail view. */
     const val RUN_DETAIL_PATTERN: String = "run_detail/{$SESSION_ID_ARG}"
 
+    /** Navigation Compose route for the full-screen Program & Template Studio editor. */
+    const val TEMPLATE_STUDIO: String = "template_studio"
+
     /**
      * Builds a URI-encoded Run Detail navigation route for [sessionId].
      *

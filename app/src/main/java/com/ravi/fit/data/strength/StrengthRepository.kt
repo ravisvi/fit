@@ -14,23 +14,29 @@ import com.ravi.fit.domain.strength.MovementPattern
 import com.ravi.fit.domain.strength.SetType
 import com.ravi.fit.domain.strength.StrengthMetrics
 import com.ravi.fit.domain.strength.TemplateExerciseSlot
+import com.ravi.fit.domain.strength.TemplateStudioDraft
 import com.ravi.fit.domain.strength.WorkoutTemplate
 import java.util.UUID
 import kotlin.math.round
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 
 /**
  * Offline-first repository boundary managing the Movement-Pattern Exercise Library, master
- * [WorkoutTemplate] routines, mutable [ActiveWorkoutSession] logging, Health Connect strength
- * session writes, and completed workout summaries for the Strength Hub and AI Coach.
+ * [WorkoutTemplate] routines, Program & Template Studio CRUD, mutable [ActiveWorkoutSession]
+ * logging, Health Connect strength session writes, and completed workout summaries.
  */
 interface StrengthRepository {
-    /** Reactive stream of ordered master [WorkoutTemplate] routines. */
+    /** Reactive stream of ordered active (non-archived) master [WorkoutTemplate] routines. */
     val templatesFlow: Flow<List<WorkoutTemplate>>
+
+    /** Reactive stream of archived [WorkoutTemplate] routines available for restoration. */
+    val archivedTemplatesFlow: Flow<List<WorkoutTemplate>>
+        get() = emptyFlow()
 
     /** Reactive stream of alphabetical [ExerciseDefinition] entries in the library. */
     val exercisesFlow: Flow<List<ExerciseDefinition>>
@@ -170,6 +176,49 @@ interface StrengthRepository {
      * @param sessionId Active workout session identifier to discard.
      */
     suspend fun discardSession(sessionId: String)
+
+    /**
+     * Saves [draft] as a new or updated master [WorkoutTemplate], returning its `templateId`.
+     *
+     * @param draft Configured [TemplateStudioDraft] from the Template Studio editor.
+     */
+    suspend fun saveTemplateDraft(draft: TemplateStudioDraft): String? = null
+
+    /**
+     * Clones [templateId] into a new active [WorkoutTemplate] routine (`"(Copy)"`).
+     *
+     * @param templateId Source template identifier to duplicate.
+     */
+    suspend fun duplicateTemplate(templateId: String): String? = null
+
+    /**
+     * Moves [templateId] by [deltaOrder] (`-1` up, `+1` down) among active Strength Hub templates.
+     *
+     * @param templateId Target template identifier.
+     * @param deltaOrder Relative position delta (`-1` or `+1`).
+     */
+    suspend fun moveTemplateOrder(templateId: String, deltaOrder: Int) {}
+
+    /**
+     * Archives (`archived = true`) or restores (`archived = false`) [templateId].
+     *
+     * @param templateId Target template identifier.
+     * @param archived Whether the template should be moved to the archive drawer.
+     */
+    suspend fun setTemplateArchived(templateId: String, archived: Boolean) {}
+
+    /**
+     * Creates a custom [ExerciseDefinition] in the Movement-Pattern Exercise Library.
+     *
+     * @param name Custom exercise display name.
+     * @param movementPattern Biomechanical [MovementPattern] category.
+     * @param isTimedDefault `true` when sets default to seconds rather than repetitions.
+     */
+    suspend fun createCustomExercise(
+        name: String,
+        movementPattern: MovementPattern,
+        isTimedDefault: Boolean = false,
+    ): ExerciseDefinition? = null
 }
 
 /**
@@ -188,9 +237,15 @@ class OfflineFirstStrengthRepository(
     private val sessionIdGenerator: () -> String = { UUID.randomUUID().toString() },
 ) : StrengthRepository {
 
-    /** Streams all master [WorkoutTemplate] routines ordered by `sortOrder`. */
+    /** Streams all active master [WorkoutTemplate] routines ordered by `sortOrder`. */
     override val templatesFlow: Flow<List<WorkoutTemplate>> =
         strengthDao.observeAllTemplates().map { entities ->
+            entities.map(::toWorkoutTemplate)
+        }
+
+    /** Streams archived master [WorkoutTemplate] routines ordered by `sortOrder`. */
+    override val archivedTemplatesFlow: Flow<List<WorkoutTemplate>> =
+        strengthDao.observeArchivedTemplates().map { entities ->
             entities.map(::toWorkoutTemplate)
         }
 
@@ -517,6 +572,62 @@ class OfflineFirstStrengthRepository(
         strengthDao.deleteSetsForSession(sessionId)
         strengthDao.deleteSession(sessionId)
     }
+
+    /**
+     * Persists [draft] as a new or edited master [WorkoutTemplate] via [TemplateCatalogMutator].
+     *
+     * @param draft Configured [TemplateStudioDraft] to save.
+     */
+    override suspend fun saveTemplateDraft(draft: TemplateStudioDraft): String? =
+        TemplateCatalogMutator.saveDraft(strengthDao, draft)
+
+    /**
+     * Clones [templateId] into a new active [WorkoutTemplate] via [TemplateCatalogMutator].
+     *
+     * @param templateId Source template identifier.
+     */
+    override suspend fun duplicateTemplate(templateId: String): String? =
+        TemplateCatalogMutator.duplicate(strengthDao, templateId)
+
+    /**
+     * Moves [templateId] by [deltaOrder] among active templates via [TemplateCatalogMutator].
+     *
+     * @param templateId Target template identifier.
+     * @param deltaOrder Relative sort position delta (`-1` or `+1`).
+     */
+    override suspend fun moveTemplateOrder(
+        templateId: String,
+        deltaOrder: Int,
+    ) {
+        TemplateCatalogMutator.moveOrder(strengthDao, templateId, deltaOrder)
+    }
+
+    /**
+     * Archives or restores [templateId] via [TemplateCatalogMutator].
+     *
+     * @param templateId Target template identifier.
+     * @param archived `true` to archive; `false` to restore.
+     */
+    override suspend fun setTemplateArchived(
+        templateId: String,
+        archived: Boolean,
+    ) {
+        TemplateCatalogMutator.setArchived(strengthDao, templateId, archived)
+    }
+
+    /**
+     * Creates a custom [ExerciseDefinition] in Room via [TemplateCatalogMutator].
+     *
+     * @param name Custom exercise display name.
+     * @param movementPattern Biomechanical [MovementPattern] category.
+     * @param isTimedDefault `true` when sets default to seconds.
+     */
+    override suspend fun createCustomExercise(
+        name: String,
+        movementPattern: MovementPattern,
+        isTimedDefault: Boolean,
+    ): ExerciseDefinition? =
+        TemplateCatalogMutator.createExercise(strengthDao, name, movementPattern, isTimedDefault)
 
     /**
      * Creates the initial `"ACTIVE"` [WorkoutSessionEntity] cloned from [template].
@@ -1138,6 +1249,7 @@ class OfflineFirstStrengthRepository(
         restSeconds = entity.restSeconds,
         roundsCount = entity.roundsCount,
         slots = StrengthSeedCatalog.decodeSlotsJson(entity.slotsJson),
+        isArchived = entity.isArchived,
     )
 
     /**
@@ -1160,6 +1272,7 @@ class OfflineFirstStrengthRepository(
         restSeconds = template.restSeconds,
         roundsCount = template.roundsCount,
         slotsJson = StrengthSeedCatalog.encodeSlotsJson(template.slots),
+        isArchived = template.isArchived,
     )
 
     /**

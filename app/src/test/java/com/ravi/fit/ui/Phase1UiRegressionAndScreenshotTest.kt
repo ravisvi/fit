@@ -67,9 +67,9 @@ class Phase1UiRegressionAndScreenshotTest {
         composeRule.onNodeWithTag("hc_banner").assertIsDisplayed()
         saveScreenInspection("01_today_light_ungranted")
 
-        composeRule.onNodeWithTag("today_go_to_runs").performScrollTo().performClick()
+        composeRule.onNodeWithTag("nav_runs").performClick()
         composeRule.onNodeWithTag("nav_runs").assertIsSelected()
-        composeRule.onNodeWithText("Zone 2 Aerobic Target").assertIsDisplayed()
+        composeRule.onNodeWithTag("runs_zone2_target_pill").assertIsDisplayed()
         saveScreenInspection("02_runs_base_light")
 
         navigateViaTodayToStrengthAndVerifyRoutines()
@@ -93,7 +93,8 @@ class Phase1UiRegressionAndScreenshotTest {
         saveScreenInspection("05_today_dark_granted")
 
         composeRule.onNodeWithTag("nav_runs").performClick()
-        composeRule.onNodeWithText("Fitbit Health Connect Sync Ready").assertIsDisplayed()
+        composeRule.onNodeWithTag("runs_hc_sync_card").assertDoesNotExist()
+        composeRule.onNodeWithTag("runs_zone2_target_pill").assertIsDisplayed()
         saveScreenInspection("06_runs_dark_granted")
 
         composeRule.onNodeWithTag("nav_strength").performClick()
@@ -120,9 +121,8 @@ class Phase1UiRegressionAndScreenshotTest {
 
         composeRule.onNodeWithTag("nav_today").performClick()
         composeRule.onNodeWithText("0 / 4 Workouts This Week").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText(
-            "Stage 2 active: Nike Run Club companion logging with 80/20 aerobic balance.",
-        ).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("today_adherence_ring").assertIsDisplayed()
+        composeRule.onNodeWithTag("today_streak_badge").assertIsDisplayed()
     }
 
     /**
@@ -207,11 +207,11 @@ class Phase1UiRegressionAndScreenshotTest {
     }
 
     /**
-     * Returns to `Today`, launches `Strength` via `"today_go_to_strength"`, and verifies all 4 routines exist.
+     * Returns to `Today`, launches `Strength` via `"today_open_strength_hub_button"`, and verifies all 4 routines exist.
      */
     private fun navigateViaTodayToStrengthAndVerifyRoutines() {
         composeRule.onNodeWithTag("nav_today").performClick()
-        composeRule.onNodeWithTag("today_go_to_strength").performScrollTo().performClick()
+        composeRule.onNodeWithTag("today_open_strength_hub_button").performScrollTo().performClick()
         composeRule.onNodeWithTag("nav_strength").assertIsSelected()
         composeRule.onNodeWithText("Strength & Circuits").assertIsDisplayed()
         EXPECTED_STRENGTH_ROUTINES.forEach { routineTitle ->
