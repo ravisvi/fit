@@ -1,5 +1,8 @@
 package com.ravi.fit.data.settings
 
+import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.RunCoachContext
+
 /**
  * Represents the user's active two-stage aerobic running progression mode.
  */
@@ -23,12 +26,16 @@ enum class RunningStage {
  * @property zone2CeilingBpm Upper heart-rate bound (in BPM) for the aerobic Zone 2 target window.
  * @property weeklyGoalSessions Target number of combined running and strength sessions per week.
  * @property runningStage Active aerobic progression mode governing the Runs experience.
+ * @property coachModel Selected Cloud Gemini model preset used by the AI Performance Coach.
+ * @property athleteProfileSummary Personal athlete background and goal context sent to the AI Coach.
  */
 data class UserSettings(
     val zone2FloorBpm: Int = DEFAULT_FLOOR_BPM,
     val zone2CeilingBpm: Int = DEFAULT_CEILING_BPM,
     val weeklyGoalSessions: Int = DEFAULT_WEEKLY_GOAL,
-    val runningStage: RunningStage = RunningStage.BASE_BUILDER_60M
+    val runningStage: RunningStage = RunningStage.BASE_BUILDER_60M,
+    val coachModel: GeminiCoachModel = GeminiCoachModel.GEMINI_2_5_PRO,
+    val athleteProfileSummary: String = RunCoachContext.DEFAULT_ATHLETE_PROFILE,
 ) {
     /**
      * Default physiological bounds and validation constants for [UserSettings].
@@ -70,13 +77,17 @@ data class UserSettings(
  * @param rawCeilingBpm Unvalidated Zone 2 ceiling heart rate in beats per minute.
  * @param rawWeeklyGoal Unvalidated weekly hybrid workout session target.
  * @param stage Validated [RunningStage] mode to attach to the resulting settings.
+ * @param coachModel Selected [GeminiCoachModel] preset for AI coaching.
+ * @param athleteProfileSummary User-curated athlete context string (falls back to default if blank).
  * @return A sanitized [UserSettings] respecting all physiological and goal bounds.
  */
 fun sanitizeSettings(
     rawFloorBpm: Int,
     rawCeilingBpm: Int,
     rawWeeklyGoal: Int,
-    stage: RunningStage
+    stage: RunningStage,
+    coachModel: GeminiCoachModel = GeminiCoachModel.GEMINI_2_5_PRO,
+    athleteProfileSummary: String = RunCoachContext.DEFAULT_ATHLETE_PROFILE,
 ): UserSettings {
     val sanitizedWeeklyGoal = rawWeeklyGoal.coerceIn(
         UserSettings.MIN_WEEKLY_GOAL,
@@ -86,11 +97,16 @@ fun sanitizeSettings(
     val sanitizedFloor = rawFloorBpm.coerceIn(UserSettings.MIN_BPM, maxAllowedFloor)
     val minAllowedCeiling = sanitizedFloor + UserSettings.MIN_ZONE_GAP_BPM
     val sanitizedCeiling = rawCeilingBpm.coerceIn(minAllowedCeiling, UserSettings.MAX_BPM)
+    val sanitizedProfile = athleteProfileSummary.trim().ifEmpty {
+        RunCoachContext.DEFAULT_ATHLETE_PROFILE
+    }
     return UserSettings(
         zone2FloorBpm = sanitizedFloor,
         zone2CeilingBpm = sanitizedCeiling,
         weeklyGoalSessions = sanitizedWeeklyGoal,
-        runningStage = stage
+        runningStage = stage,
+        coachModel = coachModel,
+        athleteProfileSummary = sanitizedProfile,
     )
 }
 

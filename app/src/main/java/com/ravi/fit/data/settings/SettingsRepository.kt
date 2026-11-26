@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.RunCoachContext
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -55,6 +57,20 @@ interface SettingsRepository {
      * @param stage Target [RunningStage] mode to persist.
      */
     suspend fun updateRunningStage(stage: RunningStage)
+
+    /**
+     * Updates the preferred Cloud Gemini model preset used by the AI Performance Coach.
+     *
+     * @param model Target [GeminiCoachModel] preset to persist.
+     */
+    suspend fun updateCoachModel(model: GeminiCoachModel) {}
+
+    /**
+     * Updates the personal athlete background and goal context sent in AI Coach prompts.
+     *
+     * @param profileSummary Athlete profile description (restores default if blank).
+     */
+    suspend fun updateAthleteProfileSummary(profileSummary: String) {}
 }
 
 /**
@@ -143,6 +159,30 @@ class DataStoreSettingsRepository(
     }
 
     /**
+     * Persists the selected [GeminiCoachModel] by its enum entry name.
+     *
+     * @param model Target [GeminiCoachModel] preset to store.
+     */
+    override suspend fun updateCoachModel(model: GeminiCoachModel) {
+        dataStore.edit { preferences ->
+            preferences[KEY_COACH_MODEL] = model.name
+        }
+    }
+
+    /**
+     * Persists a trimmed athlete profile summary, falling back to [RunCoachContext.DEFAULT_ATHLETE_PROFILE]
+     * when [profileSummary] is blank.
+     *
+     * @param profileSummary User-supplied athlete profile context string.
+     */
+    override suspend fun updateAthleteProfileSummary(profileSummary: String) {
+        val sanitized = profileSummary.trim().ifEmpty { RunCoachContext.DEFAULT_ATHLETE_PROFILE }
+        dataStore.edit { preferences ->
+            preferences[KEY_ATHLETE_PROFILE_SUMMARY] = sanitized
+        }
+    }
+
+    /**
      * Converts raw [Preferences] entries into a validated [UserSettings] instance.
      *
      * @param preferences Snapshot of stored DataStore [Preferences] keys and values.
@@ -153,11 +193,15 @@ class DataStoreSettingsRepository(
         val rawCeiling = preferences[KEY_ZONE2_CEILING_BPM] ?: UserSettings.DEFAULT_CEILING_BPM
         val rawWeeklyGoal = preferences[KEY_WEEKLY_GOAL_SESSIONS] ?: UserSettings.DEFAULT_WEEKLY_GOAL
         val stage = parseRunningStage(preferences[KEY_RUNNING_STAGE])
+        val coachModel = GeminiCoachModel.fromStoredValue(preferences[KEY_COACH_MODEL])
+        val profile = preferences[KEY_ATHLETE_PROFILE_SUMMARY] ?: RunCoachContext.DEFAULT_ATHLETE_PROFILE
         return sanitizeSettings(
             rawFloorBpm = rawFloor,
             rawCeilingBpm = rawCeiling,
             rawWeeklyGoal = rawWeeklyGoal,
-            stage = stage
+            stage = stage,
+            coachModel = coachModel,
+            athleteProfileSummary = profile,
         )
     }
 
@@ -192,6 +236,12 @@ class DataStoreSettingsRepository(
 
         /** Preferences key storing the serialized [RunningStage] enum entry name. */
         private val KEY_RUNNING_STAGE = stringPreferencesKey("running_stage")
+
+        /** Preferences key storing the selected [GeminiCoachModel] enum entry name. */
+        private val KEY_COACH_MODEL = stringPreferencesKey("gemini_coach_model")
+
+        /** Preferences key storing the athlete profile & goal context passed to the AI Coach. */
+        private val KEY_ATHLETE_PROFILE_SUMMARY = stringPreferencesKey("athlete_profile_summary")
 
         /**
          * Creates a Preferences [DataStore] backed by `fit_user_settings.preferences_pb` in the

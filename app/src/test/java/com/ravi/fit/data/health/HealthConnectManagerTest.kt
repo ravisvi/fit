@@ -2,9 +2,11 @@ package com.ravi.fit.data.health
 
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ElevationGainedRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.SpeedRecord
+import androidx.health.connect.client.records.StepsCadenceRecord
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -17,20 +19,24 @@ import org.junit.Test
 class HealthConnectManagerTest {
 
     /**
-     * Verifies that [HealthConnectPermissions.REQUIRED_PERMISSIONS] contains the exact 5 read/write permissions.
+     * Verifies that [HealthConnectPermissions.REQUIRED_PERMISSIONS] contains the exact 7 read/write permissions.
      */
     @Test
-    fun requiredPermissions_containsExactFiveReadAndWriteHealthPermissions() {
+    fun requiredPermissions_containsExactSevenReadAndWriteHealthPermissions() {
         val expectedReadExercise = HealthPermission.getReadPermission(ExerciseSessionRecord::class)
         val expectedReadHeartRate = HealthPermission.getReadPermission(HeartRateRecord::class)
         val expectedReadDistance = HealthPermission.getReadPermission(DistanceRecord::class)
         val expectedReadSpeed = HealthPermission.getReadPermission(SpeedRecord::class)
+        val expectedReadSteps = HealthPermission.getReadPermission(StepsCadenceRecord::class)
+        val expectedReadElevation = HealthPermission.getReadPermission(ElevationGainedRecord::class)
         val expectedWriteExercise = HealthPermission.getWritePermission(ExerciseSessionRecord::class)
 
         assertEquals(expectedReadExercise, HealthConnectPermissions.READ_EXERCISE)
         assertEquals(expectedReadHeartRate, HealthConnectPermissions.READ_HEART_RATE)
         assertEquals(expectedReadDistance, HealthConnectPermissions.READ_DISTANCE)
         assertEquals(expectedReadSpeed, HealthConnectPermissions.READ_SPEED)
+        assertEquals(expectedReadSteps, HealthConnectPermissions.READ_STEPS)
+        assertEquals(expectedReadElevation, HealthConnectPermissions.READ_ELEVATION_GAINED)
         assertEquals(expectedWriteExercise, HealthConnectPermissions.WRITE_EXERCISE)
 
         val expectedSet = setOf(
@@ -38,9 +44,11 @@ class HealthConnectManagerTest {
             expectedReadHeartRate,
             expectedReadDistance,
             expectedReadSpeed,
+            expectedReadSteps,
+            expectedReadElevation,
             expectedWriteExercise,
         )
-        assertEquals(5, HealthConnectPermissions.REQUIRED_PERMISSIONS.size)
+        assertEquals(EXPECTED_REQUIRED_PERMISSION_COUNT, HealthConnectPermissions.REQUIRED_PERMISSIONS.size)
         assertEquals(expectedSet, HealthConnectPermissions.REQUIRED_PERMISSIONS)
     }
 
@@ -443,6 +451,9 @@ class HealthConnectManagerTest {
      * Shared permission subsets used across [HealthConnectManagerTest] scenarios.
      */
     companion object {
+        /** Expected total count of required Health Connect permissions in `v0`. */
+        private const val EXPECTED_REQUIRED_PERMISSION_COUNT: Int = 7
+
         /** Partial subset of [HealthConnectPermissions.REQUIRED_PERMISSIONS] representing an incomplete grant. */
         private val SAMPLE_PARTIAL_PERMISSIONS: Set<String> = setOf(
             HealthConnectPermissions.READ_EXERCISE,
@@ -453,6 +464,8 @@ class HealthConnectManagerTest {
         private val SAMPLE_MISSING_PERMISSIONS: Set<String> = setOf(
             HealthConnectPermissions.READ_DISTANCE,
             HealthConnectPermissions.READ_SPEED,
+            HealthConnectPermissions.READ_STEPS,
+            HealthConnectPermissions.READ_ELEVATION_GAINED,
             HealthConnectPermissions.WRITE_EXERCISE,
         )
     }

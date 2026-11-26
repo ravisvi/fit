@@ -5,11 +5,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.ravi.fit.data.ai.ApiKeyVault
 import com.ravi.fit.data.health.HealthConnectManager
 import com.ravi.fit.data.health.HealthPermissionState
 import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.SettingsRepository
 import com.ravi.fit.data.settings.UserSettings
+import com.ravi.fit.domain.coach.ApiKeyVaultStatus
+import com.ravi.fit.domain.coach.GeminiCoachModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -17,41 +21,52 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * Unidirectional UI state snapshot combining persisted training settings and Health Connect status.
+ * Unidirectional UI state snapshot combining persisted training settings, Health Connect status,
+ * and non-sensitive AI Coach key-vault status.
  *
- * @property settings Current validated [UserSettings] for Zone 2 bounds, weekly goal, and running stage.
+ * @property settings Current validated [UserSettings] for Zone 2 bounds, weekly goal, stage, and AI Coach model.
  * @property healthPermissions Current [HealthPermissionState] reflecting SDK readiness and granted scopes.
+ * @property apiKeyVaultStatus Non-sensitive [ApiKeyVaultStatus] showing whether a Gemini key is configured.
  */
 data class SettingsUiState(
     val settings: UserSettings = UserSettings(),
     val healthPermissions: HealthPermissionState = HealthPermissionState(),
+    val apiKeyVaultStatus: ApiKeyVaultStatus = ApiKeyVaultStatus(),
 )
 
 /**
- * Presentation state holder coordinating training settings updates and Health Connect permissions.
+ * Presentation state holder coordinating training settings updates, Health Connect permissions,
+ * and encrypted on-device Gemini API key management.
  *
- * @property settingsRepository Repository backing persisted Zone 2, weekly goal, and stage preferences.
+ * @property settingsRepository Repository backing persisted Zone 2, weekly goal, stage, and coach preferences.
  * @property healthConnectManager Coordinator managing Health Connect availability and permission state.
+ * @property apiKeyVault Optional encrypted [ApiKeyVault] storing the Gemini API key on device.
  */
 class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
     private val healthConnectManager: HealthConnectManager,
+    private val apiKeyVault: ApiKeyVault? = null,
 ) : ViewModel() {
+
+    private val fallbackVaultFlow = MutableStateFlow(ApiKeyVaultStatus())
 
     /** Combined stream of [SettingsUiState] observed by the app shell and feature screens. */
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.settingsFlow,
         healthConnectManager.permissionState,
-    ) { settings, healthPermissions ->
+        apiKeyVault?.statusFlow ?: fallbackVaultFlow,
+    ) { settings, healthPermissions, vaultStatus ->
         SettingsUiState(
             settings = settings,
             healthPermissions = healthPermissions,
+            apiKeyVaultStatus = vaultStatus,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = SettingsUiState(
             healthPermissions = healthConnectManager.permissionState.value,
+            apiKeyVaultStatus = apiKeyVault?.statusFlow?.value ?: ApiKeyVaultStatus(),
         ),
     )
 
@@ -109,6 +124,44 @@ class SettingsViewModel(
     }
 
     /**
+     * Persists [model] as the active Cloud Gemini model preset for workout analysis.
+     *
+     * @param model Target [GeminiCoachModel] preset selected by the user.
+     */
+    fun selectCoachModel(model: GeminiCoachModel) {
+        viewModelScope.launch {
+            settingsRepository.updateCoachModel(model)
+        }
+    }
+
+    /**
+     * Persists [profileSummary] as the athlete background & goal context sent in coach prompts.
+     *
+     * @param profileSummary Athlete profile description entered in Settings.
+     */
+    fun saveAthleteProfile(profileSummary: String) {
+        viewModelScope.launch {
+            settingsRepository.updateAthleteProfileSummary(profileSummary)
+        }
+    }
+
+    /**
+     * Encrypts and stores [rawApiKey] in [apiKeyVault] without ever writing it to DataStore or logs.
+     *
+     * @param rawApiKey Raw Gemini API key pasted by the user.
+     */
+    fun saveGeminiApiKey(rawApiKey: String) {
+        apiKeyVault?.saveUserApiKey(rawApiKey)
+    }
+
+    /**
+     * Deletes any user-saved encrypted Gemini API key from [apiKeyVault].
+     */
+    fun clearGeminiApiKey() {
+        apiKeyVault?.clearUserApiKey()
+    }
+
+    /**
      * Re-queries Health Connect SDK availability and currently granted permissions.
      */
     fun refreshHealthPermissions() {
@@ -131,20 +184,24 @@ class SettingsViewModel(
      */
     companion object {
         /**
-         * Creates a [ViewModelProvider.Factory] wired to [settingsRepository] and [healthConnectManager].
+         * Creates a [ViewModelProvider.Factory] wired to [settingsRepository], [healthConnectManager],
+         * and optional [apiKeyVault].
          *
          * @param settingsRepository Repository providing persisted [UserSettings].
          * @param healthConnectManager Coordinator providing [HealthPermissionState] updates.
+         * @param apiKeyVault Optional encrypted [ApiKeyVault] for Gemini API key storage.
          * @return Configured [ViewModelProvider.Factory] for [SettingsViewModel].
          */
         fun factory(
             settingsRepository: SettingsRepository,
             healthConnectManager: HealthConnectManager,
+            apiKeyVault: ApiKeyVault? = null,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 SettingsViewModel(
                     settingsRepository = settingsRepository,
                     healthConnectManager = healthConnectManager,
+                    apiKeyVault = apiKeyVault,
                 )
             }
         }

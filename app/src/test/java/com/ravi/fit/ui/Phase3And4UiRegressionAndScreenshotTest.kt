@@ -1,0 +1,1025 @@
+package com.ravi.fit.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.view.View
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.printToString
+import com.ravi.fit.data.ai.ApiKeyVault
+import com.ravi.fit.data.ai.CoachHttpTransport
+import com.ravi.fit.data.ai.GeminiCoachClient
+import com.ravi.fit.data.ai.OfflineFirstCoachRepository
+import com.ravi.fit.data.ai.SecureApiKeyStore
+import com.ravi.fit.data.health.HealthConnectAvailability
+import com.ravi.fit.data.health.HealthConnectGateway
+import com.ravi.fit.data.health.HealthConnectManager
+import com.ravi.fit.data.health.HealthConnectPermissions
+import com.ravi.fit.data.local.CoachMessageDao
+import com.ravi.fit.data.local.CoachMessageEntity
+import com.ravi.fit.data.local.RunAnnotationDao
+import com.ravi.fit.data.local.RunAnnotationEntity
+import com.ravi.fit.data.runs.HealthConnectRunSource
+import com.ravi.fit.data.runs.OfflineFirstRunRepository
+import com.ravi.fit.data.runs.RunDeduplicator
+import com.ravi.fit.data.settings.RunningStage
+import com.ravi.fit.data.settings.SettingsRepository
+import com.ravi.fit.data.settings.UserSettings
+import com.ravi.fit.data.settings.adjustCeilingBpm
+import com.ravi.fit.data.settings.adjustFloorBpm
+import com.ravi.fit.data.settings.adjustWeeklyGoal
+import com.ravi.fit.domain.aerobic.CadenceSamplePoint
+import com.ravi.fit.domain.aerobic.HeartRateSamplePoint
+import com.ravi.fit.domain.aerobic.RawRunRecord
+import com.ravi.fit.domain.aerobic.RunTag
+import com.ravi.fit.domain.aerobic.SpeedSamplePoint
+import com.ravi.fit.domain.coach.ApiKeySource
+import com.ravi.fit.domain.coach.ApiKeyVaultStatus
+import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.RunCoachContext
+import com.ravi.fit.ui.coach.CoachViewModel
+import com.ravi.fit.ui.navigation.FitApp
+import com.ravi.fit.ui.runs.RunsViewModel
+import com.ravi.fit.ui.settings.SettingsViewModel
+import com.ravi.fit.ui.theme.FitTheme
+import java.io.File
+import java.io.FileOutputStream
+import java.time.Instant
+import java.time.ZoneId
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * End-to-end Robolectric + Compose UI regression, semantics, and deterministic Pixel (`411dp × 891dp`,
+ * `xxhdpi`, API 34) screenshot inspection suite covering Phases 3 & 4 (`V0-03` + `V0-04`).
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
+class Phase3And4UiRegressionAndScreenshotTest {
+
+    /** Compose test rule hosting composables inside a Robolectric-backed activity. */
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    /** Root Android host view captured inside `setContent` for synchronous Skia bitmap rendering. */
+    private var hostView: View? = null
+
+    /**
+     * Verifies overlapping Fitbit (`com.fitbit.FitbitMobile`) + NRC (`com.nike.plusgps`) sessions
+     * deduplicate to `1 / 3 Workouts This Week`, preserve pre-existing alias notes, render per-km
+     * splits and Run-vs-Walk durability, and persist edited notes with inline save feedback.
+     */
+    @Test
+    fun duplicateRuns_deduplicateToSingleRun_preserveAliasNotes_renderSplitsDurability_andSaveNotesLight() {
+        val fixture = createPhase3And4Fixture(seedAliasNote = true)
+        mountPhase3And4FitApp(fixture = fixture, darkTheme = false)
+
+        assertTodayDeduplicatedAdherenceAndCapture()
+        openRunsVerifySingleRunWithPercentRunAndOpenDetail(fixture = fixture)
+        assertDurabilityAndSplitsCardsAndCapture()
+        verifyAliasNoteContinuityAppendAndSaveNotes(fixture = fixture)
+    }
+
+    /**
+     * Verifies dark-theme Cloud Gemini AI Performance Coach end-to-end: missing-key error handling,
+     * 1-tap share brief with splits and durability, Settings API key vault & model switching,
+     * multi-turn Run split Q&A, and Strength Hub RIR coaching chips.
+     */
+    @Test
+    fun cloudGeminiCoach_handlesMissingKey_sharesBrief_configuresVault_andCoachesRunAndStrengthDark() {
+        val fixture = createPhase3And4Fixture(seedAliasNote = true)
+        mountPhase3And4FitApp(fixture = fixture, darkTheme = true)
+
+        verifyMissingKeyBannerAndShareBriefOnRunDetail(fixture = fixture)
+        configureApiKeyAndModelInSettingsAndCapture(fixture = fixture)
+        reopenRunDetailVerifyCoachDiagnosisAndFollowUpDark(fixture = fixture)
+        navigateToStrengthVerifyRirChipsAndCaptureDark(fixture = fixture)
+    }
+
+    /**
+     * Asserts `TodayScreen` shows `"1 / 3 Workouts This Week"` for the deduplicated run and captures
+     * `01_phase3_today_dedup_1of3_light.png`.
+     */
+    private fun assertTodayDeduplicatedAdherenceAndCapture() {
+        composeRule.onNodeWithTag("hc_banner").assertDoesNotExist()
+        composeRule.onNodeWithText("1 / 3 Workouts This Week").assertIsDisplayed()
+        capturePixelScreenshot(SHOT_01_TODAY_DEDUP_LIGHT)
+    }
+
+    /**
+     * Navigates to `RunsScreen`, verifies only the canonical Fitbit run card exists with `"% Run"`,
+     * confirms the NRC duplicate card is absent, and opens `RunDetailScreen`.
+     *
+     * @param fixture Active [Phase3And4UiFixture] exposing the real [RunsViewModel].
+     */
+    private fun openRunsVerifySingleRunWithPercentRunAndOpenDetail(fixture: Phase3And4UiFixture) {
+        composeRule.onNodeWithTag("nav_runs").performClick()
+        assertEquals(EXPECTED_SINGLE_DEDUP_RUN_COUNT, fixture.runsViewModel.uiState.value.analyzedRuns.size)
+        composeRule.onNodeWithTag("run_card_$NRC_DUPLICATE_SESSION_ID").assertDoesNotExist()
+        composeRule.onNodeWithTag("run_card_$FITBIT_CANONICAL_SESSION_ID").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("% Run", substring = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("run_card_$FITBIT_CANONICAL_SESSION_ID").performScrollTo().performClick()
+    }
+
+    /**
+     * Scrolls to `run_walk_durability_card` and `run_splits_card` on `RunDetailScreen`, verifies
+     * per-kilometer split rows render, and captures `02_phase3_run_detail_splits_durability_light.png`.
+     */
+    private fun assertDurabilityAndSplitsCardsAndCapture() {
+        composeRule.onNodeWithTag("run_walk_durability_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Run vs. Walk Durability").assertIsDisplayed()
+        composeRule.onNodeWithTag("run_splits_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("split_row_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("split_row_4").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("split_row_5").performScrollTo().assertIsDisplayed()
+        capturePixelScreenshot(SHOT_02_RUN_DETAIL_SPLITS_LIGHT)
+    }
+
+    /**
+     * Verifies the pre-seeded NRC alias note loads into `run_notes_input`, appends text, checks
+     * `"Unsaved changes — tap Save Notes"`, saves, verifies `"Notes Saved ✓"` + `"Saved to on-device run log ✓"`,
+     * and captures `03_phase3_run_detail_notes_saved_light.png`.
+     *
+     * @param fixture Active [Phase3And4UiFixture] holding [RunsViewModel] for persistence verification.
+     */
+    private fun verifyAliasNoteContinuityAppendAndSaveNotes(fixture: Phase3And4UiFixture) {
+        composeRule.onNodeWithTag("run_notes_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("run_notes_input").assertTextContains(ALIAS_PREEXISTING_NOTE, substring = true)
+        composeRule.onNodeWithTag("run_notes_status_text")
+            .performScrollTo()
+            .assertTextEquals(SAVED_NOTES_STATUS_TEXT)
+
+        composeRule.onNodeWithTag("run_notes_input").performTextReplacement(UPDATED_ALIAS_RUN_NOTE)
+        composeRule.onNodeWithTag("run_notes_status_text")
+            .performScrollTo()
+            .assertTextEquals(UNSAVED_NOTES_STATUS_TEXT)
+
+        composeRule.onNodeWithTag("save_run_notes_button").performScrollTo().performClick()
+        composeRule.onNodeWithText(SAVED_NOTES_BUTTON_LABEL).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("run_notes_status_text")
+            .performScrollTo()
+            .assertTextEquals(SAVED_NOTES_STATUS_TEXT)
+        assertEquals(UPDATED_ALIAS_RUN_NOTE, fixture.runsViewModel.findRun(FITBIT_CANONICAL_SESSION_ID)?.notes)
+        assertEquals(UPDATED_ALIAS_RUN_NOTE, fixture.runsViewModel.findRun(NRC_DUPLICATE_SESSION_ID)?.notes)
+        capturePixelScreenshot(SHOT_03_RUN_DETAIL_NOTES_SAVED_LIGHT)
+    }
+
+    /**
+     * Opens `RunDetailScreen`, clicks `coach_analyze_button` before an API key exists to verify
+     * `coach_error_banner`, then clicks `coach_share_gemini_button` and inspects the shared brief.
+     *
+     * @param fixture Active [Phase3And4UiFixture] recording HTTP calls and shared text payloads.
+     */
+    private fun verifyMissingKeyBannerAndShareBriefOnRunDetail(fixture: Phase3And4UiFixture) {
+        composeRule.onNodeWithTag("today_latest_run_card").performScrollTo().performClick()
+        composeRule.onNodeWithTag("workout_coach_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("coach_analyze_button").performScrollTo().performClick()
+
+        composeRule.onNodeWithTag("coach_error_banner").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("coach_open_settings_button").performScrollTo().assertIsDisplayed()
+        assertEquals(ZERO_INT, fixture.coachTransport.callCount)
+
+        composeRule.onNodeWithTag("coach_share_gemini_button").performScrollTo().performClick()
+        assertEquals(SINGLE_INDEX_OFFSET, fixture.sharedGeminiBriefs.size)
+        assertSharedTelemetryBriefContainsSplitsAndDurability(sharedBrief = fixture.sharedGeminiBriefs.single())
+    }
+
+    /**
+     * Verifies [sharedBrief] includes structured Run-vs-Walk durability metrics and per-km splits.
+     *
+     * @param sharedBrief Formatted plain-text workout brief emitted via `onShareText`.
+     */
+    private fun assertSharedTelemetryBriefContainsSplitsAndDurability(sharedBrief: String) {
+        assertTrue(sharedBrief.contains("Act as my personal hybrid running & strength coach."))
+        assertTrue(sharedBrief.contains("Run vs. Walk Durability:"))
+        assertTrue(sharedBrief.contains("% Running"))
+        assertTrue(sharedBrief.contains("Sustained Walk Breaks:"))
+        assertTrue(sharedBrief.contains("### Per-Kilometer Splits:"))
+        assertTrue(sharedBrief.contains("- Km 1: Pace"))
+        assertTrue(sharedBrief.contains("- Km 4: Pace"))
+    }
+
+    /**
+     * Navigates to `Settings`, saves an in-memory encrypted key, switches models
+     * `GEMINI_2_5_FLASH` -> `GEMINI_2_5_PRO`, and captures `04_phase4_settings_ai_coach_vault_dark.png`.
+     *
+     * @param fixture Active [Phase3And4UiFixture] exposing [SettingsViewModel] and [InMemoryApiKeyVault].
+     */
+    private fun configureApiKeyAndModelInSettingsAndCapture(fixture: Phase3And4UiFixture) {
+        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("nav_settings").performClick()
+        composeRule.onNodeWithTag("nav_settings").assertIsSelected()
+
+        composeRule.onNodeWithTag("gemini_api_key_input").performScrollTo().performTextInput(FAKE_VAULT_API_KEY)
+        composeRule.onNodeWithTag("save_gemini_key_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("ai_key_status_label")
+            .performScrollTo()
+            .assertTextContains(EXPECTED_MASKED_KEY_TAIL, substring = true)
+
+        composeRule.onNodeWithTag("coach_model_GEMINI_2_5_FLASH").performScrollTo().performClick()
+        assertEquals(GeminiCoachModel.GEMINI_2_5_FLASH, fixture.settingsViewModel.uiState.value.settings.coachModel)
+        composeRule.onNodeWithTag("coach_model_GEMINI_2_5_PRO").performScrollTo().performClick()
+        assertEquals(GeminiCoachModel.GEMINI_2_5_PRO, fixture.settingsViewModel.uiState.value.settings.coachModel)
+        composeRule.onNodeWithTag("ai_coach_settings_card").performScrollTo().assertIsDisplayed()
+        capturePixelScreenshot(SHOT_04_SETTINGS_VAULT_DARK)
+    }
+
+    /**
+     * Returns to `RunDetailScreen`, runs initial AI Coach split analysis (`coach_message_1`), sends
+     * a follow-up question (`coach_message_2` / `coach_message_3`), and captures dark chat screenshot.
+     *
+     * @param fixture Active [Phase3And4UiFixture] tracking outbound Gemini transport calls.
+     */
+    private fun reopenRunDetailVerifyCoachDiagnosisAndFollowUpDark(fixture: Phase3And4UiFixture) {
+        composeRule.onNodeWithTag("nav_runs").performClick()
+        composeRule.onNodeWithTag("run_card_$FITBIT_CANONICAL_SESSION_ID").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_analyze_button").performScrollTo().performClick()
+
+        composeRule.onNodeWithTag("coach_error_banner").assertDoesNotExist()
+        composeRule.onNodeWithTag("coach_message_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(RUN_DIAGNOSIS_KEY_PHRASE, substring = true).performScrollTo().assertIsDisplayed()
+        assertFalse(fixture.coachTransport.lastEndpointUrl.contains(FAKE_VAULT_API_KEY))
+        assertTrue(fixture.coachTransport.lastEndpointUrl.endsWith("/gemini-4-hydrogen:generateContent"))
+
+        composeRule.onNodeWithTag("coach_question_input").performScrollTo().performTextInput(RUN_FOLLOW_UP_QUESTION)
+        composeRule.onNodeWithTag("coach_send_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_message_2").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("coach_message_3").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(RUN_FOLLOW_UP_KEY_PHRASE, substring = true).performScrollTo().assertIsDisplayed()
+        capturePixelScreenshot(SHOT_05_RUN_COACH_CHAT_DARK)
+    }
+
+    /**
+     * Navigates to the `Strength` tab, scrolls to `workout_coach_card`, verifies `"RIR & Fatigue"`
+     * and `"Next Lift Loads"` chips render and work, and captures `06_phase4_strength_hub_coach_dark.png`.
+     *
+     * @param fixture Active [Phase3And4UiFixture] tracking total Gemini transport calls.
+     */
+    private fun navigateToStrengthVerifyRirChipsAndCaptureDark(fixture: Phase3And4UiFixture) {
+        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("nav_strength").performClick()
+        composeRule.onNodeWithTag("nav_strength").assertIsSelected()
+
+        composeRule.onNodeWithTag("workout_coach_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("RIR & Fatigue").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Next Lift Loads").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("coach_chip_0").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_message_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(STRENGTH_RIR_KEY_PHRASE, substring = true).performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("coach_chip_1").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_message_3").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(STRENGTH_LOADS_KEY_PHRASE, substring = true).performScrollTo().assertIsDisplayed()
+        assertEquals(EXPECTED_TOTAL_COACH_HTTP_CALLS, fixture.coachTransport.callCount)
+        capturePixelScreenshot(SHOT_06_STRENGTH_COACH_DARK)
+    }
+
+    /**
+     * Constructs an isolated [Phase3And4UiFixture] wired to real `RunsViewModel`, `SettingsViewModel`,
+     * `CoachViewModel`, `OfflineFirstRunRepository`, and `OfflineFirstCoachRepository`.
+     *
+     * @param seedAliasNote Whether to pre-seed an athlete note under [NRC_DUPLICATE_SESSION_ID].
+     * @return Populated [Phase3And4UiFixture] ready for UI mounting.
+     */
+    private fun createPhase3And4Fixture(seedAliasNote: Boolean): Phase3And4UiFixture {
+        val settingsRepository = InMemoryPhase3And4SettingsRepository()
+        val apiKeyVault = InMemoryApiKeyVault(initialKey = null)
+        val settingsViewModel = createGrantedSettingsViewModel(settingsRepository, apiKeyVault)
+        val initialAnnotations = if (seedAliasNote) buildPreSeededAliasAnnotationMap() else emptyMap()
+        val annotationDao = FakeAnnotationDao(initialEntities = initialAnnotations)
+        val runSource = FakeRunSource(
+            runsToReturn = listOf(buildCanonicalFitbitRun34Min(), buildOverlappingNrcDuplicateRun34Min()),
+        )
+        val runRepository = OfflineFirstRunRepository(runSource, annotationDao) { FIXED_NOW_EPOCH_MILLIS }
+        val runsViewModel = RunsViewModel(runRepository, settingsRepository, { FIXED_NOW_EPOCH_MILLIS }, UTC_ZONE)
+            .also { vm -> vm.syncRuns() }
+        val coachTransport = FakeCoachHttpTransport()
+        val coachViewModel = createCoachViewModel(settingsRepository, apiKeyVault, coachTransport)
+        return Phase3And4UiFixture(settingsViewModel, runsViewModel, coachViewModel, coachTransport)
+    }
+
+    /**
+     * Creates a [CoachViewModel] backed by [OfflineFirstCoachRepository], [InMemoryCoachMessageDao],
+     * [GeminiCoachClient], [apiKeyVault], and [coachTransport] with a monotonically advancing clock.
+     *
+     * @param settingsRepository Repository providing model selection and athlete profile context.
+     * @param apiKeyVault In-memory [ApiKeyVault] shared with [SettingsViewModel].
+     * @param coachTransport Fake [CoachHttpTransport] returning deterministic JSON replies.
+     * @return Configured [CoachViewModel].
+     */
+    private fun createCoachViewModel(
+        settingsRepository: SettingsRepository,
+        apiKeyVault: ApiKeyVault,
+        coachTransport: FakeCoachHttpTransport,
+    ): CoachViewModel {
+        var advancingClockMillis = FIXED_NOW_EPOCH_MILLIS
+        val coachRepository = OfflineFirstCoachRepository(
+            coachMessageDao = InMemoryCoachMessageDao(),
+            geminiCoachClient = GeminiCoachClient(apiKeyVault = apiKeyVault, transport = coachTransport),
+            clockMillis = {
+                advancingClockMillis += MILLIS_PER_SECOND
+                advancingClockMillis
+            },
+        )
+        return CoachViewModel(
+            coachRepository = coachRepository,
+            settingsRepository = settingsRepository,
+            apiKeyVault = apiKeyVault,
+        )
+    }
+
+    /**
+     * Builds the pre-seeded [RunAnnotationEntity] map keyed by [NRC_DUPLICATE_SESSION_ID] to verify
+     * cross-origin alias note continuity after deduplication.
+     *
+     * @return Single-entry map containing the athlete's note stored under the NRC duplicate session ID.
+     */
+    private fun buildPreSeededAliasAnnotationMap(): Map<String, RunAnnotationEntity> = mapOf(
+        NRC_DUPLICATE_SESSION_ID to RunAnnotationEntity(
+            sessionId = NRC_DUPLICATE_SESSION_ID,
+            runTagName = RunTag.EASY_Z2.name,
+            notes = ALIAS_PREEXISTING_NOTE,
+            updatedAtEpochMillis = INITIAL_ALIAS_NOTE_UPDATED_MILLIS,
+        ),
+    )
+
+    /**
+     * Creates a [SettingsViewModel] with all 7 Health Connect permissions granted and shared [apiKeyVault].
+     *
+     * @param settingsRepository In-memory [SettingsRepository] storing user preferences.
+     * @param apiKeyVault In-memory [ApiKeyVault] managing API key state.
+     * @return Configured [SettingsViewModel] with refreshed Health Connect state.
+     */
+    private fun createGrantedSettingsViewModel(
+        settingsRepository: SettingsRepository,
+        apiKeyVault: ApiKeyVault,
+    ): SettingsViewModel {
+        val gateway = FakeGrantedHealthConnectGateway()
+        return SettingsViewModel(
+            settingsRepository = settingsRepository,
+            healthConnectManager = HealthConnectManager(gateway = gateway),
+            apiKeyVault = apiKeyVault,
+        ).also { vm -> vm.refreshHealthPermissions() }
+    }
+
+    /**
+     * Mounts [FitApp] inside [FitTheme] connected to [fixture] and captures `hostView = LocalView.current`.
+     *
+     * @param fixture Backing [Phase3And4UiFixture] providing real ViewModels and callback recorders.
+     * @param darkTheme Whether dark Material 3 theme tokens should be rendered.
+     */
+    private fun mountPhase3And4FitApp(
+        fixture: Phase3And4UiFixture,
+        darkTheme: Boolean,
+    ) {
+        composeRule.setContent {
+            hostView = LocalView.current
+            FitTheme(darkTheme = darkTheme) {
+                FitApp(
+                    viewModel = fixture.settingsViewModel,
+                    onRequestHealthPermissions = {},
+                    runsViewModel = fixture.runsViewModel,
+                    coachViewModel = fixture.coachViewModel,
+                    onShareText = { text -> fixture.sharedGeminiBriefs.add(text) },
+                )
+            }
+        }
+    }
+
+    /**
+     * Builds today's canonical 34-minute (`2,040s`) Fitbit Watch run (`com.fitbit.FitbitMobile`)
+     * with 1 Hz speed, heart-rate, and step-cadence samples including a 4-minute late walk break.
+     *
+     * @return Canonical [RawRunRecord] producing 5 kilometer splits and `88%` running durability.
+     */
+    private fun buildCanonicalFitbitRun34Min(): RawRunRecord {
+        val endMillis = RUN_34M_START_EPOCH_MILLIS + (RUN_34M_DURATION_SECONDS * MILLIS_PER_SECOND)
+        return RawRunRecord(
+            sessionId = FITBIT_CANONICAL_SESSION_ID,
+            title = "Afternoon Zone 2 Park Run",
+            startTimeEpochMillis = RUN_34M_START_EPOCH_MILLIS,
+            endTimeEpochMillis = endMillis,
+            distanceMeters = RUN_34M_DISTANCE_METERS,
+            dataOriginPackage = RunDeduplicator.FITBIT_PACKAGE_NAME,
+            elevationGainMeters = RUN_34M_ELEVATION_GAIN_METERS,
+            heartRateSamples = buildOneHertzHeartRateSeries(
+                startEpochMillis = RUN_34M_START_EPOCH_MILLIS,
+                durationSeconds = RUN_34M_DURATION_SECONDS,
+                bpmForSecond = ::resolveFitbitRunBpmAtSecond,
+            ),
+            speedSamples = buildOneHertzSpeedSeries(
+                startEpochMillis = RUN_34M_START_EPOCH_MILLIS,
+                durationSeconds = RUN_34M_DURATION_SECONDS,
+                speedForSecond = ::resolveFitbitRunSpeedAtSecond,
+            ),
+            cadenceSamples = buildOneHertzCadenceSeries(
+                startEpochMillis = RUN_34M_START_EPOCH_MILLIS,
+                durationSeconds = RUN_34M_DURATION_SECONDS,
+                spmForSecond = ::resolveFitbitRunCadenceAtSecond,
+            ),
+        )
+    }
+
+    /**
+     * Builds the overlapping Nike Run Club (`com.nike.plusgps`) duplicate recording of the exact
+     * same 34-minute run under [NRC_DUPLICATE_SESSION_ID].
+     *
+     * @return Overlapping secondary [RawRunRecord] merged into [FITBIT_CANONICAL_SESSION_ID].
+     */
+    private fun buildOverlappingNrcDuplicateRun34Min(): RawRunRecord {
+        val startMillis = RUN_34M_START_EPOCH_MILLIS + NRC_START_OFFSET_MILLIS
+        val endMillis = RUN_34M_START_EPOCH_MILLIS + (RUN_34M_DURATION_SECONDS * MILLIS_PER_SECOND)
+        return RawRunRecord(
+            sessionId = NRC_DUPLICATE_SESSION_ID,
+            title = "NRC 34-Min Easy Guided Run",
+            startTimeEpochMillis = startMillis,
+            endTimeEpochMillis = endMillis,
+            distanceMeters = NRC_DUPLICATE_DISTANCE_METERS,
+            dataOriginPackage = RunDeduplicator.NRC_PACKAGE_NAME,
+            heartRateSamples = emptyList(),
+            speedSamples = emptyList(),
+        )
+    }
+
+    /**
+     * Resolves 1 Hz optical heart-rate BPM at [offsetSeconds] for the 34-minute Fitbit run.
+     *
+     * @param offsetSeconds Elapsed whole seconds from run start (`0 until 2040`).
+     * @return Simulated heart rate in beats per minute.
+     */
+    private fun resolveFitbitRunBpmAtSecond(offsetSeconds: Int): Int = when {
+        offsetSeconds < WARMUP_END_SECOND -> WARMUP_BPM
+        offsetSeconds < MIDPOINT_SECOND -> FIRST_HALF_Z2_BPM
+        offsetSeconds < WALK_BREAK_START_SECOND -> PRE_WALK_Z2_BPM
+        offsetSeconds < WALK_BREAK_END_SECOND -> WALK_RECOVERY_BPM
+        else -> CLOSING_RUN_BPM
+    }
+
+    /**
+     * Resolves 1 Hz GPS speed (`m/s`) at [offsetSeconds], dropping below `1.95 m/s` during Km 4 walking.
+     *
+     * @param offsetSeconds Elapsed whole seconds from run start (`0 until 2040`).
+     * @return Simulated speed in meters per second.
+     */
+    private fun resolveFitbitRunSpeedAtSecond(offsetSeconds: Int): Double = when {
+        offsetSeconds < WALK_BREAK_START_SECOND -> STEADY_RUN_SPEED_MPS
+        offsetSeconds < WALK_BREAK_END_SECOND -> LATE_WALK_SPEED_MPS
+        else -> CLOSING_RUN_SPEED_MPS
+    }
+
+    /**
+     * Resolves 1 Hz step cadence (`spm`) at [offsetSeconds], reflecting running vs. walking cadence.
+     *
+     * @param offsetSeconds Elapsed whole seconds from run start (`0 until 2040`).
+     * @return Simulated step rate in steps per minute.
+     */
+    private fun resolveFitbitRunCadenceAtSecond(offsetSeconds: Int): Double = when {
+        offsetSeconds < WALK_BREAK_START_SECOND -> STEADY_RUN_CADENCE_SPM
+        offsetSeconds < WALK_BREAK_END_SECOND -> LATE_WALK_CADENCE_SPM
+        else -> CLOSING_RUN_CADENCE_SPM
+    }
+
+    /**
+     * Generates a 1 Hz [HeartRateSamplePoint] series starting at [startEpochMillis] for [durationSeconds].
+     *
+     * @param startEpochMillis Session start UTC timestamp in milliseconds.
+     * @param durationSeconds Number of 1-second samples to generate.
+     * @param bpmForSecond Mapper resolving BPM for each elapsed second.
+     * @return Chronological list of [HeartRateSamplePoint] items.
+     */
+    private fun buildOneHertzHeartRateSeries(
+        startEpochMillis: Long,
+        durationSeconds: Int,
+        bpmForSecond: (Int) -> Int,
+    ): List<HeartRateSamplePoint> = List(durationSeconds) { offsetSeconds ->
+        HeartRateSamplePoint(
+            timestampEpochMillis = startEpochMillis + (offsetSeconds * MILLIS_PER_SECOND),
+            bpm = bpmForSecond(offsetSeconds),
+        )
+    }
+
+    /**
+     * Generates a 1 Hz [SpeedSamplePoint] series starting at [startEpochMillis] for [durationSeconds].
+     *
+     * @param startEpochMillis Session start UTC timestamp in milliseconds.
+     * @param durationSeconds Number of 1-second samples to generate.
+     * @param speedForSecond Mapper resolving speed (`m/s`) for each elapsed second.
+     * @return Chronological list of [SpeedSamplePoint] items.
+     */
+    private fun buildOneHertzSpeedSeries(
+        startEpochMillis: Long,
+        durationSeconds: Int,
+        speedForSecond: (Int) -> Double,
+    ): List<SpeedSamplePoint> = List(durationSeconds) { offsetSeconds ->
+        SpeedSamplePoint(
+            timestampEpochMillis = startEpochMillis + (offsetSeconds * MILLIS_PER_SECOND),
+            metersPerSecond = speedForSecond(offsetSeconds),
+        )
+    }
+
+    /**
+     * Generates a 1 Hz [CadenceSamplePoint] series starting at [startEpochMillis] for [durationSeconds].
+     *
+     * @param startEpochMillis Session start UTC timestamp in milliseconds.
+     * @param durationSeconds Number of 1-second samples to generate.
+     * @param spmForSecond Mapper resolving cadence (`spm`) for each elapsed second.
+     * @return Chronological list of [CadenceSamplePoint] items.
+     */
+    private fun buildOneHertzCadenceSeries(
+        startEpochMillis: Long,
+        durationSeconds: Int,
+        spmForSecond: (Int) -> Double,
+    ): List<CadenceSamplePoint> = List(durationSeconds) { offsetSeconds ->
+        CadenceSamplePoint(
+            timestampEpochMillis = startEpochMillis + (offsetSeconds * MILLIS_PER_SECOND),
+            stepsPerMinute = spmForSecond(offsetSeconds),
+        )
+    }
+
+    /**
+     * Renders `hostView` synchronously via `hostView.draw(Canvas(bitmap))` into
+     * `build/reports/phase3_4_screenshots/[pngFileName]` and verifies non-zero dimensions and non-blank pixels.
+     *
+     * @param pngFileName Target `.png` filename inside `build/reports/phase3_4_screenshots/`.
+     */
+    private fun capturePixelScreenshot(pngFileName: String) {
+        composeRule.waitForIdle()
+        val view = checkNotNull(hostView) { "Expected captured hostView for $pngFileName" }
+        assertTrue("Expected non-zero hostView width for $pngFileName", view.width > ZERO_INT)
+        assertTrue("Expected non-zero hostView height for $pngFileName", view.height > ZERO_INT)
+
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bitmap))
+        assertNonBlankRenderedBitmap(bitmap = bitmap, pngFileName = pngFileName)
+
+        val reportDir = File(SCREENSHOT_REPORT_DIR_PATH).apply { mkdirs() }
+        val pngFile = File(reportDir, pngFileName)
+        FileOutputStream(pngFile).use { stream ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, FULL_PNG_QUALITY, stream)
+        }
+        assertTrue("Expected non-empty PNG output for $pngFileName", pngFile.isFile && pngFile.length() > ZERO_LONG)
+        val semanticsFile = File(reportDir, pngFileName.removeSuffix(PNG_SUFFIX) + SEMANTICS_SUFFIX)
+        semanticsFile.writeText(composeRule.onRoot().printToString())
+    }
+
+    /**
+     * Verifies [bitmap] has positive Pixel dimensions and contains multiple distinct opaque rendered colors.
+     *
+     * @param bitmap Synchronously drawn Skia [Bitmap] to inspect.
+     * @param pngFileName Screenshot filename included in failure diagnostics.
+     */
+    private fun assertNonBlankRenderedBitmap(
+        bitmap: Bitmap,
+        pngFileName: String,
+    ) {
+        assertTrue("Bitmap width must be positive for $pngFileName", bitmap.width > ZERO_INT)
+        assertTrue("Bitmap height must be positive for $pngFileName", bitmap.height > ZERO_INT)
+        val distinctColors = HashSet<Int>()
+        var opaquePixelCount = ZERO_INT
+        for (gridX in ZERO_INT until PIXEL_GRID_SAMPLES) {
+            val x = (gridX * (bitmap.width - SINGLE_INDEX_OFFSET)) / (PIXEL_GRID_SAMPLES - SINGLE_INDEX_OFFSET)
+            for (gridY in ZERO_INT until PIXEL_GRID_SAMPLES) {
+                val y = (gridY * (bitmap.height - SINGLE_INDEX_OFFSET)) / (PIXEL_GRID_SAMPLES - SINGLE_INDEX_OFFSET)
+                val color = bitmap.getPixel(x, y)
+                if (Color.alpha(color) > ZERO_INT) {
+                    opaquePixelCount += SINGLE_INDEX_OFFSET
+                    distinctColors.add(color)
+                }
+            }
+        }
+        assertTrue("Expected opaque rendered pixels in $pngFileName", opaquePixelCount > ZERO_INT)
+        assertTrue(
+            "Expected non-blank UI with >= $MIN_DISTINCT_COLORS colors in $pngFileName, got ${distinctColors.size}",
+            distinctColors.size >= MIN_DISTINCT_COLORS,
+        )
+    }
+
+    /**
+     * Bundles real Phase 3 & 4 ViewModels alongside fake transport and share-intent capture list.
+     *
+     * @property settingsViewModel Real [SettingsViewModel] managing settings, Health Connect, and key vault.
+     * @property runsViewModel Real [RunsViewModel] managing run deduplication, splits, durability, and notes.
+     * @property coachViewModel Real [CoachViewModel] driving Running & Strength Cloud Gemini coaching.
+     * @property coachTransport Fake [FakeCoachHttpTransport] recording Gemini REST requests.
+     * @property sharedGeminiBriefs Captured workout brief strings emitted by `onShareText`.
+     */
+    private class Phase3And4UiFixture(
+        val settingsViewModel: SettingsViewModel,
+        val runsViewModel: RunsViewModel,
+        val coachViewModel: CoachViewModel,
+        val coachTransport: FakeCoachHttpTransport,
+        val sharedGeminiBriefs: MutableList<String> = mutableListOf(),
+    )
+
+    /**
+     * In-memory [HealthConnectRunSource] returning overlapping multi-origin [RawRunRecord] fixtures.
+     *
+     * @property runsToReturn Seeded Health Connect running records filtered by query time bounds.
+     */
+    private class FakeRunSource(
+        val runsToReturn: List<RawRunRecord>,
+    ) : HealthConnectRunSource {
+
+        /**
+         * Filters [runsToReturn] to records starting inclusively between [startTimeMillis] and [endTimeMillis].
+         *
+         * @param startTimeMillis Lower inclusive query timestamp in milliseconds.
+         * @param endTimeMillis Upper inclusive query timestamp in milliseconds.
+         */
+        override suspend fun readRuns(
+            startTimeMillis: Long,
+            endTimeMillis: Long,
+        ): List<RawRunRecord> = runsToReturn.filter { record ->
+            record.startTimeEpochMillis in startTimeMillis..endTimeMillis
+        }
+    }
+
+    /**
+     * `StateFlow`-backed [RunAnnotationDao] supporting pre-seeded alias session notes and live upserts.
+     *
+     * @param initialEntities Initial [RunAnnotationEntity] map keyed by `sessionId`.
+     */
+    private class FakeAnnotationDao(
+        initialEntities: Map<String, RunAnnotationEntity> = emptyMap(),
+    ) : RunAnnotationDao {
+
+        /** Reactive map of stored [RunAnnotationEntity] rows keyed by `sessionId`. */
+        private val entitiesFlow = MutableStateFlow(initialEntities)
+
+        /** Streams all persisted [RunAnnotationEntity] rows whenever [entitiesFlow] changes. */
+        override fun observeAllAnnotations(): Flow<List<RunAnnotationEntity>> =
+            entitiesFlow.map { map -> map.values.toList() }
+
+        /**
+         * Returns the [RunAnnotationEntity] matching [sessionId], or `null` when absent.
+         *
+         * @param sessionId Health Connect exercise session identifier.
+         */
+        override suspend fun getAnnotation(sessionId: String): RunAnnotationEntity? =
+            entitiesFlow.value[sessionId]
+
+        /**
+         * Inserts or replaces [entity] keyed by `entity.sessionId`.
+         *
+         * @param entity Run annotation entity to store.
+         */
+        override suspend fun upsertAnnotation(entity: RunAnnotationEntity) {
+            entitiesFlow.value = entitiesFlow.value + (entity.sessionId to entity)
+        }
+    }
+
+    /**
+     * Complete in-memory [SettingsRepository] supporting Zone 2 bounds, stage, weekly goal,
+     * [GeminiCoachModel] switching, and athlete profile persistence.
+     *
+     * @param initialSettings Starting [UserSettings] snapshot.
+     */
+    private class InMemoryPhase3And4SettingsRepository(
+        initialSettings: UserSettings = UserSettings(),
+    ) : SettingsRepository {
+
+        /** Backing [MutableStateFlow] holding current [UserSettings]. */
+        private val state = MutableStateFlow(initialSettings)
+
+        /** Continuous stream of [UserSettings] updates. */
+        override val settingsFlow: Flow<UserSettings> = state.asStateFlow()
+
+        /**
+         * Adjusts Zone 2 floor BPM by [deltaBpm].
+         *
+         * @param deltaBpm Signed BPM delta.
+         */
+        override suspend fun updateFloorBpm(deltaBpm: Int) {
+            state.update { current -> adjustFloorBpm(current, deltaBpm) }
+        }
+
+        /**
+         * Adjusts Zone 2 ceiling BPM by [deltaBpm].
+         *
+         * @param deltaBpm Signed BPM delta.
+         */
+        override suspend fun updateCeilingBpm(deltaBpm: Int) {
+            state.update { current -> adjustCeilingBpm(current, deltaBpm) }
+        }
+
+        /** Restores Zone 2 bounds to `126–144 BPM`. */
+        override suspend fun resetZoneToDefault() {
+            state.update { current ->
+                current.copy(
+                    zone2FloorBpm = UserSettings.DEFAULT_FLOOR_BPM,
+                    zone2CeilingBpm = UserSettings.DEFAULT_CEILING_BPM,
+                )
+            }
+        }
+
+        /**
+         * Adjusts weekly workout goal by [deltaSessions].
+         *
+         * @param deltaSessions Signed session delta.
+         */
+        override suspend fun updateWeeklyGoal(deltaSessions: Int) {
+            state.update { current -> adjustWeeklyGoal(current, deltaSessions) }
+        }
+
+        /**
+         * Updates active [RunningStage] to [stage].
+         *
+         * @param stage Selected [RunningStage].
+         */
+        override suspend fun updateRunningStage(stage: RunningStage) {
+            state.update { current -> current.copy(runningStage = stage) }
+        }
+
+        /**
+         * Updates active [GeminiCoachModel] preset to [model].
+         *
+         * @param model Selected [GeminiCoachModel].
+         */
+        override suspend fun updateCoachModel(model: GeminiCoachModel) {
+            state.update { current -> current.copy(coachModel = model) }
+        }
+
+        /**
+         * Updates persisted athlete profile context to [profileSummary].
+         *
+         * @param profileSummary Athlete profile summary text.
+         */
+        override suspend fun updateAthleteProfileSummary(profileSummary: String) {
+            val sanitized = profileSummary.trim().ifEmpty { RunCoachContext.DEFAULT_ATHLETE_PROFILE }
+            state.update { current -> current.copy(athleteProfileSummary = sanitized) }
+        }
+    }
+
+    /**
+     * In-memory [HealthConnectGateway] reporting `AVAILABLE` with all required permissions granted.
+     */
+    private class FakeGrantedHealthConnectGateway : HealthConnectGateway {
+        /** Reports [HealthConnectAvailability.AVAILABLE]. */
+        override fun checkAvailability(): HealthConnectAvailability = HealthConnectAvailability.AVAILABLE
+
+        /** Returns all 7 required Health Connect permissions. */
+        override suspend fun getGrantedPermissions(): Set<String> = HealthConnectPermissions.REQUIRED_PERMISSIONS
+    }
+
+    /**
+     * In-memory [ApiKeyVault] double tracking key configuration and masked suffix reactively.
+     *
+     * @param initialKey Optional initial API key string, or `null` when unconfigured.
+     */
+    private class InMemoryApiKeyVault(
+        initialKey: String?,
+    ) : ApiKeyVault {
+        private var storedKey: String? = initialKey
+        private val mutableStatus = MutableStateFlow(computeStatus())
+
+        /** Reactive [ApiKeyVaultStatus] observed by Settings and Coach ViewModels. */
+        override val statusFlow: StateFlow<ApiKeyVaultStatus> = mutableStatus.asStateFlow()
+
+        /** Returns the active trimmed API key, or `null` when unconfigured. */
+        override fun resolveActiveApiKey(): String? = storedKey
+
+        /**
+         * Stores [rawApiKey] in memory and emits [ApiKeySource.ENCRYPTED_ON_DEVICE] status.
+         *
+         * @param rawApiKey Raw key string entered in Settings.
+         */
+        override fun saveUserApiKey(rawApiKey: String) {
+            storedKey = rawApiKey.trim().takeIf(String::isNotEmpty)
+            mutableStatus.value = computeStatus()
+        }
+
+        /** Clears any stored key and reverts to [ApiKeySource.NOT_CONFIGURED]. */
+        override fun clearUserApiKey() {
+            storedKey = null
+            mutableStatus.value = computeStatus()
+        }
+
+        /** Computes masked [ApiKeyVaultStatus] from [storedKey]. */
+        private fun computeStatus(): ApiKeyVaultStatus {
+            val key = storedKey ?: return ApiKeyVaultStatus()
+            return ApiKeyVaultStatus(ApiKeySource.ENCRYPTED_ON_DEVICE, SecureApiKeyStore.maskApiKeyTail(key))
+        }
+    }
+
+    /**
+     * In-memory [CoachMessageDao] storing per-workout multi-turn conversation threads reactively.
+     */
+    private class InMemoryCoachMessageDao : CoachMessageDao {
+        private var nextRowId: Long = INITIAL_DAO_ROW_ID
+        private val messagesFlow = MutableStateFlow<List<CoachMessageEntity>>(emptyList())
+
+        /** Streams all persisted [CoachMessageEntity] items in chronological order. */
+        override fun observeAllMessages(): Flow<List<CoachMessageEntity>> = messagesFlow
+
+        /**
+         * Streams persisted messages matching [workoutKey].
+         *
+         * @param workoutKey Scoped workout key.
+         */
+        override fun observeMessagesForWorkout(workoutKey: String): Flow<List<CoachMessageEntity>> =
+            messagesFlow.map { list -> list.filter { entity -> entity.workoutKey == workoutKey } }
+
+        /**
+         * Returns persisted messages matching any key in [workoutKeys].
+         *
+         * @param workoutKeys Candidate canonical and alias workout keys.
+         */
+        override suspend fun getMessagesForWorkoutKeys(workoutKeys: List<String>): List<CoachMessageEntity> =
+            messagesFlow.value.filter { entity -> entity.workoutKey in workoutKeys }
+
+        /**
+         * Appends [entity] with a monotonically increasing ID.
+         *
+         * @param entity Message row to insert.
+         * @return Assigned row ID.
+         */
+        override suspend fun insertMessage(entity: CoachMessageEntity): Long {
+            val inserted = entity.copy(id = nextRowId++)
+            messagesFlow.value = messagesFlow.value + inserted
+            return inserted.id
+        }
+
+        /**
+         * Deletes messages belonging to any key in [workoutKeys].
+         *
+         * @param workoutKeys Workout keys to clear.
+         */
+        override suspend fun deleteMessagesForWorkoutKeys(workoutKeys: List<String>) {
+            messagesFlow.value = messagesFlow.value.filterNot { entity -> entity.workoutKey in workoutKeys }
+        }
+    }
+
+    /**
+     * Deterministic [CoachHttpTransport] returning sports-science Gemini JSON payloads for Running
+     * and Strength prompts while recording outbound endpoint URLs.
+     */
+    private class FakeCoachHttpTransport : CoachHttpTransport {
+        /** Total HTTPS POST invocations received. */
+        var callCount: Int = ZERO_INT
+
+        /** Most recent endpoint URL passed to [postGenerateContent]. */
+        var lastEndpointUrl: String = ""
+
+        /**
+         * Records request metadata and returns a valid HTTP 200 Gemini JSON candidate response.
+         *
+         * @param endpointUrl Sanitized Gemini endpoint URL.
+         * @param apiKey Secret key transmitted via header.
+         * @param requestJsonBody Serialized `generateContent` JSON body.
+         * @return Pair of `(200, responseJson)`.
+         */
+        override suspend fun postGenerateContent(
+            endpointUrl: String,
+            apiKey: String,
+            requestJsonBody: String,
+        ): Pair<Int, String> {
+            callCount += SINGLE_INDEX_OFFSET
+            lastEndpointUrl = endpointUrl
+            val replyText = selectCoachReply(requestJsonBody)
+            return HTTP_STATUS_OK to wrapGeminiCandidateJson(replyText)
+        }
+
+        /**
+         * Selects a realistic coaching reply matching the workout modality and athlete prompt.
+         *
+         * @param requestJsonBody Outbound JSON payload containing telemetry and prompt turns.
+         */
+        private fun selectCoachReply(requestJsonBody: String): String = when {
+            requestJsonBody.contains("4-Template Personal Strength Program") &&
+                requestJsonBody.contains("exact weights") -> STRENGTH_NEXT_LOADS_REPLY
+            requestJsonBody.contains("4-Template Personal Strength Program") -> STRENGTH_RIR_FATIGUE_REPLY
+            requestJsonBody.contains(RUN_FOLLOW_UP_QUESTION) -> RUN_FOLLOW_UP_REPLY
+            else -> RUN_INITIAL_DIAGNOSIS_REPLY
+        }
+
+        /**
+         * Serializes [replyText] into a valid Gemini `candidates[0].content.parts[0].text` JSON string.
+         *
+         * @param replyText Coaching response text.
+         */
+        private fun wrapGeminiCandidateJson(replyText: String): String {
+            val part = JSONObject().put("text", replyText)
+            val content = JSONObject().put("role", "model").put("parts", JSONArray().put(part))
+            val candidate = JSONObject().put("content", content)
+            return JSONObject().put("candidates", JSONArray().put(candidate)).toString()
+        }
+    }
+
+    /**
+     * Deterministic constants, session IDs, physiological telemetry, and screenshot paths for Phases 3 & 4.
+     */
+    companion object {
+        private const val SCREENSHOT_REPORT_DIR_PATH = "build/reports/phase3_4_screenshots"
+        private const val PNG_SUFFIX = ".png"
+        private const val SEMANTICS_SUFFIX = ".semantics.txt"
+        private const val FULL_PNG_QUALITY = 100
+        private const val PIXEL_GRID_SAMPLES = 24
+        private const val MIN_DISTINCT_COLORS = 2
+        private const val ZERO_INT = 0
+        private const val ZERO_LONG = 0L
+        private const val SINGLE_INDEX_OFFSET = 1
+        private const val INITIAL_DAO_ROW_ID = 1L
+        private const val HTTP_STATUS_OK = 200
+        private const val MILLIS_PER_SECOND = 1_000L
+        private const val EXPECTED_SINGLE_DEDUP_RUN_COUNT = 1
+        private const val EXPECTED_TOTAL_COACH_HTTP_CALLS = 4
+
+        private const val SHOT_01_TODAY_DEDUP_LIGHT = "01_phase3_today_dedup_1of3_light.png"
+        private const val SHOT_02_RUN_DETAIL_SPLITS_LIGHT = "02_phase3_run_detail_splits_durability_light.png"
+        private const val SHOT_03_RUN_DETAIL_NOTES_SAVED_LIGHT = "03_phase3_run_detail_notes_saved_light.png"
+        private const val SHOT_04_SETTINGS_VAULT_DARK = "04_phase4_settings_ai_coach_vault_dark.png"
+        private const val SHOT_05_RUN_COACH_CHAT_DARK = "05_phase4_run_detail_coach_chat_dark.png"
+        private const val SHOT_06_STRENGTH_COACH_DARK = "06_phase4_strength_hub_coach_dark.png"
+
+        private const val ALIAS_NOTE_AGE_MILLIS = 60_000L
+        private val UTC_ZONE: ZoneId = ZoneId.of("UTC")
+        private val FIXED_NOW_EPOCH_MILLIS: Long = Instant.parse("2026-11-25T18:00:00Z").toEpochMilli()
+        private val RUN_34M_START_EPOCH_MILLIS: Long = Instant.parse("2026-11-25T15:00:00Z").toEpochMilli()
+        private val INITIAL_ALIAS_NOTE_UPDATED_MILLIS: Long = FIXED_NOW_EPOCH_MILLIS - ALIAS_NOTE_AGE_MILLIS
+
+        private const val FITBIT_CANONICAL_SESSION_ID = "fitbit-run-canonical"
+        private const val NRC_DUPLICATE_SESSION_ID = "6497f3ef-bcdc-376c-bb06-87cd629c9261"
+        private const val NRC_START_OFFSET_MILLIS = 15_000L
+
+        private const val RUN_34M_DURATION_SECONDS = 2_040
+        private const val RUN_34M_DISTANCE_METERS = 4_554.0
+        private const val NRC_DUPLICATE_DISTANCE_METERS = 4_510.0
+        private const val RUN_34M_ELEVATION_GAIN_METERS = 28.0
+
+        private const val WARMUP_END_SECOND = 180
+        private const val MIDPOINT_SECOND = 960
+        private const val WALK_BREAK_START_SECOND = 1_560
+        private const val WALK_BREAK_END_SECOND = 1_800
+
+        private const val WARMUP_BPM = 122
+        private const val FIRST_HALF_Z2_BPM = 134
+        private const val PRE_WALK_Z2_BPM = 140
+        private const val WALK_RECOVERY_BPM = 132
+        private const val CLOSING_RUN_BPM = 139
+
+        private const val STEADY_RUN_SPEED_MPS = 2.35
+        private const val LATE_WALK_SPEED_MPS = 1.45
+        private const val CLOSING_RUN_SPEED_MPS = 2.25
+
+        private const val STEADY_RUN_CADENCE_SPM = 166.0
+        private const val LATE_WALK_CADENCE_SPM = 118.0
+        private const val CLOSING_RUN_CADENCE_SPM = 164.0
+
+        private const val ALIAS_PREEXISTING_NOTE = "Mostly walking in Km 4 to cap HR in Zone 2."
+        private const val UPDATED_ALIAS_RUN_NOTE =
+            "Mostly walking in Km 4 to cap HR in Zone 2. Next run: open Km 1 slower."
+        private const val UNSAVED_NOTES_STATUS_TEXT = "Unsaved changes — tap Save Notes"
+        private const val SAVED_NOTES_STATUS_TEXT = "Saved to on-device run log ✓"
+        private const val SAVED_NOTES_BUTTON_LABEL = "Notes Saved ✓"
+
+        private const val FAKE_VAULT_API_KEY = "test_local_vault_key_9F4B"
+        private const val EXPECTED_MASKED_KEY_TAIL = "••••9F4B"
+
+        private const val RUN_DIAGNOSIS_KEY_PHRASE =
+            "Split Diagnosis: Km 1–3 opened at 7:05/km, nudging HR to 140 BPM"
+        private const val RUN_INITIAL_DIAGNOSIS_REPLY =
+            "What Went Well: 91% of your 34:00 run stayed aerobic inside 126–144 BPM.\n" +
+                "Split Diagnosis: Km 1–3 opened at 7:05/km, nudging HR to 140 BPM so a 4:00 walk break was needed in Km 4.\n" +
+                "Next Run Gameplan: Start Km 1–2 at 7:25/km capped at 136 BPM to push continuous running past 26:00."
+        private const val RUN_FOLLOW_UP_QUESTION = "What exact BPM cap should I hold in Km 1?"
+        private const val RUN_FOLLOW_UP_KEY_PHRASE = "Cap Km 1–2 at 135 BPM"
+        private const val RUN_FOLLOW_UP_REPLY =
+            "Cap Km 1–2 at 135 BPM (~7:25/km) so cardiac drift stays under 4% through Km 5."
+
+        private const val STRENGTH_RIR_KEY_PHRASE = "Holding top and working sets at RIR 2"
+        private const val STRENGTH_RIR_FATIGUE_REPLY =
+            "RIR Check: Holding top and working sets at RIR 2 drives strength gains while sparing CNS recovery for Zone 2 runs."
+        private const val STRENGTH_LOADS_KEY_PHRASE = "Add +5 lb on Squat/Deadlift"
+        private const val STRENGTH_NEXT_LOADS_REPLY =
+            "Next Lift Target: Add +5 lb on Squat/Deadlift or +2.5 lb on Bench/OHP once your top set of 5 finishes cleanly at RIR >= 2."
+    }
+}

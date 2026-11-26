@@ -2,9 +2,11 @@ package com.ravi.fit.data.health
 
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ElevationGainedRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.SpeedRecord
+import androidx.health.connect.client.records.StepsCadenceRecord
 
 /**
  * Represents the installation and readiness state of the Android Health Connect SDK on the device.
@@ -36,6 +38,12 @@ object HealthConnectPermissions {
     /** Permission to read speed samples for Aerobic Efficiency Factor (`Speed ÷ HR`) calculation. */
     val READ_SPEED: String = HealthPermission.getReadPermission(SpeedRecord::class)
 
+    /** Permission to read step cadence samples for running form and run-vs-walk split analysis. */
+    val READ_STEPS: String = HealthPermission.getReadPermission(StepsCadenceRecord::class)
+
+    /** Permission to read elevation gain records so uphill effort is factored into drift analysis. */
+    val READ_ELEVATION_GAINED: String = HealthPermission.getReadPermission(ElevationGainedRecord::class)
+
     /** Permission to write completed strength and timed-circuit workouts to Health Connect. */
     val WRITE_EXERCISE: String = HealthPermission.getWritePermission(ExerciseSessionRecord::class)
 
@@ -45,6 +53,8 @@ object HealthConnectPermissions {
         READ_HEART_RATE,
         READ_DISTANCE,
         READ_SPEED,
+        READ_STEPS,
+        READ_ELEVATION_GAINED,
         WRITE_EXERCISE,
     )
 }

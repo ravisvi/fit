@@ -1,6 +1,11 @@
 package com.ravi.fit
 
 import android.content.Context
+import com.ravi.fit.data.ai.ApiKeyVault
+import com.ravi.fit.data.ai.CoachRepository
+import com.ravi.fit.data.ai.GeminiCoachClient
+import com.ravi.fit.data.ai.OfflineFirstCoachRepository
+import com.ravi.fit.data.ai.SecureApiKeyStore
 import com.ravi.fit.data.health.AndroidHealthConnectGateway
 import com.ravi.fit.data.health.HealthConnectManager
 import com.ravi.fit.data.launcher.AndroidNrcIntentGateway
@@ -11,17 +16,26 @@ import com.ravi.fit.data.runs.OfflineFirstRunRepository
 import com.ravi.fit.data.runs.RunRepository
 import com.ravi.fit.data.settings.DataStoreSettingsRepository
 import com.ravi.fit.data.settings.SettingsRepository
+import com.ravi.fit.data.strength.AndroidHealthConnectStrengthGateway
+import com.ravi.fit.data.strength.OfflineFirstStrengthRepository
+import com.ravi.fit.data.strength.StrengthRepository
+import com.ravi.fit.ui.strength.AndroidVibrationCueEmitter
+import com.ravi.fit.ui.strength.HapticCueEmitter
 
 /**
  * Lightweight manual dependency container providing process-safe repositories, databases,
- * and external app coordinators for the single-module Fit Pixel phone application.
+ * encrypted AI key vault, and external app coordinators for the Fit Pixel phone application.
  *
  * @param context Android [Context] from which the application context is resolved.
  * @property settingsRepository Reactive DataStore-backed [SettingsRepository] for user preferences.
  * @property healthConnectManager Coordinator for Health Connect availability and runtime permissions.
- * @property database Local Room [FitDatabase] persisting offline-first training metadata.
+ * @property database Local Room [FitDatabase] persisting offline-first training metadata and coach chats.
  * @property runRepository Offline-first [RunRepository] combining Health Connect telemetry and Room annotations.
  * @property nrcLauncher 1-tap [NrcLauncher] handing off audio sessions to Nike Run Club.
+ * @property apiKeyVault Hardware-backed `AndroidKeyStore` [ApiKeyVault] for Gemini API keys.
+ * @property coachRepository Unified Running + Strength [CoachRepository] backed by Room and Gemini HTTPS.
+ * @property strengthRepository Offline-first [StrengthRepository] managing templates, live sessions, and sets.
+ * @property hapticCueEmitter Haptics-only [HapticCueEmitter] for rest and circuit interval buzzes.
  */
 class AppContainer(context: Context) {
     private val appContext: Context = context.applicationContext ?: context
@@ -32,7 +46,7 @@ class AppContainer(context: Context) {
     /** Coordinator for Health Connect availability and runtime permissions. */
     val healthConnectManager: HealthConnectManager = obtainHealthConnectManager(appContext)
 
-    /** Local Room [FitDatabase] persisting offline-first training metadata. */
+    /** Local Room [FitDatabase] persisting offline-first training metadata and coach chats. */
     val database: FitDatabase = obtainDatabase(appContext)
 
     /** Offline-first [RunRepository] combining Health Connect telemetry and Room annotations. */
@@ -41,9 +55,21 @@ class AppContainer(context: Context) {
     /** 1-tap [NrcLauncher] handing off audio sessions to Nike Run Club. */
     val nrcLauncher: NrcLauncher = obtainNrcLauncher(appContext)
 
+    /** Hardware-backed `AndroidKeyStore` [ApiKeyVault] for Gemini API keys. */
+    val apiKeyVault: ApiKeyVault = obtainApiKeyVault(appContext)
+
+    /** Unified Running + Strength [CoachRepository] backed by Room and Gemini HTTPS. */
+    val coachRepository: CoachRepository = obtainCoachRepository(database, apiKeyVault)
+
+    /** Offline-first [StrengthRepository] managing templates, live sessions, and sets. */
+    val strengthRepository: StrengthRepository = obtainStrengthRepository(appContext, database)
+
+    /** Haptics-only [HapticCueEmitter] for rest and circuit interval buzzes (zero audio focus). */
+    val hapticCueEmitter: HapticCueEmitter = obtainHapticCueEmitter(appContext)
+
     /**
-     * Process-wide singleton holders ensuring shared DataStore, Room, and repository instances
-     * across configuration changes or Activity recreations.
+     * Process-wide singleton holders ensuring shared DataStore, Room, keystore, and repository
+     * instances across configuration changes or Activity recreations.
      */
     companion object {
         @Volatile
@@ -61,11 +87,22 @@ class AppContainer(context: Context) {
         @Volatile
         private var cachedNrcLauncher: NrcLauncher? = null
 
+        @Volatile
+        private var cachedApiKeyVault: ApiKeyVault? = null
+
+        @Volatile
+        private var cachedCoachRepository: CoachRepository? = null
+
+        @Volatile
+        private var cachedStrengthRepository: StrengthRepository? = null
+
+        @Volatile
+        private var cachedHapticCueEmitter: HapticCueEmitter? = null
+
         /**
          * Returns the shared [SettingsRepository], creating the backing DataStore once per process.
          *
          * @param appContext Application-scoped [Context] used to open the DataStore file.
-         * @return Process-shared [SettingsRepository] instance.
          */
         private fun obtainSettingsRepository(appContext: Context): SettingsRepository {
             return cachedSettingsRepository ?: synchronized(this) {
@@ -81,7 +118,6 @@ class AppContainer(context: Context) {
          * Returns the shared [HealthConnectManager] bound to [AndroidHealthConnectGateway].
          *
          * @param appContext Application-scoped [Context] used to query Health Connect SDK status.
-         * @return Process-shared [HealthConnectManager] instance.
          */
         private fun obtainHealthConnectManager(appContext: Context): HealthConnectManager {
             return cachedHealthConnectManager ?: synchronized(this) {
@@ -97,7 +133,6 @@ class AppContainer(context: Context) {
          * Returns the shared Room [FitDatabase] instance for the process.
          *
          * @param appContext Application-scoped [Context] used to open or create SQLite storage.
-         * @return Process-shared [FitDatabase] instance.
          */
         private fun obtainDatabase(appContext: Context): FitDatabase {
             return cachedDatabase ?: synchronized(this) {
@@ -112,7 +147,6 @@ class AppContainer(context: Context) {
          *
          * @param appContext Application-scoped [Context] used to query Health Connect records.
          * @param database Shared [FitDatabase] providing [FitDatabase.runAnnotationDao].
-         * @return Process-shared [RunRepository] instance.
          */
         private fun obtainRunRepository(
             appContext: Context,
@@ -132,7 +166,6 @@ class AppContainer(context: Context) {
          * Returns the shared [NrcLauncher] wired to [AndroidNrcIntentGateway].
          *
          * @param appContext Application-scoped [Context] used to resolve and start external intents.
-         * @return Process-shared [NrcLauncher] instance.
          */
         private fun obtainNrcLauncher(appContext: Context): NrcLauncher {
             return cachedNrcLauncher ?: synchronized(this) {
@@ -140,6 +173,72 @@ class AppContainer(context: Context) {
                     gateway = AndroidNrcIntentGateway(appContext),
                 ).also { created ->
                     cachedNrcLauncher = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared [ApiKeyVault] backed by [SecureApiKeyStore].
+         *
+         * @param appContext Application-scoped [Context] providing `noBackupFilesDir`.
+         */
+        private fun obtainApiKeyVault(appContext: Context): ApiKeyVault {
+            return cachedApiKeyVault ?: synchronized(this) {
+                cachedApiKeyVault ?: SecureApiKeyStore(appContext).also { created ->
+                    cachedApiKeyVault = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared [CoachRepository] wired to [FitDatabase.coachMessageDao] and [GeminiCoachClient].
+         *
+         * @param database Shared [FitDatabase] persisting coach threads.
+         * @param apiKeyVault Shared [ApiKeyVault] supplying the active Gemini API key.
+         */
+        private fun obtainCoachRepository(
+            database: FitDatabase,
+            apiKeyVault: ApiKeyVault,
+        ): CoachRepository {
+            return cachedCoachRepository ?: synchronized(this) {
+                cachedCoachRepository ?: OfflineFirstCoachRepository(
+                    coachMessageDao = database.coachMessageDao(),
+                    geminiCoachClient = GeminiCoachClient(apiKeyVault = apiKeyVault),
+                ).also { created ->
+                    cachedCoachRepository = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared [StrengthRepository] backed by [FitDatabase.strengthDao] and Health Connect.
+         *
+         * @param appContext Application-scoped [Context] used for Health Connect strength writes.
+         * @param database Shared [FitDatabase] providing [FitDatabase.strengthDao].
+         */
+        private fun obtainStrengthRepository(
+            appContext: Context,
+            database: FitDatabase,
+        ): StrengthRepository {
+            return cachedStrengthRepository ?: synchronized(this) {
+                cachedStrengthRepository ?: OfflineFirstStrengthRepository(
+                    strengthDao = database.strengthDao(),
+                    healthConnectGateway = AndroidHealthConnectStrengthGateway(appContext),
+                ).also { created ->
+                    cachedStrengthRepository = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared haptics-only [HapticCueEmitter] (strictly zero audio focus).
+         *
+         * @param appContext Application-scoped [Context] resolving the system vibrator.
+         */
+        private fun obtainHapticCueEmitter(appContext: Context): HapticCueEmitter {
+            return cachedHapticCueEmitter ?: synchronized(this) {
+                cachedHapticCueEmitter ?: AndroidVibrationCueEmitter(appContext).also { created ->
+                    cachedHapticCueEmitter = created
                 }
             }
         }

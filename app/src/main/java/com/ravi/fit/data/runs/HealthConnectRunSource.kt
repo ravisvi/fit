@@ -3,14 +3,19 @@ package com.ravi.fit.data.runs
 import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ElevationGainedRecord
+import androidx.health.connect.client.records.ExerciseLap
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.SpeedRecord
+import androidx.health.connect.client.records.StepsCadenceRecord
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import com.ravi.fit.data.health.AndroidHealthConnectGateway
+import com.ravi.fit.domain.aerobic.CadenceSamplePoint
 import com.ravi.fit.domain.aerobic.HeartRateSamplePoint
+import com.ravi.fit.domain.aerobic.LapInterval
 import com.ravi.fit.domain.aerobic.RawRunRecord
 import com.ravi.fit.domain.aerobic.SpeedSamplePoint
 import java.time.Instant
@@ -40,8 +45,9 @@ class AndroidHealthConnectRunSource(
 ) : HealthConnectRunSource {
 
     /**
-     * Reads running [ExerciseSessionRecord] entries and their heart-rate, speed, and distance series
-     * between [startTimeMillis] and [endTimeMillis], returning an empty list when SDK is unavailable.
+     * Reads running [ExerciseSessionRecord] entries and their single-origin heart-rate, speed,
+     * cadence, distance, elevation, and lap telemetry between [startTimeMillis] and
+     * [endTimeMillis], deduplicating overlapping multi-origin sessions before returning.
      *
      * @param startTimeMillis Inclusive lower epoch bound in milliseconds.
      * @param endTimeMillis Inclusive upper epoch bound in milliseconds.
@@ -64,9 +70,10 @@ class AndroidHealthConnectRunSource(
             startTime = Instant.ofEpochMilli(startTimeMillis),
             endTime = Instant.ofEpochMilli(endTimeMillis),
         )
-        return sessions
-            .map { session -> buildRawRunRecord(client = client, session = session) }
-            .sortedByDescending { record -> record.startTimeEpochMillis }
+        val rawRecords = sessions.map { session ->
+            buildRawRunRecord(client = client, session = session)
+        }
+        return RunDeduplicator.deduplicateRuns(rawRecords)
     }
 
     /**
@@ -100,10 +107,11 @@ class AndroidHealthConnectRunSource(
     }
 
     /**
-     * Assembles a [RawRunRecord] for [session] by loading associated heart-rate, speed, and distance data.
+     * Assembles a [RawRunRecord] for [session] by loading single-origin heart-rate, speed,
+     * cadence, distance, elevation, and device-marked lap intervals.
      *
      * @param client Active [HealthConnectClient] used to query telemetry series.
-     * @param session Running [ExerciseSessionRecord] supplying session ID, title, and timestamps.
+     * @param session Running [ExerciseSessionRecord] supplying session ID, origin, laps, and timestamps.
      */
     private suspend fun buildRawRunRecord(
         client: HealthConnectClient,
@@ -111,28 +119,52 @@ class AndroidHealthConnectRunSource(
     ): RawRunRecord {
         val startTime = session.startTime
         val endTime = session.endTime
+        val originPackage = extractOriginPackage(session)
         return RawRunRecord(
             sessionId = session.metadata.id,
             title = session.title?.trim()?.takeIf { title -> title.isNotEmpty() },
             startTimeEpochMillis = startTime.toEpochMilli(),
             endTimeEpochMillis = endTime.toEpochMilli(),
-            distanceMeters = readTotalDistanceMeters(client, startTime, endTime),
-            heartRateSamples = readHeartRateSamples(client, startTime, endTime),
-            speedSamples = readSpeedSamples(client, startTime, endTime),
+            distanceMeters = readTotalDistanceMeters(client, startTime, endTime, originPackage),
+            heartRateSamples = readHeartRateSamples(client, startTime, endTime, originPackage),
+            speedSamples = readSpeedSamples(client, startTime, endTime, originPackage),
+            dataOriginPackage = originPackage,
+            cadenceSamples = readCadenceSamples(client, startTime, endTime, originPackage),
+            elevationGainMeters = readElevationGainMeters(client, startTime, endTime, originPackage),
+            laps = mapSessionLaps(session.laps),
         )
     }
 
     /**
-     * Reads chronologically sorted [HeartRateSamplePoint] entries within `[startTime, endTime]`.
+     * Maps Health Connect [ExerciseLap] entries to chronologically sorted [LapInterval] models.
+     *
+     * @param laps Device-recorded [ExerciseLap] list attached to the exercise session.
+     */
+    private fun mapSessionLaps(laps: List<ExerciseLap>): List<LapInterval> {
+        return laps
+            .map { lap ->
+                LapInterval(
+                    startTimeEpochMillis = lap.startTime.toEpochMilli(),
+                    endTimeEpochMillis = lap.endTime.toEpochMilli(),
+                    lengthMeters = lap.length?.inMeters,
+                )
+            }
+            .sortedBy { interval -> interval.startTimeEpochMillis }
+    }
+
+    /**
+     * Reads chronologically sorted single-origin [HeartRateSamplePoint] entries within `[startTime, endTime]`.
      *
      * @param client Active [HealthConnectClient] used to read [HeartRateRecord] series.
      * @param startTime Inclusive session start [Instant].
      * @param endTime Inclusive session end [Instant].
+     * @param originPackage Optional package name of the parent session preferred during origin arbitration.
      */
     private suspend fun readHeartRateSamples(
         client: HealthConnectClient,
         startTime: Instant,
         endTime: Instant,
+        originPackage: String?,
     ): List<HeartRateSamplePoint> {
         val records = readOptionalSeriesRecords(
             client = client,
@@ -140,7 +172,13 @@ class AndroidHealthConnectRunSource(
             startTime = startTime,
             endTime = endTime,
         )
-        return records
+        val scopedRecords = RunDeduplicator.selectSingleOriginRecords(
+            records = records,
+            preferredOriginPackage = originPackage,
+            originSelector = ::extractOriginPackage,
+            weightSelector = { record -> record.samples.size },
+        )
+        return scopedRecords
             .flatMap { record -> record.samples }
             .filter { sample -> isWithinWindow(sample.time, startTime, endTime) }
             .map { sample ->
@@ -153,16 +191,18 @@ class AndroidHealthConnectRunSource(
     }
 
     /**
-     * Reads chronologically sorted [SpeedSamplePoint] entries within `[startTime, endTime]`.
+     * Reads chronologically sorted single-origin [SpeedSamplePoint] entries within `[startTime, endTime]`.
      *
      * @param client Active [HealthConnectClient] used to read [SpeedRecord] series.
      * @param startTime Inclusive session start [Instant].
      * @param endTime Inclusive session end [Instant].
+     * @param originPackage Optional package name of the parent session preferred during origin arbitration.
      */
     private suspend fun readSpeedSamples(
         client: HealthConnectClient,
         startTime: Instant,
         endTime: Instant,
+        originPackage: String?,
     ): List<SpeedSamplePoint> {
         val records = readOptionalSeriesRecords(
             client = client,
@@ -170,7 +210,13 @@ class AndroidHealthConnectRunSource(
             startTime = startTime,
             endTime = endTime,
         )
-        return records
+        val scopedRecords = RunDeduplicator.selectSingleOriginRecords(
+            records = records,
+            preferredOriginPackage = originPackage,
+            originSelector = ::extractOriginPackage,
+            weightSelector = { record -> record.samples.size },
+        )
+        return scopedRecords
             .flatMap { record -> record.samples }
             .filter { sample -> isWithinWindow(sample.time, startTime, endTime) }
             .map { sample ->
@@ -183,16 +229,58 @@ class AndroidHealthConnectRunSource(
     }
 
     /**
-     * Sums [DistanceRecord] meters recorded during `[startTime, endTime]`, or returns `null` if absent.
+     * Reads chronologically sorted single-origin [CadenceSamplePoint] entries (`StepsCadenceRecord`)
+     * within `[startTime, endTime]`.
+     *
+     * @param client Active [HealthConnectClient] used to read [StepsCadenceRecord] series.
+     * @param startTime Inclusive session start [Instant].
+     * @param endTime Inclusive session end [Instant].
+     * @param originPackage Optional package name of the parent session preferred during origin arbitration.
+     */
+    private suspend fun readCadenceSamples(
+        client: HealthConnectClient,
+        startTime: Instant,
+        endTime: Instant,
+        originPackage: String?,
+    ): List<CadenceSamplePoint> {
+        val records = readOptionalSeriesRecords(
+            client = client,
+            recordType = StepsCadenceRecord::class,
+            startTime = startTime,
+            endTime = endTime,
+        )
+        val scopedRecords = RunDeduplicator.selectSingleOriginRecords(
+            records = records,
+            preferredOriginPackage = originPackage,
+            originSelector = ::extractOriginPackage,
+            weightSelector = { record -> record.samples.size },
+        )
+        return scopedRecords
+            .flatMap { record -> record.samples }
+            .filter { sample -> isWithinWindow(sample.time, startTime, endTime) }
+            .map { sample ->
+                CadenceSamplePoint(
+                    timestampEpochMillis = sample.time.toEpochMilli(),
+                    stepsPerMinute = sample.rate,
+                )
+            }
+            .sortedBy { point -> point.timestampEpochMillis }
+    }
+
+    /**
+     * Sums single-origin [DistanceRecord] meters recorded during `[startTime, endTime]`, or returns
+     * `null` when absent.
      *
      * @param client Active [HealthConnectClient] used to read [DistanceRecord] entries.
      * @param startTime Inclusive session start [Instant].
      * @param endTime Inclusive session end [Instant].
+     * @param originPackage Optional package name of the parent session preferred during origin arbitration.
      */
     private suspend fun readTotalDistanceMeters(
         client: HealthConnectClient,
         startTime: Instant,
         endTime: Instant,
+        originPackage: String?,
     ): Double? {
         val records = readOptionalSeriesRecords(
             client = client,
@@ -200,10 +288,58 @@ class AndroidHealthConnectRunSource(
             startTime = startTime,
             endTime = endTime,
         )
-        if (records.isEmpty()) {
+        val scopedRecords = RunDeduplicator.selectSingleOriginRecords(
+            records = records,
+            preferredOriginPackage = originPackage,
+            originSelector = ::extractOriginPackage,
+            weightSelector = { SINGLE_RECORD_WEIGHT },
+        )
+        if (scopedRecords.isEmpty()) {
             return null
         }
-        return records.sumOf { record -> record.distance.inMeters }
+        return scopedRecords.sumOf { record -> record.distance.inMeters }
+    }
+
+    /**
+     * Sums single-origin [ElevationGainedRecord] meters recorded during `[startTime, endTime]`, or
+     * returns `null` when absent.
+     *
+     * @param client Active [HealthConnectClient] used to read [ElevationGainedRecord] entries.
+     * @param startTime Inclusive session start [Instant].
+     * @param endTime Inclusive session end [Instant].
+     * @param originPackage Optional package name of the parent session preferred during origin arbitration.
+     */
+    private suspend fun readElevationGainMeters(
+        client: HealthConnectClient,
+        startTime: Instant,
+        endTime: Instant,
+        originPackage: String?,
+    ): Double? {
+        val records = readOptionalSeriesRecords(
+            client = client,
+            recordType = ElevationGainedRecord::class,
+            startTime = startTime,
+            endTime = endTime,
+        )
+        val scopedRecords = RunDeduplicator.selectSingleOriginRecords(
+            records = records,
+            preferredOriginPackage = originPackage,
+            originSelector = ::extractOriginPackage,
+            weightSelector = { SINGLE_RECORD_WEIGHT },
+        )
+        if (scopedRecords.isEmpty()) {
+            return null
+        }
+        return scopedRecords.sumOf { record -> record.elevation.inMeters }
+    }
+
+    /**
+     * Extracts the trimmed non-blank `dataOrigin.packageName` from [record], or returns `null`.
+     *
+     * @param record Health Connect [Record] whose `metadata.dataOrigin` is inspected.
+     */
+    private fun extractOriginPackage(record: Record): String? {
+        return record.metadata.dataOrigin.packageName.trim().takeIf { it.isNotEmpty() }
     }
 
     /**
@@ -248,7 +384,7 @@ class AndroidHealthConnectRunSource(
     ): List<T> {
         val collected = mutableListOf<T>()
         var pageToken: String? = null
-        var pagesRead = 0
+        var pagesRead = INITIAL_PAGE_COUNT
         do {
             val request = ReadRecordsRequest(
                 recordType = recordType,
@@ -261,7 +397,7 @@ class AndroidHealthConnectRunSource(
             val response = client.readRecords(request)
             collected.addAll(response.records)
             pageToken = response.pageToken
-            pagesRead += 1
+            pagesRead += PAGE_INCREMENT
         } while (pageToken != null && pagesRead < MAX_PAGE_COUNT)
         return collected
     }
@@ -282,7 +418,7 @@ class AndroidHealthConnectRunSource(
     }
 
     /**
-     * Pagination constants for Health Connect record queries.
+     * Pagination and record-scoring constants for Health Connect record queries.
      */
     companion object {
         /** Number of Health Connect records requested per IPC page. */
@@ -290,5 +426,14 @@ class AndroidHealthConnectRunSource(
 
         /** Upper safety bound on consecutive pages fetched for a single query. */
         private const val MAX_PAGE_COUNT: Int = 50
+
+        /** Starting page counter before the first Health Connect page request executes. */
+        private const val INITIAL_PAGE_COUNT: Int = 0
+
+        /** Page counter increment applied after each Health Connect page read. */
+        private const val PAGE_INCREMENT: Int = 1
+
+        /** Unit weight assigned to non-series cumulative records (`DistanceRecord`, `ElevationGainedRecord`). */
+        private const val SINGLE_RECORD_WEIGHT: Int = 1
     }
 }

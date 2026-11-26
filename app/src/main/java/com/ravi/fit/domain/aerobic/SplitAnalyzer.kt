@@ -1,0 +1,857 @@
+package com.ravi.fit.domain.aerobic
+
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+/**
+ * Pure-Kotlin analyzer computing per-kilometer running splits, average step cadence, and
+ * session-level run-vs-walk durability metrics from Health Connect telemetry streams.
+ */
+object SplitAnalyzer {
+    /** Speeds strictly below `1.95 m/s` (~`8:33 /km`) classify as walking rather than running. */
+    const val WALKING_SPEED_THRESHOLD_MPS: Double = 1.95
+
+    /** Cadence strictly below `145.0 spm` classifies as walking when speed samples are unavailable. */
+    const val WALKING_CADENCE_THRESHOLD_SPM: Double = 145.0
+
+    /** Minimum physiologically valid step cadence accepted from Health Connect (`spm`). */
+    const val MIN_VALID_CADENCE_SPM: Double = 40.0
+
+    /** Maximum physiologically valid step cadence accepted from Health Connect (`spm`). */
+    const val MAX_VALID_CADENCE_SPM: Double = 260.0
+
+    /** Minimum contiguous walking duration (`15s`) required to count as a sustained walk break. */
+    const val MIN_SUSTAINED_WALK_BREAK_SECONDS: Long = 15L
+
+    /** Exact distance in meters covered by each full kilometer split. */
+    const val METERS_PER_KILOMETER: Double = 1000.0
+
+    /** Minimum trailing distance (`50.0m`) required to emit a final partial kilometer split. */
+    const val MIN_PARTIAL_SPLIT_METERS: Double = 50.0
+
+    /** Maximum active duration (`60s`) credited to a single movement sample across sensor gaps. */
+    const val MAX_MOVEMENT_INTERVAL_SECONDS: Long = 60L
+
+    private const val MILLIS_PER_SECOND: Long = 1000L
+    private const val MILLIS_PER_SECOND_DOUBLE: Double = 1000.0
+    private const val MIN_TAIL_CREDIT_SECONDS: Long = 1L
+    private const val MIN_TAIL_CREDIT_MILLIS: Long = MIN_TAIL_CREDIT_SECONDS * MILLIS_PER_SECOND
+    private const val MAX_MOVEMENT_INTERVAL_MILLIS: Long = MAX_MOVEMENT_INTERVAL_SECONDS * MILLIS_PER_SECOND
+    private const val MIN_SUSTAINED_WALK_BREAK_MILLIS: Long = MIN_SUSTAINED_WALK_BREAK_SECONDS * MILLIS_PER_SECOND
+    private const val ZERO_SECONDS: Long = 0L
+    private const val ZERO_MILLIS: Long = 0L
+    private const val ZERO_METERS: Double = 0.0
+    private const val ZERO_FRACTION: Double = 0.0
+    private const val UNIT_FRACTION: Double = 1.0
+    private const val SPLIT_BOUNDARY_EPSILON_METERS: Double = 1e-6
+    private const val PERCENT_SCALE_DOUBLE: Double = 100.0
+    private const val ZERO_PERCENT_INT: Int = 0
+    private const val FULL_PERCENT_INT: Int = 100
+    private const val ZERO_WALK_BREAKS: Int = 0
+    private const val FIRST_KILOMETER_INDEX: Int = 1
+    private const val SINGLE_SAMPLE_COUNT: Int = 1
+    private const val MISSING_INDEX: Int = -1
+
+    /**
+     * Instantaneous movement sample classified as either walking or running.
+     *
+     * @property timestampEpochMillis UTC timestamp of the sample in milliseconds.
+     * @property isWalking `true` when speed or cadence falls strictly below the walking threshold.
+     */
+    private data class MovementSample(
+        val timestampEpochMillis: Long,
+        val isWalking: Boolean,
+    )
+
+    /**
+     * Bounded time interval credited to a single [MovementSample].
+     *
+     * @property startEpochMillis UTC start timestamp of the credited interval in milliseconds.
+     * @property durationMillis Credited duration in milliseconds, clamped to session and gap limits.
+     * @property isWalking `true` when this interval represents walking movement.
+     */
+    private data class MovementInterval(
+        val startEpochMillis: Long,
+        val durationMillis: Long,
+        val isWalking: Boolean,
+    )
+
+    /**
+     * Aggregated running/walking millisecond totals and sustained walk-break detections.
+     *
+     * @property runningMillis Total active milliseconds spent running.
+     * @property walkingMillis Total active milliseconds spent walking.
+     * @property walkBreaksCount Count of contiguous walking streaks lasting at least [MIN_SUSTAINED_WALK_BREAK_SECONDS].
+     * @property firstSustainedWalkStartMillis UTC start timestamp of the first sustained walk streak, or `null` if none.
+     */
+    private data class WalkStreakSummary(
+        val runningMillis: Long,
+        val walkingMillis: Long,
+        val walkBreaksCount: Int,
+        val firstSustainedWalkStartMillis: Long?,
+    )
+
+    /**
+     * Contiguous time span covering a non-negative incremental distance in meters.
+     *
+     * @property startEpochMillis Segment start UTC timestamp in milliseconds.
+     * @property endEpochMillis Segment end UTC timestamp in milliseconds.
+     * @property distanceMeters Distance covered across this segment in meters.
+     */
+    private data class DistanceSegment(
+        val startEpochMillis: Long,
+        val endEpochMillis: Long,
+        val distanceMeters: Double,
+    )
+
+    /**
+     * Interpolated start/end time window for a single full or partial kilometer split.
+     *
+     * @property kilometerIndex 1-based kilometer split index.
+     * @property startEpochMillis Split start UTC timestamp in milliseconds.
+     * @property endEpochMillis Split end UTC timestamp in milliseconds.
+     * @property distanceMeters Split distance in meters (`1000.0` for full splits).
+     * @property isPartialSplit `true` when this window represents a trailing partial kilometer.
+     */
+    private data class SplitWindow(
+        val kilometerIndex: Int,
+        val startEpochMillis: Long,
+        val endEpochMillis: Long,
+        val distanceMeters: Double,
+        val isPartialSplit: Boolean,
+    )
+
+    /**
+     * Heart-rate summary metrics computed for a single [SplitWindow].
+     *
+     * @property avgHeartRateBpm Rounded mean heart rate in BPM during the split, or `null`.
+     * @property maxHeartRateBpm Peak heart rate in BPM during the split, or `null`.
+     * @property inZone2Percent Integer percentage (`0..100`) of split HR time spent in Zone 2.
+     */
+    private data class SplitHeartRateMetrics(
+        val avgHeartRateBpm: Int?,
+        val maxHeartRateBpm: Int?,
+        val inZone2Percent: Int,
+    )
+
+    /**
+     * Computes the rounded mean step cadence (`spm`) across valid cadence samples inside the
+     * session time window, or `null` when no valid cadence samples exist.
+     *
+     * @param raw Raw run session payload containing unfiltered cadence samples.
+     */
+    fun computeAverageCadenceSpm(raw: RawRunRecord): Int? {
+        val validCadenceSamples = filterValidCadenceSamples(raw)
+        if (validCadenceSamples.isEmpty()) return null
+        return validCadenceSamples.map { sample -> sample.stepsPerMinute }.average().roundToInt()
+    }
+
+    /**
+     * Computes session-level run-vs-walk durability metrics from valid speed samples (falling back
+     * to valid cadence samples when speed samples are unavailable), or `null` when ineligible.
+     *
+     * @param raw Raw run session payload containing speed and cadence sample streams.
+     * @param durationSeconds Total non-negative session duration in whole seconds.
+     */
+    fun computeRunWalkDurability(
+        raw: RawRunRecord,
+        durationSeconds: Long,
+    ): RunWalkDurability? {
+        if (durationSeconds <= ZERO_SECONDS || raw.endTimeEpochMillis <= raw.startTimeEpochMillis) return null
+        val movementSamples = resolveSessionMovementSamples(
+            validSpeedSamples = filterValidSpeedSamples(raw),
+            validCadenceSamples = filterValidCadenceSamples(raw),
+        )
+        if (movementSamples.isEmpty()) return null
+        val intervals = buildMovementIntervals(
+            samples = movementSamples,
+            windowEndMillis = raw.endTimeEpochMillis,
+            maxBudgetMillis = durationSeconds * MILLIS_PER_SECOND,
+        )
+        val streakSummary = summarizeWalkStreaks(intervals)
+        val (runningSeconds, walkingSeconds) = resolveMovementSecondsPair(
+            runningMillis = streakSummary.runningMillis,
+            walkingMillis = streakSummary.walkingMillis,
+            durationSeconds = durationSeconds,
+        ) ?: return null
+        return buildRunWalkDurability(raw.startTimeEpochMillis, durationSeconds, runningSeconds, walkingSeconds, streakSummary)
+    }
+
+    /**
+     * Slices [raw] into chronological `1000.0m` kilometer splits (plus a trailing partial split
+     * when `>= 50.0m`), combining pace, heart rate, Zone 2 %, cadence, and running percentage.
+     *
+     * @param raw Raw run session payload containing distance and sensor streams.
+     * @param floorBpm Lower inclusive BPM bound of the athlete's Zone 2 window.
+     * @param ceilingBpm Upper inclusive BPM bound of the athlete's Zone 2 window.
+     */
+    fun computeKilometerSplits(
+        raw: RawRunRecord,
+        floorBpm: Int,
+        ceilingBpm: Int,
+    ): List<KilometerSplit> {
+        if (raw.endTimeEpochMillis <= raw.startTimeEpochMillis) return emptyList()
+        val safeFloorBpm = minOf(floorBpm, ceilingBpm)
+        val safeCeilingBpm = maxOf(floorBpm, ceilingBpm)
+        val validSpeedSamples = filterValidSpeedSamples(raw)
+        val validCadenceSamples = filterValidCadenceSamples(raw)
+        val validHrSamples = filterValidHeartRateSamples(raw)
+        val officialDistanceMeters = raw.distanceMeters?.takeIf { meters -> meters.isFinite() && meters > ZERO_METERS }
+        val segments = resolveSplitSegments(raw, validSpeedSamples, officialDistanceMeters)
+        val windows = sliceSegmentsIntoSplitWindows(segments, raw.endTimeEpochMillis)
+        if (windows.isEmpty()) return emptyList()
+        val sessionMovementSamples = resolveSessionMovementSamples(validSpeedSamples, validCadenceSamples)
+        return windows.mapIndexed { index, window ->
+            buildKilometerSplit(
+                window = window,
+                isFinalSplit = index == windows.lastIndex,
+                floorBpm = safeFloorBpm,
+                ceilingBpm = safeCeilingBpm,
+                validHrSamples = validHrSamples,
+                validCadenceSamples = validCadenceSamples,
+                sessionMovementSamples = sessionMovementSamples,
+            )
+        }
+    }
+
+    /**
+     * Filters finite cadence samples within `[MIN_VALID_CADENCE_SPM, MAX_VALID_CADENCE_SPM]` and
+     * session timestamp bounds, sorted chronologically.
+     *
+     * @param raw Raw run session payload containing unfiltered cadence samples.
+     */
+    private fun filterValidCadenceSamples(raw: RawRunRecord): List<CadenceSamplePoint> {
+        if (raw.endTimeEpochMillis < raw.startTimeEpochMillis) return emptyList()
+        return raw.cadenceSamples
+            .filter { sample ->
+                sample.stepsPerMinute.isFinite() &&
+                    sample.stepsPerMinute in MIN_VALID_CADENCE_SPM..MAX_VALID_CADENCE_SPM &&
+                    sample.timestampEpochMillis in raw.startTimeEpochMillis..raw.endTimeEpochMillis
+            }
+            .sortedBy { sample -> sample.timestampEpochMillis }
+    }
+
+    /**
+     * Filters finite non-negative speed samples within session bounds, sorted chronologically.
+     *
+     * @param raw Raw run session payload containing unfiltered speed samples.
+     */
+    private fun filterValidSpeedSamples(raw: RawRunRecord): List<SpeedSamplePoint> {
+        if (raw.endTimeEpochMillis < raw.startTimeEpochMillis) return emptyList()
+        return raw.speedSamples
+            .filter { sample ->
+                sample.metersPerSecond.isFinite() &&
+                    sample.metersPerSecond >= ZERO_METERS &&
+                    sample.timestampEpochMillis in raw.startTimeEpochMillis..raw.endTimeEpochMillis
+            }
+            .sortedBy { sample -> sample.timestampEpochMillis }
+    }
+
+    /**
+     * Filters physiologically valid heart-rate samples within session bounds, sorted chronologically.
+     *
+     * @param raw Raw run session payload containing unfiltered heart-rate samples.
+     */
+    private fun filterValidHeartRateSamples(raw: RawRunRecord): List<HeartRateSamplePoint> {
+        if (raw.endTimeEpochMillis < raw.startTimeEpochMillis) return emptyList()
+        return raw.heartRateSamples
+            .filter { sample ->
+                sample.bpm in AerobicAnalyzer.MIN_VALID_BPM..AerobicAnalyzer.MAX_VALID_BPM &&
+                    sample.timestampEpochMillis in raw.startTimeEpochMillis..raw.endTimeEpochMillis
+            }
+            .sortedBy { sample -> sample.timestampEpochMillis }
+    }
+
+    /**
+     * Builds classified [MovementSample] points from [validSpeedSamples] when present, or falls
+     * back to [validCadenceSamples] when speed samples are unavailable.
+     *
+     * @param validSpeedSamples Chronologically sorted valid speed samples.
+     * @param validCadenceSamples Chronologically sorted valid cadence samples.
+     */
+    private fun resolveSessionMovementSamples(
+        validSpeedSamples: List<SpeedSamplePoint>,
+        validCadenceSamples: List<CadenceSamplePoint>,
+    ): List<MovementSample> {
+        if (validSpeedSamples.isNotEmpty()) {
+            return validSpeedSamples.map { sample ->
+                MovementSample(
+                    timestampEpochMillis = sample.timestampEpochMillis,
+                    isWalking = sample.metersPerSecond < WALKING_SPEED_THRESHOLD_MPS,
+                )
+            }
+        }
+        return validCadenceSamples.map { sample ->
+            MovementSample(
+                timestampEpochMillis = sample.timestampEpochMillis,
+                isWalking = sample.stepsPerMinute < WALKING_CADENCE_THRESHOLD_SPM,
+            )
+        }
+    }
+
+    /**
+     * Converts sorted [MovementSample] points into gap-capped [MovementInterval] slices whose total
+     * duration never exceeds [maxBudgetMillis].
+     *
+     * @param samples Sorted movement samples inside the target time window.
+     * @param windowEndMillis End UTC timestamp of the target window in milliseconds.
+     * @param maxBudgetMillis Maximum cumulative milliseconds available to allocate.
+     */
+    private fun buildMovementIntervals(
+        samples: List<MovementSample>,
+        windowEndMillis: Long,
+        maxBudgetMillis: Long,
+    ): List<MovementInterval> {
+        if (samples.isEmpty() || maxBudgetMillis <= ZERO_MILLIS) return emptyList()
+        val timestampsMillis = samples.map { sample -> sample.timestampEpochMillis }
+        val intervals = mutableListOf<MovementInterval>()
+        var remainingMillis = maxBudgetMillis
+        for (index in samples.indices) {
+            val creditMillis = computeTimestampCreditMillis(timestampsMillis, index, windowEndMillis, remainingMillis)
+            remainingMillis -= creditMillis
+            if (creditMillis > ZERO_MILLIS) {
+                intervals += MovementInterval(
+                    startEpochMillis = samples[index].timestampEpochMillis,
+                    durationMillis = creditMillis,
+                    isWalking = samples[index].isWalking,
+                )
+            }
+        }
+        return intervals
+    }
+
+    /**
+     * Computes milliseconds credited to `timestampsMillis[index]`, capping individual gaps at
+     * [MAX_MOVEMENT_INTERVAL_MILLIS] and bounding total credit by [remainingMillis].
+     *
+     * @param timestampsMillis Sorted sample timestamps in milliseconds.
+     * @param index Index of the current timestamp in [timestampsMillis].
+     * @param windowEndMillis End UTC timestamp of the enclosing window in milliseconds.
+     * @param remainingMillis Remaining unallocated duration budget in milliseconds.
+     */
+    private fun computeTimestampCreditMillis(
+        timestampsMillis: List<Long>,
+        index: Int,
+        windowEndMillis: Long,
+        remainingMillis: Long,
+    ): Long {
+        if (remainingMillis <= ZERO_MILLIS) return ZERO_MILLIS
+        val currentMillis = timestampsMillis[index]
+        if (index < timestampsMillis.lastIndex) {
+            val rawDeltaMillis = timestampsMillis[index + 1] - currentMillis
+            return rawDeltaMillis.coerceIn(ZERO_MILLIS, MAX_MOVEMENT_INTERVAL_MILLIS).coerceAtMost(remainingMillis)
+        }
+        val tailGapMillis = windowEndMillis - currentMillis
+        if (timestampsMillis.size > SINGLE_SAMPLE_COUNT && tailGapMillis <= ZERO_MILLIS) return ZERO_MILLIS
+        val cappedTailMillis = tailGapMillis.coerceIn(MIN_TAIL_CREDIT_MILLIS, MAX_MOVEMENT_INTERVAL_MILLIS)
+        return cappedTailMillis.coerceAtMost(remainingMillis)
+    }
+
+    /**
+     * Accumulates total running and walking milliseconds while detecting contiguous walking streaks
+     * lasting at least [MIN_SUSTAINED_WALK_BREAK_MILLIS].
+     *
+     * @param intervals Chronological positive-duration movement intervals.
+     */
+    private fun summarizeWalkStreaks(intervals: List<MovementInterval>): WalkStreakSummary {
+        var runningMillis = ZERO_MILLIS
+        var walkingMillis = ZERO_MILLIS
+        var currentWalkStreakMillis = ZERO_MILLIS
+        var currentWalkStreakStartMillis = ZERO_MILLIS
+        var currentStreakCounted = false
+        var walkBreaksCount = ZERO_WALK_BREAKS
+        var firstSustainedWalkStartMillis: Long? = null
+        for (interval in intervals) {
+            if (interval.isWalking) {
+                if (currentWalkStreakMillis == ZERO_MILLIS) currentWalkStreakStartMillis = interval.startEpochMillis
+                walkingMillis += interval.durationMillis
+                currentWalkStreakMillis += interval.durationMillis
+                if (!currentStreakCounted && currentWalkStreakMillis >= MIN_SUSTAINED_WALK_BREAK_MILLIS) {
+                    currentStreakCounted = true
+                    walkBreaksCount += SINGLE_SAMPLE_COUNT
+                    if (firstSustainedWalkStartMillis == null) firstSustainedWalkStartMillis = currentWalkStreakStartMillis
+                }
+            } else {
+                runningMillis += interval.durationMillis
+                currentWalkStreakMillis = ZERO_MILLIS
+                currentStreakCounted = false
+            }
+        }
+        return WalkStreakSummary(runningMillis, walkingMillis, walkBreaksCount, firstSustainedWalkStartMillis)
+    }
+
+    /**
+     * Converts accumulated running and walking milliseconds into whole-second totals bounded by
+     * [durationSeconds], or `null` when total tracked movement is zero.
+     *
+     * @param runningMillis Total active milliseconds spent running.
+     * @param walkingMillis Total active milliseconds spent walking.
+     * @param durationSeconds Total session duration in whole seconds.
+     */
+    private fun resolveMovementSecondsPair(
+        runningMillis: Long,
+        walkingMillis: Long,
+        durationSeconds: Long,
+    ): Pair<Long, Long>? {
+        val totalMillis = runningMillis + walkingMillis
+        if (totalMillis <= ZERO_MILLIS) return null
+        val totalTrackedSeconds = (totalMillis / MILLIS_PER_SECOND_DOUBLE)
+            .roundToLong()
+            .coerceIn(MIN_TAIL_CREDIT_SECONDS, durationSeconds)
+        if (walkingMillis == ZERO_MILLIS) return totalTrackedSeconds to ZERO_SECONDS
+        if (runningMillis == ZERO_MILLIS) return ZERO_SECONDS to totalTrackedSeconds
+        val walkingSeconds = ((walkingMillis.toDouble() / totalMillis) * totalTrackedSeconds)
+            .roundToLong()
+            .coerceIn(ZERO_SECONDS, totalTrackedSeconds)
+        return (totalTrackedSeconds - walkingSeconds) to walkingSeconds
+    }
+
+    /**
+     * Assembles [RunWalkDurability] from resolved movement seconds and [WalkStreakSummary].
+     *
+     * @param sessionStartMillis Session start UTC timestamp in milliseconds.
+     * @param durationSeconds Total session duration in whole seconds.
+     * @param runningSeconds Estimated active seconds spent running.
+     * @param walkingSeconds Estimated active seconds spent walking.
+     * @param streakSummary Detected sustained walk-break count and first walk-break start timestamp.
+     */
+    private fun buildRunWalkDurability(
+        sessionStartMillis: Long,
+        durationSeconds: Long,
+        runningSeconds: Long,
+        walkingSeconds: Long,
+        streakSummary: WalkStreakSummary,
+    ): RunWalkDurability? {
+        val totalMovementSeconds = runningSeconds + walkingSeconds
+        if (totalMovementSeconds <= ZERO_SECONDS) return null
+        val runningPercent = ((runningSeconds * PERCENT_SCALE_DOUBLE) / totalMovementSeconds)
+            .roundToInt()
+            .coerceIn(ZERO_PERCENT_INT, FULL_PERCENT_INT)
+        val walkingPercent = FULL_PERCENT_INT - runningPercent
+        val continuousRunBeforeFirstWalkSeconds = if (
+            streakSummary.walkBreaksCount == ZERO_WALK_BREAKS || streakSummary.firstSustainedWalkStartMillis == null
+        ) {
+            durationSeconds
+        } else {
+            ((streakSummary.firstSustainedWalkStartMillis - sessionStartMillis) / MILLIS_PER_SECOND)
+                .coerceIn(ZERO_SECONDS, durationSeconds)
+        }
+        return RunWalkDurability(
+            runningSeconds = runningSeconds,
+            walkingSeconds = walkingSeconds,
+            runningPercent = runningPercent,
+            walkingPercent = walkingPercent,
+            continuousRunBeforeFirstWalkSeconds = continuousRunBeforeFirstWalkSeconds,
+            walkBreaksCount = streakSummary.walkBreaksCount,
+        )
+    }
+
+    /**
+     * Resolves chronological [DistanceSegment] intervals via speed-stream integration when
+     * positive speed distance exists, or falls back to uniform session distance partitioning.
+     *
+     * @param raw Raw run session payload providing start and end timestamps.
+     * @param validSpeedSamples Chronologically sorted valid speed samples.
+     * @param officialDistanceMeters Positive finite session distance in meters, if recorded.
+     */
+    private fun resolveSplitSegments(
+        raw: RawRunRecord,
+        validSpeedSamples: List<SpeedSamplePoint>,
+        officialDistanceMeters: Double?,
+    ): List<DistanceSegment> {
+        val speedSegments = buildScaledSpeedSegments(
+            startEpochMillis = raw.startTimeEpochMillis,
+            endEpochMillis = raw.endTimeEpochMillis,
+            validSpeedSamples = validSpeedSamples,
+            officialDistanceMeters = officialDistanceMeters,
+        )
+        if (speedSegments.isNotEmpty()) return speedSegments
+        if (officialDistanceMeters == null || officialDistanceMeters < MIN_PARTIAL_SPLIT_METERS) return emptyList()
+        return listOf(
+            DistanceSegment(
+                startEpochMillis = raw.startTimeEpochMillis,
+                endEpochMillis = raw.endTimeEpochMillis,
+                distanceMeters = officialDistanceMeters,
+            ),
+        )
+    }
+
+    /**
+     * Integrates incremental distance across [validSpeedSamples] over `[startEpochMillis, endEpochMillis]`
+     * and scales segments to match [officialDistanceMeters] when supplied.
+     *
+     * @param startEpochMillis Session start UTC timestamp in milliseconds.
+     * @param endEpochMillis Session end UTC timestamp in milliseconds.
+     * @param validSpeedSamples Chronologically sorted valid speed samples.
+     * @param officialDistanceMeters Optional positive official session distance in meters.
+     */
+    private fun buildScaledSpeedSegments(
+        startEpochMillis: Long,
+        endEpochMillis: Long,
+        validSpeedSamples: List<SpeedSamplePoint>,
+        officialDistanceMeters: Double?,
+    ): List<DistanceSegment> {
+        if (validSpeedSamples.isEmpty()) return emptyList()
+        val rawSegments = buildRawSpeedSegments(startEpochMillis, endEpochMillis, validSpeedSamples)
+        val rawIntegratedMeters = rawSegments.sumOf { segment -> segment.distanceMeters }
+        if (!rawIntegratedMeters.isFinite() || rawIntegratedMeters <= ZERO_METERS) return emptyList()
+        val scale = if (officialDistanceMeters != null) officialDistanceMeters / rawIntegratedMeters else UNIT_FRACTION
+        return rawSegments.map { segment ->
+            segment.copy(distanceMeters = segment.distanceMeters * scale)
+        }
+    }
+
+    /**
+     * Builds unscaled piecewise-constant [DistanceSegment] intervals spanning `[startEpochMillis, endEpochMillis]`.
+     *
+     * @param startEpochMillis Session start UTC timestamp in milliseconds.
+     * @param endEpochMillis Session end UTC timestamp in milliseconds.
+     * @param validSpeedSamples Non-empty chronologically sorted valid speed samples.
+     */
+    private fun buildRawSpeedSegments(
+        startEpochMillis: Long,
+        endEpochMillis: Long,
+        validSpeedSamples: List<SpeedSamplePoint>,
+    ): List<DistanceSegment> {
+        val segments = mutableListOf<DistanceSegment>()
+        val firstSample = validSpeedSamples.first()
+        if (firstSample.timestampEpochMillis > startEpochMillis) {
+            segments += createSpeedDistanceSegment(startEpochMillis, firstSample.timestampEpochMillis, firstSample.metersPerSecond)
+        }
+        for (index in 0 until validSpeedSamples.lastIndex) {
+            val current = validSpeedSamples[index]
+            val next = validSpeedSamples[index + 1]
+            if (next.timestampEpochMillis > current.timestampEpochMillis) {
+                segments += createSpeedDistanceSegment(current.timestampEpochMillis, next.timestampEpochMillis, current.metersPerSecond)
+            }
+        }
+        val lastSample = validSpeedSamples.last()
+        if (lastSample.timestampEpochMillis < endEpochMillis) {
+            segments += createSpeedDistanceSegment(lastSample.timestampEpochMillis, endEpochMillis, lastSample.metersPerSecond)
+        }
+        return segments
+    }
+
+    /**
+     * Creates a single [DistanceSegment] from millisecond bounds and constant speed in `m/s`.
+     *
+     * @param startMillis Segment start UTC timestamp in milliseconds.
+     * @param endMillis Segment end UTC timestamp in milliseconds.
+     * @param metersPerSecond Non-negative speed across the segment in meters per second.
+     */
+    private fun createSpeedDistanceSegment(
+        startMillis: Long,
+        endMillis: Long,
+        metersPerSecond: Double,
+    ): DistanceSegment {
+        val elapsedSeconds = (endMillis - startMillis) / MILLIS_PER_SECOND_DOUBLE
+        return DistanceSegment(
+            startEpochMillis = startMillis,
+            endEpochMillis = endMillis,
+            distanceMeters = (metersPerSecond * elapsedSeconds).coerceAtLeast(ZERO_METERS),
+        )
+    }
+
+    /**
+     * Slices contiguous [DistanceSegment] intervals into exact [METERS_PER_KILOMETER] windows plus
+     * an optional trailing partial window when remaining distance meets [MIN_PARTIAL_SPLIT_METERS].
+     *
+     * @param segments Chronological non-negative distance segments spanning the session.
+     * @param sessionEndMillis Session end UTC timestamp in milliseconds for any trailing partial split.
+     */
+    private fun sliceSegmentsIntoSplitWindows(
+        segments: List<DistanceSegment>,
+        sessionEndMillis: Long,
+    ): List<SplitWindow> {
+        if (segments.isEmpty()) return emptyList()
+        val windows = mutableListOf<SplitWindow>()
+        var splitStartMillis = segments.first().startEpochMillis.toDouble()
+        var accumulatedMeters = ZERO_METERS
+        for (segment in segments) {
+            var cursorMillis = segment.startEpochMillis.toDouble()
+            val segEndMillis = segment.endEpochMillis.toDouble()
+            var remainingMeters = segment.distanceMeters
+            while (accumulatedMeters + remainingMeters >= METERS_PER_KILOMETER - SPLIT_BOUNDARY_EPSILON_METERS) {
+                val neededMeters = (METERS_PER_KILOMETER - accumulatedMeters).coerceAtLeast(ZERO_METERS)
+                val fraction = computeInterpolationFraction(neededMeters, remainingMeters)
+                val crossingMillis = cursorMillis + ((segEndMillis - cursorMillis) * fraction)
+                windows += SplitWindow(
+                    kilometerIndex = windows.size + FIRST_KILOMETER_INDEX,
+                    startEpochMillis = splitStartMillis.roundToLong(),
+                    endEpochMillis = crossingMillis.roundToLong(),
+                    distanceMeters = METERS_PER_KILOMETER,
+                    isPartialSplit = false,
+                )
+                cursorMillis = crossingMillis
+                splitStartMillis = crossingMillis
+                remainingMeters = (remainingMeters - neededMeters).coerceAtLeast(ZERO_METERS)
+                accumulatedMeters = ZERO_METERS
+            }
+            accumulatedMeters += remainingMeters
+        }
+        appendTrailingPartialWindowIfEligible(windows, splitStartMillis, sessionEndMillis, accumulatedMeters)
+        return windows
+    }
+
+    /**
+     * Computes a clamped `[0.0, 1.0]` linear interpolation fraction for [neededMeters] out of [remainingMeters].
+     *
+     * @param neededMeters Distance remaining to complete the current full kilometer in meters.
+     * @param remainingMeters Distance available inside the current segment in meters.
+     */
+    private fun computeInterpolationFraction(
+        neededMeters: Double,
+        remainingMeters: Double,
+    ): Double =
+        if (remainingMeters > ZERO_METERS) {
+            (neededMeters / remainingMeters).coerceIn(ZERO_FRACTION, UNIT_FRACTION)
+        } else {
+            UNIT_FRACTION
+        }
+
+    /**
+     * Appends a final partial [SplitWindow] when [remainingMeters] is at least [MIN_PARTIAL_SPLIT_METERS].
+     *
+     * @param windows Mutable split window list to append to.
+     * @param splitStartMillis Start timestamp of the trailing split in milliseconds.
+     * @param sessionEndMillis Session end UTC timestamp in milliseconds.
+     * @param remainingMeters Unallocated distance remaining after the last full kilometer in meters.
+     */
+    private fun appendTrailingPartialWindowIfEligible(
+        windows: MutableList<SplitWindow>,
+        splitStartMillis: Double,
+        sessionEndMillis: Long,
+        remainingMeters: Double,
+    ) {
+        if (remainingMeters < MIN_PARTIAL_SPLIT_METERS - SPLIT_BOUNDARY_EPSILON_METERS) return
+        val startMillis = splitStartMillis.roundToLong().coerceAtMost(sessionEndMillis)
+        if (sessionEndMillis <= startMillis) return
+        windows += SplitWindow(
+            kilometerIndex = windows.size + FIRST_KILOMETER_INDEX,
+            startEpochMillis = startMillis,
+            endEpochMillis = sessionEndMillis,
+            distanceMeters = remainingMeters.coerceAtMost(METERS_PER_KILOMETER),
+            isPartialSplit = true,
+        )
+    }
+
+    /**
+     * Computes all [KilometerSplit] telemetry metrics for a single [SplitWindow].
+     *
+     * @param window Interpolated split time bounds and distance.
+     * @param isFinalSplit `true` when [window] is the last split of the run (inclusive upper timestamp bound).
+     * @param floorBpm Lower inclusive Zone 2 BPM bound.
+     * @param ceilingBpm Upper inclusive Zone 2 BPM bound.
+     * @param validHrSamples Sorted valid heart-rate samples across the session.
+     * @param validCadenceSamples Sorted valid cadence samples across the session.
+     * @param sessionMovementSamples Sorted classified movement samples across the session.
+     */
+    private fun buildKilometerSplit(
+        window: SplitWindow,
+        isFinalSplit: Boolean,
+        floorBpm: Int,
+        ceilingBpm: Int,
+        validHrSamples: List<HeartRateSamplePoint>,
+        validCadenceSamples: List<CadenceSamplePoint>,
+        sessionMovementSamples: List<MovementSample>,
+    ): KilometerSplit {
+        val elapsedMillis = (window.endEpochMillis - window.startEpochMillis).coerceAtLeast(ZERO_MILLIS)
+        val durationSeconds = (elapsedMillis / MILLIS_PER_SECOND_DOUBLE).roundToLong().coerceAtLeast(ZERO_SECONDS)
+        val paceSecondsPerKm = computeSplitPaceSecondsPerKm(elapsedMillis, window.distanceMeters)
+        val hrMetrics = resolveSplitHeartRateMetrics(window, isFinalSplit, floorBpm, ceilingBpm, validHrSamples)
+        val windowCadence = validCadenceSamples.filter { sample ->
+            isTimestampInSplitWindow(window.startEpochMillis, window.endEpochMillis, isFinalSplit, sample.timestampEpochMillis)
+        }
+        val avgCadenceSpm = if (windowCadence.isEmpty()) {
+            null
+        } else {
+            windowCadence.map { sample -> sample.stepsPerMinute }.average().roundToInt()
+        }
+        return KilometerSplit(
+            kilometerIndex = window.kilometerIndex,
+            distanceMeters = window.distanceMeters,
+            durationSeconds = durationSeconds,
+            paceSecondsPerKm = paceSecondsPerKm,
+            avgHeartRateBpm = hrMetrics.avgHeartRateBpm,
+            maxHeartRateBpm = hrMetrics.maxHeartRateBpm,
+            inZone2Percent = hrMetrics.inZone2Percent,
+            avgCadenceSpm = avgCadenceSpm,
+            runningPercent = computeSplitRunningPercent(window, isFinalSplit, sessionMovementSamples),
+            isPartialSplit = window.isPartialSplit,
+        )
+    }
+
+    /**
+     * Computes split pace normalized to rounded seconds per kilometer, or `null` when non-positive.
+     *
+     * @param elapsedMillis Split duration in milliseconds.
+     * @param distanceMeters Split distance in meters.
+     */
+    private fun computeSplitPaceSecondsPerKm(
+        elapsedMillis: Long,
+        distanceMeters: Double,
+    ): Int? {
+        if (elapsedMillis <= ZERO_MILLIS || !distanceMeters.isFinite() || distanceMeters <= ZERO_METERS) return null
+        val elapsedSeconds = elapsedMillis / MILLIS_PER_SECOND_DOUBLE
+        return ((elapsedSeconds * METERS_PER_KILOMETER) / distanceMeters).roundToInt()
+    }
+
+    /**
+     * Checks whether [timestampMillis] falls inside `[startMillis, endMillis)` for intermediate
+     * splits or `[startMillis, endMillis]` for the final split.
+     *
+     * @param startMillis Split start UTC timestamp in milliseconds.
+     * @param endMillis Split end UTC timestamp in milliseconds.
+     * @param isFinalSplit Whether this split is the final split in the session.
+     * @param timestampMillis Candidate sample timestamp in milliseconds.
+     */
+    private fun isTimestampInSplitWindow(
+        startMillis: Long,
+        endMillis: Long,
+        isFinalSplit: Boolean,
+        timestampMillis: Long,
+    ): Boolean =
+        if (isFinalSplit) {
+            timestampMillis in startMillis..endMillis
+        } else {
+            timestampMillis in startMillis until endMillis
+        }
+
+    /**
+     * Resolves average BPM, peak BPM, and Zone 2 percentage for [window], falling back to the
+     * enclosing or nearest valid HR sample when the split window is sparse.
+     *
+     * @param window Target split window.
+     * @param isFinalSplit Whether [window] is the final split of the session.
+     * @param floorBpm Lower inclusive Zone 2 BPM bound.
+     * @param ceilingBpm Upper inclusive Zone 2 BPM bound.
+     * @param validHrSamples Sorted valid heart-rate samples across the session.
+     */
+    private fun resolveSplitHeartRateMetrics(
+        window: SplitWindow,
+        isFinalSplit: Boolean,
+        floorBpm: Int,
+        ceilingBpm: Int,
+        validHrSamples: List<HeartRateSamplePoint>,
+    ): SplitHeartRateMetrics {
+        if (validHrSamples.isEmpty()) return SplitHeartRateMetrics(null, null, ZERO_PERCENT_INT)
+        val windowHrSamples = validHrSamples.filter { sample ->
+            isTimestampInSplitWindow(window.startEpochMillis, window.endEpochMillis, isFinalSplit, sample.timestampEpochMillis)
+        }
+        if (windowHrSamples.isNotEmpty()) {
+            return SplitHeartRateMetrics(
+                avgHeartRateBpm = windowHrSamples.map { sample -> sample.bpm }.average().roundToInt(),
+                maxHeartRateBpm = windowHrSamples.maxOf { sample -> sample.bpm },
+                inZone2Percent = computeWindowInZone2Percent(
+                    windowHrSamples = windowHrSamples,
+                    splitStartMillis = window.startEpochMillis,
+                    splitEndMillis = window.endEpochMillis,
+                    floorBpm = floorBpm,
+                    ceilingBpm = ceilingBpm,
+                ),
+            )
+        }
+        val hrTimestamps = validHrSamples.map { sample -> sample.timestampEpochMillis }
+        val fallbackIndex = findFallbackSampleIndex(hrTimestamps, window.startEpochMillis, window.endEpochMillis)
+            ?: return SplitHeartRateMetrics(null, null, ZERO_PERCENT_INT)
+        val fallbackBpm = validHrSamples[fallbackIndex].bpm
+        val inZonePercent = if (fallbackBpm in floorBpm..ceilingBpm) FULL_PERCENT_INT else ZERO_PERCENT_INT
+        return SplitHeartRateMetrics(fallbackBpm, fallbackBpm, inZonePercent)
+    }
+
+    /**
+     * Computes the time-weighted integer percentage (`0..100`) of [windowHrSamples] spent inside
+     * `[floorBpm, ceilingBpm]` across `[splitStartMillis, splitEndMillis]`.
+     *
+     * @param windowHrSamples Non-empty sorted valid heart-rate samples inside the split window.
+     * @param splitStartMillis Split start UTC timestamp in milliseconds.
+     * @param splitEndMillis Split end UTC timestamp in milliseconds.
+     * @param floorBpm Lower inclusive Zone 2 BPM bound.
+     * @param ceilingBpm Upper inclusive Zone 2 BPM bound.
+     */
+    private fun computeWindowInZone2Percent(
+        windowHrSamples: List<HeartRateSamplePoint>,
+        splitStartMillis: Long,
+        splitEndMillis: Long,
+        floorBpm: Int,
+        ceilingBpm: Int,
+    ): Int {
+        val timestampsMillis = windowHrSamples.map { sample -> sample.timestampEpochMillis }
+        var remainingMillis = (splitEndMillis - splitStartMillis).coerceAtLeast(MIN_TAIL_CREDIT_MILLIS)
+        var inZoneMillis = ZERO_MILLIS
+        var totalMillis = ZERO_MILLIS
+        for (index in windowHrSamples.indices) {
+            val creditMillis = computeTimestampCreditMillis(timestampsMillis, index, splitEndMillis, remainingMillis)
+            remainingMillis -= creditMillis
+            totalMillis += creditMillis
+            if (windowHrSamples[index].bpm in floorBpm..ceilingBpm) {
+                inZoneMillis += creditMillis
+            }
+        }
+        if (totalMillis <= ZERO_MILLIS) return ZERO_PERCENT_INT
+        return ((inZoneMillis * PERCENT_SCALE_DOUBLE) / totalMillis)
+            .roundToInt()
+            .coerceIn(ZERO_PERCENT_INT, FULL_PERCENT_INT)
+    }
+
+    /**
+     * Computes the integer running percentage (`0..100`) inside [window] from speed or cadence
+     * movement samples, defaulting to `100` when neither stream exists.
+     *
+     * @param window Target split window.
+     * @param isFinalSplit Whether [window] is the final split of the session.
+     * @param sessionMovementSamples Sorted movement samples across the session.
+     */
+    private fun computeSplitRunningPercent(
+        window: SplitWindow,
+        isFinalSplit: Boolean,
+        sessionMovementSamples: List<MovementSample>,
+    ): Int {
+        if (sessionMovementSamples.isEmpty()) return FULL_PERCENT_INT
+        val windowSamples = sessionMovementSamples.filter { sample ->
+            isTimestampInSplitWindow(window.startEpochMillis, window.endEpochMillis, isFinalSplit, sample.timestampEpochMillis)
+        }
+        if (windowSamples.isNotEmpty()) {
+            val maxBudgetMillis = (window.endEpochMillis - window.startEpochMillis).coerceAtLeast(MIN_TAIL_CREDIT_MILLIS)
+            val intervals = buildMovementIntervals(windowSamples, window.endEpochMillis, maxBudgetMillis)
+            val totalMillis = intervals.sumOf { interval -> interval.durationMillis }
+            if (totalMillis > ZERO_MILLIS) {
+                val runningMillis = intervals.filterNot { interval -> interval.isWalking }.sumOf { interval -> interval.durationMillis }
+                return ((runningMillis * PERCENT_SCALE_DOUBLE) / totalMillis)
+                    .roundToInt()
+                    .coerceIn(ZERO_PERCENT_INT, FULL_PERCENT_INT)
+            }
+        }
+        val timestampsMillis = sessionMovementSamples.map { sample -> sample.timestampEpochMillis }
+        val fallbackIndex = findFallbackSampleIndex(timestampsMillis, window.startEpochMillis, window.endEpochMillis)
+            ?: return FULL_PERCENT_INT
+        return if (sessionMovementSamples[fallbackIndex].isWalking) ZERO_PERCENT_INT else FULL_PERCENT_INT
+    }
+
+    /**
+     * Finds the index of the enclosing or nearest sample timestamp when a split window contains
+     * zero samples directly inside its bounds.
+     *
+     * @param timestampsMillis Non-empty chronologically sorted sample timestamps in milliseconds.
+     * @param splitStartMillis Split start UTC timestamp in milliseconds.
+     * @param splitEndMillis Split end UTC timestamp in milliseconds.
+     */
+    private fun findFallbackSampleIndex(
+        timestampsMillis: List<Long>,
+        splitStartMillis: Long,
+        splitEndMillis: Long,
+    ): Int? {
+        if (timestampsMillis.isEmpty()) return null
+        val beforeIndex = timestampsMillis.indexOfLast { ts -> ts < splitStartMillis }
+        val afterIndex = timestampsMillis.indexOfFirst { ts -> ts >= splitEndMillis }
+        if (beforeIndex <= MISSING_INDEX) return afterIndex.takeIf { index -> index > MISSING_INDEX }
+        if (afterIndex <= MISSING_INDEX) return beforeIndex
+        val beforeGapMillis = splitStartMillis - timestampsMillis[beforeIndex]
+        val afterGapMillis = (timestampsMillis[afterIndex] - splitEndMillis).coerceAtLeast(ZERO_MILLIS)
+        return if (beforeGapMillis <= MAX_MOVEMENT_INTERVAL_MILLIS || beforeGapMillis <= afterGapMillis) {
+            beforeIndex
+        } else {
+            afterIndex
+        }
+    }
+}

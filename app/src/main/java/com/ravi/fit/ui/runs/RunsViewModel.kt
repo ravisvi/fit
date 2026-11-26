@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ravi.fit.data.local.RunAnnotationEntity
+import com.ravi.fit.data.runs.RunDeduplicator
 import com.ravi.fit.data.runs.RunRepository
 import com.ravi.fit.data.settings.SettingsRepository
 import com.ravi.fit.data.settings.UserSettings
@@ -126,18 +127,24 @@ class RunsViewModel(
     }
 
     /**
-     * Finds the [AnalyzedRun] matching [sessionId] in the latest [uiState], or returns `null`
-     * when [sessionId] is blank or not present.
+     * Finds the [AnalyzedRun] matching [sessionId] (or any merged `aliasSessionIds` entry) in the
+     * latest [uiState], returning `null` when [sessionId] is blank or not present.
      *
-     * @param sessionId Unique Health Connect exercise session identifier to look up.
+     * @param sessionId Canonical or duplicate Health Connect exercise session identifier to look up.
      */
     fun findRun(sessionId: String): AnalyzedRun? {
-        if (sessionId.isBlank()) return null
-        return uiState.value.analyzedRuns.firstOrNull { run -> run.sessionId == sessionId }
+        val normalizedId = sessionId.trim()
+        if (normalizedId.isEmpty()) return null
+        return uiState.value.analyzedRuns.firstOrNull { run ->
+            run.sessionId == sessionId ||
+                run.sessionId == normalizedId ||
+                sessionId in run.aliasSessionIds ||
+                normalizedId in run.aliasSessionIds
+        }
     }
 
     /**
-     * Combines raw runs, Room annotations, Zone 2 settings, and sync status into [RunsUiState].
+     * Deduplicates raw runs, resolves canonical/alias Room annotations, and builds [RunsUiState].
      *
      * @param rawRuns Unsorted or pre-sorted raw Health Connect run sessions.
      * @param annotationsBySessionId Persisted [RunAnnotationEntity] map keyed by `sessionId`.
@@ -153,9 +160,11 @@ class RunsViewModel(
         syncErrorMessage: String?,
     ): RunsUiState {
         val nowMillis = clockMillis()
-        val analyzedRuns = rawRuns
-            .sortedByDescending { raw -> raw.startTimeEpochMillis }
-            .map { raw -> analyzeSingleRun(raw, annotationsBySessionId[raw.sessionId], settings) }
+        val deduplicatedRuns = RunDeduplicator.deduplicateRuns(rawRuns)
+        val analyzedRuns = deduplicatedRuns.map { raw ->
+            val annotation = resolveRunAnnotation(raw, annotationsBySessionId)
+            analyzeSingleRun(raw, annotation, settings)
+        }
         return RunsUiState(
             analyzedRuns = analyzedRuns,
             baseBuilderProgress = AerobicAnalyzer.computeBaseBuilderProgress(analyzedRuns, nowMillis, zoneId),
@@ -167,23 +176,50 @@ class RunsViewModel(
     }
 
     /**
+     * Resolves the most recently updated [RunAnnotationEntity] across `raw.sessionId` and all
+     * merged `raw.aliasSessionIds`, preferring `raw.sessionId` on exact timestamp ties.
+     *
+     * @param raw Canonical deduplicated [RawRunRecord] carrying `sessionId` and `aliasSessionIds`.
+     * @param annotationsBySessionId Persisted [RunAnnotationEntity] lookup map keyed by `sessionId`.
+     */
+    private fun resolveRunAnnotation(
+        raw: RawRunRecord,
+        annotationsBySessionId: Map<String, RunAnnotationEntity>,
+    ): RunAnnotationEntity? {
+        if (annotationsBySessionId.isEmpty()) return null
+        val candidateIds = (listOf(raw.sessionId) + raw.aliasSessionIds).distinct()
+        return candidateIds
+            .mapNotNull { candidateId -> annotationsBySessionId[candidateId] }
+            .maxWithOrNull(
+                compareBy<RunAnnotationEntity> { entity -> entity.updatedAtEpochMillis }
+                    .thenBy { entity -> entity.sessionId == raw.sessionId },
+            )
+    }
+
+    /**
      * Evaluates a single [RawRunRecord] with its optional [annotation] against [settings].
      *
      * @param raw Raw Health Connect run record to analyze.
-     * @param annotation Optional persisted [RunAnnotationEntity] for `raw.sessionId`.
+     * @param annotation Optional persisted [RunAnnotationEntity] resolved across canonical and alias IDs.
      * @param settings Active [UserSettings] defining the Zone 2 heart-rate window.
      */
     private fun analyzeSingleRun(
         raw: RawRunRecord,
         annotation: RunAnnotationEntity?,
         settings: UserSettings,
-    ): AnalyzedRun = AerobicAnalyzer.analyzeRun(
-        raw = raw,
-        floorBpm = settings.zone2FloorBpm,
-        ceilingBpm = settings.zone2CeilingBpm,
-        runTag = RunTag.fromStoredName(annotation?.runTagName),
-        notes = annotation?.notes.orEmpty(),
-    )
+    ): AnalyzedRun {
+        val analyzed = AerobicAnalyzer.analyzeRun(
+            raw = raw,
+            floorBpm = settings.zone2FloorBpm,
+            ceilingBpm = settings.zone2CeilingBpm,
+            runTag = RunTag.fromStoredName(annotation?.runTagName),
+            notes = annotation?.notes.orEmpty(),
+        )
+        if (analyzed.aliasSessionIds.isEmpty() && raw.aliasSessionIds.isNotEmpty()) {
+            return analyzed.copy(aliasSessionIds = raw.aliasSessionIds)
+        }
+        return analyzed
+    }
 
     /**
      * Counts how many [runs] started within the current Monday–Sunday ISO week in [zoneId].

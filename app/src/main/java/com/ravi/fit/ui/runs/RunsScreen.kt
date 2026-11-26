@@ -43,6 +43,7 @@ import com.ravi.fit.domain.aerobic.CardiacDriftResult
 import com.ravi.fit.domain.aerobic.PolarizationSummary
 import com.ravi.fit.domain.aerobic.RunFormatters
 import com.ravi.fit.domain.aerobic.RunTag
+import com.ravi.fit.domain.aerobic.RunWalkDurability
 import com.ravi.fit.domain.aerobic.ZoneBreakdown
 import com.ravi.fit.ui.theme.FitTheme
 
@@ -147,6 +148,24 @@ private const val PREVIEW_RUN_ONE_SECOND_BPM = 138
 
 /** Sample cardiac drift percentage for Preview Run 1. */
 private const val PREVIEW_RUN_ONE_DRIFT_PERCENT = 3.6
+
+/** Sample running seconds for Preview Run 1 durability (`38:15`). */
+private const val PREVIEW_RUN_ONE_RUNNING_SEC = 2_295L
+
+/** Sample walking seconds for Preview Run 1 durability (`3:45`). */
+private const val PREVIEW_RUN_ONE_WALKING_SEC = 225L
+
+/** Sample running percentage (`91%`) for Preview Run 1 durability. */
+private const val PREVIEW_RUN_ONE_RUNNING_PERCENT = 91
+
+/** Sample walking percentage (`9%`) for Preview Run 1 durability. */
+private const val PREVIEW_RUN_ONE_WALKING_PERCENT = 9
+
+/** Sample continuous opening run duration (`31:00`) before first walk break for Preview Run 1. */
+private const val PREVIEW_RUN_ONE_BEFORE_WALK_SEC = 1_860L
+
+/** Sample walk break count for Preview Run 1 durability. */
+private const val PREVIEW_RUN_ONE_WALK_BREAKS = 1
 
 /** Sample 28-minute duration in seconds for Preview Run 2. */
 private const val PREVIEW_RUN_TWO_DURATION_SECONDS = 1_680L
@@ -546,11 +565,7 @@ private fun NrcPolarizationCard(summary: PolarizationSummary) {
             modifier = Modifier.padding(CardPadding),
             verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
         ) {
-            Text(
-                text = "NRC Plan 80/20 Balance",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            Text(text = "NRC Plan 80/20 Balance", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             Text(
                 text = "${summary.easyPercent}% Easy / ${summary.hardPercent}% Hard",
                 style = MaterialTheme.typography.headlineSmall,
@@ -560,17 +575,29 @@ private fun NrcPolarizationCard(summary: PolarizationSummary) {
                 progress = { (summary.easyPercent / PERCENT_DIVISOR).coerceIn(MIN_PROGRESS, MAX_PROGRESS) },
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text(
-                text = "${summary.easyMinutes} min Easy • ${summary.hardMinutes} min Hard this week",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = formatPolarizationStatus(summary),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            NrcPolarizationFooter(summary = summary)
         }
+    }
+}
+
+/**
+ * Weekly easy/hard minute totals and status caption inside [NrcPolarizationCard].
+ *
+ * @param summary Weekly [PolarizationSummary] snapshot.
+ */
+@Composable
+private fun NrcPolarizationFooter(summary: PolarizationSummary) {
+    Column(verticalArrangement = Arrangement.spacedBy(CompactSpacing)) {
+        Text(
+            text = "${summary.easyMinutes} min Easy • ${summary.hardMinutes} min Hard this week",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = formatPolarizationStatus(summary),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -1022,16 +1049,23 @@ private fun formatRunPrimaryMetricsLine(run: AnalyzedRun): String {
 }
 
 /**
- * Formats Zone 2 adherence percentage and optional cardiac drift percentage for [SyncedRunSummaryCard].
+ * Formats Zone 2 adherence percentage, optional cardiac drift percentage, and optional
+ * run-vs-walk running percentage for [SyncedRunSummaryCard].
  *
  * @param run [AnalyzedRun] to summarize.
- * @return Formatted Zone 2 `%` and Pa:HR drift `%` string.
+ * @return Bullet-separated Zone 2 `%`, Pa:HR drift `%`, and running `%` string.
  */
 private fun formatRunAerobicMetricsLine(run: AnalyzedRun): String {
-    val zone2Label = "${run.zoneBreakdown.inZone2Percent}% Zone 2"
-    val drift = run.cardiacDrift ?: return zone2Label
-    val driftLabel = RunFormatters.formatDriftPercent(drift.driftPercent)
-    return "$zone2Label • Drift $driftLabel"
+    val metrics = buildList {
+        add("${run.zoneBreakdown.inZone2Percent}% Zone 2")
+        run.cardiacDrift?.let { drift ->
+            add("Drift ${RunFormatters.formatDriftPercent(drift.driftPercent)}")
+        }
+        run.runWalkDurability?.let { durability ->
+            add("${durability.runningPercent}% Run")
+        }
+    }
+    return metrics.joinToString(separator = " • ")
 }
 
 /**
@@ -1067,6 +1101,14 @@ private fun buildPreviewEasyRun(): AnalyzedRun = AnalyzedRun(
     longestContinuousZone2Seconds = PREVIEW_RUN_ONE_IN_ZONE_SEC,
     runTag = RunTag.EASY_Z2,
     notes = "Relaxed nasal breathing alongside NRC Easy Run.",
+    runWalkDurability = RunWalkDurability(
+        runningSeconds = PREVIEW_RUN_ONE_RUNNING_SEC,
+        walkingSeconds = PREVIEW_RUN_ONE_WALKING_SEC,
+        runningPercent = PREVIEW_RUN_ONE_RUNNING_PERCENT,
+        walkingPercent = PREVIEW_RUN_ONE_WALKING_PERCENT,
+        continuousRunBeforeFirstWalkSeconds = PREVIEW_RUN_ONE_BEFORE_WALK_SEC,
+        walkBreaksCount = PREVIEW_RUN_ONE_WALK_BREAKS,
+    ),
 )
 
 /**

@@ -56,6 +56,7 @@ object AerobicAnalyzer {
     private const val MIN_SUGGESTED_LONG_RUN_MINUTES: Int = 20
     private const val MAX_SUGGESTED_LONG_RUN_MINUTES: Int = 60
     private const val MIN_POLARIZED_EASY_PERCENT: Int = 75
+    private const val ZERO_ELEVATION_METERS: Double = 0.0
     private const val DEFAULT_RUN_TITLE: String = "Outdoor Run"
 
     /**
@@ -71,9 +72,9 @@ object AerobicAnalyzer {
 
     /**
      * Analyzes a raw Health Connect run session into Zone 2 adherence, pace, Efficiency Factor,
-     * and post-warmup Cardiac Drift metrics.
+     * post-warmup Cardiac Drift, per-kilometer splits, cadence, elevation, and run-walk durability.
      *
-     * @param raw Raw run session boundaries, distance, and HR/speed sample streams.
+     * @param raw Raw run session boundaries, distance, and sensor sample streams.
      * @param floorBpm Lower inclusive BPM bound of the athlete's Zone 2 window.
      * @param ceilingBpm Upper inclusive BPM bound of the athlete's Zone 2 window.
      * @param runTag Athlete-assigned [RunTag] classification (defaults to [RunTag.EASY_Z2]).
@@ -110,6 +111,12 @@ object AerobicAnalyzer {
             longestContinuousZone2Seconds = zoneResult.longestContinuousZone2Seconds,
             runTag = runTag,
             notes = notes,
+            aliasSessionIds = raw.aliasSessionIds,
+            dataOriginPackage = raw.dataOriginPackage,
+            elevationGainMeters = sanitizeElevationGainMeters(raw.elevationGainMeters),
+            avgCadenceSpm = SplitAnalyzer.computeAverageCadenceSpm(raw),
+            splits = SplitAnalyzer.computeKilometerSplits(raw, safeFloorBpm, safeCeilingBpm),
+            runWalkDurability = SplitAnalyzer.computeRunWalkDurability(raw, durationSeconds),
         )
     }
 
@@ -187,6 +194,14 @@ object AerobicAnalyzer {
      */
     private fun resolveDisplayTitle(rawTitle: String?): String =
         rawTitle?.trim()?.takeIf { title -> title.isNotEmpty() } ?: DEFAULT_RUN_TITLE
+
+    /**
+     * Retains finite non-negative elevation gain readings in meters, returning `null` otherwise.
+     *
+     * @param elevationGainMeters Optional raw elevation gain in meters from Health Connect.
+     */
+    private fun sanitizeElevationGainMeters(elevationGainMeters: Double?): Double? =
+        elevationGainMeters?.takeIf { meters -> meters.isFinite() && meters >= ZERO_ELEVATION_METERS }
 
     /**
      * Computes non-negative run duration in whole seconds from epoch millisecond bounds.

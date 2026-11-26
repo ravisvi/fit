@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToLong
 
 /**
  * Pure presentation formatters converting raw sports-science run metrics into concise,
@@ -14,15 +15,23 @@ object RunFormatters {
     private const val SECONDS_PER_HOUR: Long = 3600L
     private const val SECONDS_PER_MINUTE_INT: Int = 60
     private const val METERS_PER_KILOMETER: Double = 1000.0
+    private const val ZERO_ELEVATION_METERS: Double = 0.0
+    private const val ZERO_CADENCE_SPM: Int = 0
 
     private const val PLACEHOLDER_VALUE: String = "--"
     private const val PLACEHOLDER_DISTANCE_KM: String = "-- km"
     private const val PLACEHOLDER_PACE_KM: String = "-- /km"
+    private const val PLACEHOLDER_CADENCE_SPM: String = "-- spm"
+    private const val PLACEHOLDER_ELEVATION_METERS: String = "-- m"
 
     private const val DURATION_MM_SS_PATTERN: String = "%d:%02d"
     private const val DURATION_HH_MM_SS_PATTERN: String = "%d:%02d:%02d"
     private const val DISTANCE_KM_PATTERN: String = "%.2f km"
     private const val PACE_MIN_PER_KM_PATTERN: String = "%d:%02d /km"
+    private const val CADENCE_SPM_PATTERN: String = "%d spm"
+    private const val ELEVATION_GAIN_METERS_PATTERN: String = "+%d m"
+    private const val FULL_SPLIT_LABEL_PATTERN: String = "Km %d"
+    private const val PARTIAL_SPLIT_LABEL_PATTERN: String = "Km %d (%.2f km)"
     private const val EFFICIENCY_FACTOR_PATTERN: String = "%.2f"
     private const val DRIFT_PERCENT_PATTERN: String = "%.1f%%"
     private const val RUN_DATE_PATTERN: String = "EEE, MMM d"
@@ -117,4 +126,44 @@ object RunFormatters {
         Instant.ofEpochMilli(epochMillis)
             .atZone(zoneId)
             .format(RUN_DATE_FORMATTER)
+
+    /**
+     * Formats rounded average step cadence as `"168 spm"`, or `"-- spm"` when [avgCadenceSpm] is
+     * null or non-positive.
+     *
+     * @param avgCadenceSpm Rounded mean step cadence in steps per minute, or `null` if unavailable.
+     */
+    fun formatCadenceSpm(avgCadenceSpm: Int?): String {
+        if (avgCadenceSpm == null || avgCadenceSpm <= ZERO_CADENCE_SPM) {
+            return PLACEHOLDER_CADENCE_SPM
+        }
+        return String.format(Locale.US, CADENCE_SPM_PATTERN, avgCadenceSpm)
+    }
+
+    /**
+     * Formats non-negative elevation gain rounded to whole meters with a leading plus sign
+     * (e.g., `"+42 m"`), or `"-- m"` when [elevationGainMeters] is null, negative, or non-finite.
+     *
+     * @param elevationGainMeters Total elevation gained in meters, or `null` if unavailable.
+     */
+    fun formatElevationGainMeters(elevationGainMeters: Double?): String {
+        if (elevationGainMeters == null || !elevationGainMeters.isFinite() || elevationGainMeters < ZERO_ELEVATION_METERS) {
+            return PLACEHOLDER_ELEVATION_METERS
+        }
+        return String.format(Locale.US, ELEVATION_GAIN_METERS_PATTERN, elevationGainMeters.roundToLong())
+    }
+
+    /**
+     * Formats a [KilometerSplit] header label as `"Km N"` for full kilometer splits or
+     * `"Km N (0.42 km)"` for trailing partial splits.
+     *
+     * @param split Per-kilometer split whose index and partial distance label should be formatted.
+     */
+    fun formatSplitDistanceLabel(split: KilometerSplit): String {
+        if (!split.isPartialSplit) {
+            return String.format(Locale.US, FULL_SPLIT_LABEL_PATTERN, split.kilometerIndex)
+        }
+        val partialKilometers = split.distanceMeters.coerceAtLeast(ZERO_ELEVATION_METERS) / METERS_PER_KILOMETER
+        return String.format(Locale.US, PARTIAL_SPLIT_LABEL_PATTERN, split.kilometerIndex, partialKilometers)
+    }
 }

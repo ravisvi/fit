@@ -67,15 +67,95 @@ data class SpeedSamplePoint(
 )
 
 /**
+ * Single instantaneous step-cadence measurement captured during a run session.
+ *
+ * @property timestampEpochMillis UTC epoch timestamp of the sample in milliseconds.
+ * @property stepsPerMinute Instantaneous step rate in steps per minute (`spm`).
+ */
+data class CadenceSamplePoint(
+    val timestampEpochMillis: Long,
+    val stepsPerMinute: Double,
+)
+
+/**
+ * Device-recorded lap segment attached to a Health Connect running session.
+ *
+ * @property startTimeEpochMillis Lap start UTC timestamp in milliseconds.
+ * @property endTimeEpochMillis Lap end UTC timestamp in milliseconds.
+ * @property lengthMeters Optional lap distance in meters when supplied by the watch or app.
+ */
+data class LapInterval(
+    val startTimeEpochMillis: Long,
+    val endTimeEpochMillis: Long,
+    val lengthMeters: Double? = null,
+)
+
+/**
+ * Per-kilometer split breakdown combining pace, heart rate, Zone 2 share, cadence, and run-vs-walk ratio.
+ *
+ * @property kilometerIndex 1-based split number (`1` for Km 1, `2` for Km 2, etc.).
+ * @property distanceMeters Distance covered in this split in meters (`1000.0` for full splits, `< 1000.0` for trailing partial split).
+ * @property durationSeconds Elapsed time spent in this split in whole seconds.
+ * @property paceSecondsPerKm Pace for this split normalized to seconds per kilometer, or `null` when unavailable.
+ * @property avgHeartRateBpm Rounded mean heart rate in BPM during this split, or `null` when unavailable.
+ * @property maxHeartRateBpm Peak heart rate in BPM during this split, or `null` when unavailable.
+ * @property inZone2Percent Integer percentage (`0..100`) of split HR time spent inside Zone 2.
+ * @property avgCadenceSpm Rounded mean cadence in steps per minute during this split, or `null` when unavailable.
+ * @property runningPercent Integer percentage (`0..100`) of active split movement spent running rather than walking.
+ * @property isPartialSplit `true` when [distanceMeters] represents a trailing partial kilometer.
+ */
+data class KilometerSplit(
+    val kilometerIndex: Int,
+    val distanceMeters: Double,
+    val durationSeconds: Long,
+    val paceSecondsPerKm: Int?,
+    val avgHeartRateBpm: Int?,
+    val maxHeartRateBpm: Int?,
+    val inZone2Percent: Int,
+    val avgCadenceSpm: Int?,
+    val runningPercent: Int,
+    val isPartialSplit: Boolean = false,
+)
+
+/**
+ * Session-level run-vs-walk durability metrics tracking the athlete's transition from late-run
+ * Zone 2 walking breaks to 100% continuous Zone 2 running.
+ *
+ * @property runningSeconds Estimated active seconds spent at running speed/cadence.
+ * @property walkingSeconds Estimated active seconds spent walking to cap heart rate or recover.
+ * @property runningPercent Integer percentage (`0..100`) of active session movement spent running.
+ * @property walkingPercent Integer percentage (`0..100`) of active session movement spent walking.
+ * @property continuousRunBeforeFirstWalkSeconds Elapsed seconds from run start until the first sustained walk break (`durationSeconds` when zero walk breaks occurred).
+ * @property walkBreaksCount Number of distinct sustained walking intervals detected during the run.
+ */
+data class RunWalkDurability(
+    val runningSeconds: Long,
+    val walkingSeconds: Long,
+    val runningPercent: Int,
+    val walkingPercent: Int,
+    val continuousRunBeforeFirstWalkSeconds: Long,
+    val walkBreaksCount: Int,
+) {
+    /** `true` when the athlete ran the entire session without any sustained walking break. */
+    val isContinuousRun: Boolean
+        get() = walkBreaksCount == 0 && walkingPercent == 0
+}
+
+/**
  * Raw Health Connect run session payload prior to sports-science aerobic analysis.
  *
- * @property sessionId Unique Health Connect exercise session identifier.
+ * @property sessionId Unique canonical Health Connect exercise session identifier.
  * @property title Optional user- or app-supplied workout title from Health Connect.
  * @property startTimeEpochMillis Session start UTC timestamp in milliseconds.
  * @property endTimeEpochMillis Session end UTC timestamp in milliseconds.
  * @property distanceMeters Total recorded session distance in meters, or `null` when unavailable.
  * @property heartRateSamples Raw heart-rate stream associated with the session time window.
  * @property speedSamples Raw GPS/sensor speed stream associated with the session time window.
+ * @property dataOriginPackage Optional Android package name of the recording source (e.g., `com.fitbit.FitbitMobile`).
+ * @property aliasSessionIds All merged session IDs belonging to overlapping duplicate recordings of the same run.
+ * @property cadenceSamples Optional step-cadence stream (`StepsCadenceRecord`) captured during the run.
+ * @property elevationGainMeters Optional total elevation gained in meters during the run.
+ * @property laps Optional device-marked lap intervals attached to the session.
  */
 data class RawRunRecord(
     val sessionId: String,
@@ -85,6 +165,11 @@ data class RawRunRecord(
     val distanceMeters: Double?,
     val heartRateSamples: List<HeartRateSamplePoint>,
     val speedSamples: List<SpeedSamplePoint>,
+    val dataOriginPackage: String? = null,
+    val aliasSessionIds: List<String> = emptyList(),
+    val cadenceSamples: List<CadenceSamplePoint> = emptyList(),
+    val elevationGainMeters: Double? = null,
+    val laps: List<LapInterval> = emptyList(),
 )
 
 /**
@@ -226,6 +311,12 @@ data class CardiacDriftResult(
  * @property longestContinuousZone2Seconds Longest unbroken streak of Zone 2 intervals in seconds.
  * @property runTag Athlete-assigned [RunTag] classification.
  * @property notes Free-form athlete notes saved for this run.
+ * @property aliasSessionIds All merged session IDs belonging to overlapping duplicate recordings of this run.
+ * @property dataOriginPackage Optional Android package name of the authoritative recording source.
+ * @property elevationGainMeters Optional total elevation gain in meters, or `null` when unavailable.
+ * @property avgCadenceSpm Optional rounded mean running cadence in steps per minute (`spm`).
+ * @property splits Chronological per-kilometer splits (`Km 1..N`) computed from speed/HR/cadence telemetry.
+ * @property runWalkDurability Session-level run-vs-walk durability metrics, or `null` when speed/cadence streams are absent.
  */
 data class AnalyzedRun(
     val sessionId: String,
@@ -242,6 +333,12 @@ data class AnalyzedRun(
     val longestContinuousZone2Seconds: Long,
     val runTag: RunTag,
     val notes: String,
+    val aliasSessionIds: List<String> = emptyList(),
+    val dataOriginPackage: String? = null,
+    val elevationGainMeters: Double? = null,
+    val avgCadenceSpm: Int? = null,
+    val splits: List<KilometerSplit> = emptyList(),
+    val runWalkDurability: RunWalkDurability? = null,
 )
 
 /**

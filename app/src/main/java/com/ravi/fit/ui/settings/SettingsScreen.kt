@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -37,6 +38,7 @@ import com.ravi.fit.data.health.HealthPermissionState
 import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.settings.recoveryCeilingBpm
+import com.ravi.fit.domain.coach.GeminiCoachModel
 import com.ravi.fit.ui.theme.FitTheme
 
 /** Horizontal padding around the scrollable settings list. */
@@ -89,6 +91,10 @@ private const val PREVIEW_HEIGHT_DP = 891
  * @param onSelectRunningStage Callback invoked when the user switches [RunningStage].
  * @param onAdjustWeeklyGoal Callback invoked with a signed session delta for the weekly goal.
  * @param onHealthConnectAction Callback invoked to request permissions or open Health Connect.
+ * @param onSelectCoachModel Callback invoked when switching the Cloud Gemini model preset.
+ * @param onSaveGeminiApiKey Callback invoked to encrypt and store a Gemini API key on device.
+ * @param onClearGeminiApiKey Callback invoked to delete a stored on-device Gemini API key.
+ * @param onSaveAthleteProfile Callback invoked to persist personal athlete profile context.
  * @param modifier Optional [Modifier] applied to the scrollable root container.
  */
 @Composable
@@ -100,37 +106,66 @@ fun SettingsScreen(
     onSelectRunningStage: (RunningStage) -> Unit,
     onAdjustWeeklyGoal: (Int) -> Unit,
     onHealthConnectAction: () -> Unit,
+    onSelectCoachModel: (GeminiCoachModel) -> Unit = {},
+    onSaveGeminiApiKey: (String) -> Unit = {},
+    onClearGeminiApiKey: () -> Unit = {},
+    onSaveAthleteProfile: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(ScreenPadding)
             .testTag("settings_scroll_column"),
         verticalArrangement = Arrangement.spacedBy(CardListSpacing),
     ) {
         SettingsScreenHeader()
-        ZoneBandSettingsCard(
+        TrainingParametersSection(
             settings = uiState.settings,
             onAdjustFloorBpm = onAdjustFloorBpm,
             onAdjustCeilingBpm = onAdjustCeilingBpm,
             onResetZoneToDefault = onResetZoneToDefault,
-        )
-        RunningStageSettingsCard(
-            activeStage = uiState.settings.runningStage,
             onSelectRunningStage = onSelectRunningStage,
-        )
-        WeeklyGoalSettingsCard(
-            weeklyGoalSessions = uiState.settings.weeklyGoalSessions,
             onAdjustWeeklyGoal = onAdjustWeeklyGoal,
         )
-        HealthConnectSettingsCard(
-            healthPermissions = uiState.healthPermissions,
-            onHealthConnectAction = onHealthConnectAction,
+        HealthConnectSettingsCard(uiState.healthPermissions, onHealthConnectAction)
+        AiCoachSettingsCard(
+            vaultStatus = uiState.apiKeyVaultStatus,
+            activeModel = uiState.settings.coachModel,
+            athleteProfileSummary = uiState.settings.athleteProfileSummary,
+            onSelectCoachModel = onSelectCoachModel,
+            onSaveApiKey = onSaveGeminiApiKey,
+            onClearApiKey = onClearGeminiApiKey,
+            onSaveAthleteProfile = onSaveAthleteProfile,
         )
         FitbitNrcChecklistCard()
     }
+}
+
+/**
+ * Renders the three core training preference cards (Zone 2 BPM, Running Stage, and Weekly Goal).
+ *
+ * @param settings Current [UserSettings] snapshot.
+ * @param onAdjustFloorBpm Callback invoked to adjust Zone 2 floor BPM.
+ * @param onAdjustCeilingBpm Callback invoked to adjust Zone 2 ceiling BPM.
+ * @param onResetZoneToDefault Callback invoked to reset Zone 2 bounds to default.
+ * @param onSelectRunningStage Callback invoked when switching [RunningStage].
+ * @param onAdjustWeeklyGoal Callback invoked to adjust the weekly session target.
+ */
+@Composable
+private fun TrainingParametersSection(
+    settings: UserSettings,
+    onAdjustFloorBpm: (Int) -> Unit,
+    onAdjustCeilingBpm: (Int) -> Unit,
+    onResetZoneToDefault: () -> Unit,
+    onSelectRunningStage: (RunningStage) -> Unit,
+    onAdjustWeeklyGoal: (Int) -> Unit,
+) {
+    ZoneBandSettingsCard(settings, onAdjustFloorBpm, onAdjustCeilingBpm, onResetZoneToDefault)
+    RunningStageSettingsCard(settings.runningStage, onSelectRunningStage)
+    WeeklyGoalSettingsCard(settings.weeklyGoalSessions, onAdjustWeeklyGoal)
 }
 
 /**

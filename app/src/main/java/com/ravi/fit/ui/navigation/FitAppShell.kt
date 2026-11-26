@@ -46,6 +46,15 @@ import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.domain.aerobic.AnalyzedRun
 import com.ravi.fit.domain.aerobic.RunTag
+import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.RunCoachContext
+import com.ravi.fit.domain.coach.StrengthCoachContext
+import com.ravi.fit.domain.coach.StrengthExerciseCoachSummary
+import com.ravi.fit.domain.coach.StrengthSetCoachSummary
+import com.ravi.fit.domain.coach.WorkoutCoachContext
+import com.ravi.fit.ui.coach.CoachUiState
+import com.ravi.fit.ui.coach.CoachViewModel
+import com.ravi.fit.ui.coach.WorkoutCoachCard
 import com.ravi.fit.ui.runs.RunDetailScreen
 import com.ravi.fit.ui.runs.RunsScreen
 import com.ravi.fit.ui.runs.RunsUiState
@@ -53,7 +62,10 @@ import com.ravi.fit.ui.runs.RunsViewModel
 import com.ravi.fit.ui.settings.SettingsScreen
 import com.ravi.fit.ui.settings.SettingsUiState
 import com.ravi.fit.ui.settings.SettingsViewModel
+import com.ravi.fit.domain.strength.StrengthHubViewState
 import com.ravi.fit.ui.strength.StrengthHubScreen
+import com.ravi.fit.ui.strength.StrengthLoggerCallbacks
+import com.ravi.fit.ui.strength.StrengthViewModel
 import com.ravi.fit.ui.theme.FitTheme
 import com.ravi.fit.ui.today.TodayScreen
 
@@ -93,14 +105,60 @@ private const val PREVIEW_WIDTH_DP = 411
 /** Pixel phone viewport height in dp used by Compose Previews. */
 private const val PREVIEW_HEIGHT_DP = 891
 
+/** Default duration in seconds used for template-level Strength Coach planning queries. */
+private const val TEMPLATE_COACH_DURATION_SECONDS = 2_700L
+
+/** Default first-set ordinal used for template-level Strength Coach planning queries. */
+private const val TEMPLATE_COACH_FIRST_SET_NUMBER = 1
+
+/** Default placeholder load in pounds used for template-level Strength Coach planning queries. */
+private const val TEMPLATE_COACH_PLACEHOLDER_WEIGHT_LBS = 0.0
+
+/** Default top-set repetition target used for Strength Coach planning queries. */
+private const val TEMPLATE_COACH_TARGET_REPS = 5
+
+/** Default RIR target (`2`) used for Strength Coach planning queries. */
+private const val TEMPLATE_COACH_TARGET_RIR = 2
+
 /**
- * Stateful root composable binding [SettingsViewModel] and optional [RunsViewModel] state
- * and actions to [FitAppShell].
+ * Bundles Cloud Gemini AI Coach state and Settings callbacks passed through [FitAppShell] so
+ * call sites remain backwards-compatible and composable signatures stay concise.
  *
- * @param viewModel [SettingsViewModel] managing persisted settings and Health Connect state.
+ * @property coachUiState Reactive [CoachUiState] containing threads, loading flags, and key status.
+ * @property onAskCoach Callback invoked with `(context, prompt)` when asking the AI Coach.
+ * @property onClearCoachThread Callback invoked to clear a workout's persisted coach thread.
+ * @property onShareText Callback invoked to launch `ACTION_SEND` for personal Gemini app handoff.
+ * @property onSelectCoachModel Callback invoked when switching [GeminiCoachModel] in Settings.
+ * @property onSaveGeminiApiKey Callback invoked to encrypt and save a Gemini API key in Settings.
+ * @property onClearGeminiApiKey Callback invoked to delete a stored on-device Gemini API key.
+ * @property onSaveAthleteProfile Callback invoked to persist personal athlete profile context.
+ * @property strengthViewState Reactive [StrengthHubViewState] driving templates, active lift, and history.
+ * @property strengthCallbacks [StrengthLoggerCallbacks] forwarding set, swap, timer, and finish actions.
+ */
+data class ShellCoachCallbacks(
+    val coachUiState: CoachUiState = CoachUiState(),
+    val onAskCoach: (WorkoutCoachContext, String) -> Unit = { _, _ -> },
+    val onClearCoachThread: (WorkoutCoachContext) -> Unit = {},
+    val onShareText: (String) -> Unit = {},
+    val onSelectCoachModel: (GeminiCoachModel) -> Unit = {},
+    val onSaveGeminiApiKey: (String) -> Unit = {},
+    val onClearGeminiApiKey: () -> Unit = {},
+    val onSaveAthleteProfile: (String) -> Unit = {},
+    val strengthViewState: StrengthHubViewState = StrengthHubViewState(),
+    val strengthCallbacks: StrengthLoggerCallbacks = StrengthLoggerCallbacks(),
+)
+
+/**
+ * Stateful root composable binding [SettingsViewModel], optional [RunsViewModel], optional
+ * [CoachViewModel], and optional [StrengthViewModel] state and actions to [FitAppShell].
+ *
+ * @param viewModel [SettingsViewModel] managing persisted settings, Health Connect, and key vault.
  * @param onRequestHealthPermissions Callback invoked with current [HealthPermissionState] to launch permissions or settings.
  * @param runsViewModel Optional [RunsViewModel] driving synced runs, aerobic progression, and annotations.
+ * @param coachViewModel Optional [CoachViewModel] driving Running & Strength Cloud Gemini coaching.
+ * @param strengthViewModel Optional [StrengthViewModel] driving the Phase 5 Strength & Circuit logger.
  * @param onLaunchNrc Callback invoked when the user triggers a 1-tap Nike Run Club launch.
+ * @param onShareText Callback invoked when sharing a workout brief to the Google Gemini app.
  * @param modifier Optional [Modifier] applied to the application shell.
  */
 @Composable
@@ -108,11 +166,22 @@ fun FitApp(
     viewModel: SettingsViewModel,
     onRequestHealthPermissions: (HealthPermissionState) -> Unit,
     runsViewModel: RunsViewModel? = null,
+    coachViewModel: CoachViewModel? = null,
+    strengthViewModel: StrengthViewModel? = null,
     onLaunchNrc: () -> Unit = {},
+    onShareText: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val runsUiState = observeRunsUiState(runsViewModel)
+    val coachCallbacks = buildShellCoachCallbacks(
+        viewModel = viewModel,
+        coachUiState = observeCoachUiState(coachViewModel),
+        strengthViewState = observeStrengthUiState(strengthViewModel),
+        coachViewModel = coachViewModel,
+        strengthViewModel = strengthViewModel,
+        onShareText = onShareText,
+    )
     FitAppShell(
         uiState = uiState,
         onAdjustFloorBpm = viewModel::adjustFloorBpm,
@@ -124,11 +193,104 @@ fun FitApp(
         runsUiState = runsUiState,
         onLaunchNrc = onLaunchNrc,
         onSyncRuns = { runsViewModel?.syncRuns() },
-        onSaveRunAnnotation = { sessionId, runTag, notes ->
-            runsViewModel?.saveRunAnnotation(sessionId, runTag, notes)
-        },
+        onSaveRunAnnotation = { id, tag, notes -> runsViewModel?.saveRunAnnotation(id, tag, notes) },
+        coachCallbacks = coachCallbacks,
         modifier = modifier,
     )
+}
+
+/**
+ * Constructs [ShellCoachCallbacks] wiring [SettingsViewModel], [CoachViewModel], and [StrengthViewModel].
+ *
+ * @param viewModel Active [SettingsViewModel] handling AI Coach model, key, and profile saves.
+ * @param coachUiState Collected [CoachUiState] snapshot.
+ * @param strengthViewState Collected [StrengthHubViewState] snapshot.
+ * @param coachViewModel Optional [CoachViewModel] handling prompt dispatch.
+ * @param strengthViewModel Optional [StrengthViewModel] handling set/template actions.
+ * @param onShareText External `ACTION_SEND` callback.
+ */
+private fun buildShellCoachCallbacks(
+    viewModel: SettingsViewModel,
+    coachUiState: CoachUiState,
+    strengthViewState: StrengthHubViewState,
+    coachViewModel: CoachViewModel?,
+    strengthViewModel: StrengthViewModel?,
+    onShareText: (String) -> Unit,
+): ShellCoachCallbacks = ShellCoachCallbacks(
+    coachUiState = coachUiState,
+    onAskCoach = { context, prompt -> coachViewModel?.askCoach(context, prompt) },
+    onClearCoachThread = { context -> coachViewModel?.clearThread(context) },
+    onShareText = onShareText,
+    onSelectCoachModel = viewModel::selectCoachModel,
+    onSaveGeminiApiKey = viewModel::saveGeminiApiKey,
+    onClearGeminiApiKey = viewModel::clearGeminiApiKey,
+    onSaveAthleteProfile = viewModel::saveAthleteProfile,
+    strengthViewState = strengthViewState,
+    strengthCallbacks = buildStrengthLoggerCallbacks(strengthViewModel),
+)
+
+/**
+ * Maps optional [StrengthViewModel] methods into a [StrengthLoggerCallbacks] bundle.
+ *
+ * @param vm Optional [StrengthViewModel] instance.
+ */
+private fun buildStrengthLoggerCallbacks(vm: StrengthViewModel?): StrengthLoggerCallbacks {
+    if (vm == null) return StrengthLoggerCallbacks()
+    return StrengthLoggerCallbacks(
+        onStartTemplate = vm::startWorkout,
+        onAdjustWeight = vm::adjustWeight,
+        onAdjustRepsOrSeconds = vm::adjustRepsOrSeconds,
+        onSelectRir = vm::selectRir,
+        onCycleSetType = vm::cycleSetType,
+        onToggleSetCompleted = vm::toggleSetCompleted,
+        onAddSet = vm::addSet,
+        onRemoveSet = vm::removeSet,
+        onMoveExercise = vm::moveExercise,
+        onSwapExercise = vm::swapExercise,
+        onAddExercise = vm::addExercise,
+        onUpdateNotes = vm::updateNotes,
+        onStartQuickTimer = vm::startQuickTimer,
+        onAddTimerSeconds = vm::addTimerSeconds,
+        onSkipTimer = vm::skipTimer,
+        onRequestFinish = vm::requestFinishWorkout,
+        onConfirmFinishKeepTemplate = { vm.completeWorkout(updateMasterTemplate = false) },
+        onConfirmFinishUpdateTemplate = { vm.completeWorkout(updateMasterTemplate = true) },
+        onDismissFinishPrompt = vm::dismissFinishPrompt,
+        onDiscardSession = vm::discardActiveWorkout,
+        onSelectCompletedSessionForCoach = vm::selectCompletedSessionForCoach,
+    )
+}
+
+/**
+ * Collects [StrengthViewModel.uiState] with lifecycle awareness when [strengthViewModel] is provided,
+ * or returns an empty [StrengthHubViewState] default when omitted.
+ *
+ * @param strengthViewModel Optional [StrengthViewModel] instance.
+ * @return Active [StrengthHubViewState] snapshot.
+ */
+@Composable
+private fun observeStrengthUiState(strengthViewModel: StrengthViewModel?): StrengthHubViewState {
+    if (strengthViewModel == null) {
+        return StrengthHubViewState()
+    }
+    val collectedState by strengthViewModel.uiState.collectAsStateWithLifecycle()
+    return collectedState
+}
+
+/**
+ * Collects [CoachViewModel.uiState] with lifecycle awareness when [coachViewModel] is provided,
+ * or returns an empty [CoachUiState] default when omitted.
+ *
+ * @param coachViewModel Optional [CoachViewModel] instance.
+ * @return Active [CoachUiState] snapshot.
+ */
+@Composable
+private fun observeCoachUiState(coachViewModel: CoachViewModel?): CoachUiState {
+    if (coachViewModel == null) {
+        return CoachUiState()
+    }
+    val collectedState by coachViewModel.uiState.collectAsStateWithLifecycle()
+    return collectedState
 }
 
 /**
@@ -163,6 +325,7 @@ private fun observeRunsUiState(runsViewModel: RunsViewModel?): RunsUiState {
  * @param onLaunchNrc Callback invoked when launching Nike Run Club from Today or Runs.
  * @param onSyncRuns Callback invoked when manually syncing Health Connect runs.
  * @param onSaveRunAnnotation Callback invoked with `(sessionId, runTag, notes)` from Run Detail.
+ * @param coachCallbacks Optional [ShellCoachCallbacks] wiring Cloud Gemini AI Coach state and actions.
  * @param modifier Optional [Modifier] applied to the [Scaffold].
  * @param navController [NavHostController] managing tab and detail navigation state.
  */
@@ -179,6 +342,7 @@ fun FitAppShell(
     onLaunchNrc: () -> Unit = {},
     onSyncRuns: () -> Unit = {},
     onSaveRunAnnotation: (String, RunTag, String) -> Unit = { _, _, _ -> },
+    coachCallbacks: ShellCoachCallbacks = ShellCoachCallbacks(),
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController(),
 ) {
@@ -212,6 +376,7 @@ fun FitAppShell(
             onLaunchNrc = onLaunchNrc,
             onSyncRuns = onSyncRuns,
             onSaveRunAnnotation = onSaveRunAnnotation,
+            coachCallbacks = coachCallbacks,
         )
     }
 }
@@ -233,6 +398,7 @@ fun FitAppShell(
  * @param onLaunchNrc Callback invoked when launching Nike Run Club.
  * @param onSyncRuns Callback invoked when manually syncing Health Connect runs.
  * @param onSaveRunAnnotation Callback invoked with `(sessionId, runTag, notes)` from Run Detail.
+ * @param coachCallbacks [ShellCoachCallbacks] wiring Cloud Gemini AI Coach state and actions.
  */
 @Composable
 private fun FitShellBody(
@@ -250,6 +416,7 @@ private fun FitShellBody(
     onLaunchNrc: () -> Unit,
     onSyncRuns: () -> Unit,
     onSaveRunAnnotation: (String, RunTag, String) -> Unit,
+    coachCallbacks: ShellCoachCallbacks,
 ) {
     Column(
         modifier = Modifier
@@ -275,6 +442,7 @@ private fun FitShellBody(
             onLaunchNrc = onLaunchNrc,
             onSyncRuns = onSyncRuns,
             onSaveRunAnnotation = onSaveRunAnnotation,
+            coachCallbacks = coachCallbacks,
             modifier = Modifier.weight(CONTENT_FILL_WEIGHT),
         )
     }
@@ -346,30 +514,38 @@ fun HealthConnectBanner(
             .padding(horizontal = BannerHorizontalMargin, vertical = BannerVerticalMargin)
             .testTag("hc_banner"),
     ) {
-        Row(
-            modifier = Modifier.padding(BannerInnerPadding),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(BannerItemSpacing),
+        HealthConnectBannerContentRow(healthPermissions = healthPermissions, onActionClick = onActionClick)
+    }
+}
+
+/**
+ * Inner icon, message, and CTA button row rendered inside [HealthConnectBanner].
+ *
+ * @param healthPermissions Current [HealthPermissionState] driving prompt and button labels.
+ * @param onActionClick Callback invoked when `"hc_banner_action"` is pressed.
+ */
+@Composable
+private fun HealthConnectBannerContentRow(
+    healthPermissions: HealthPermissionState,
+    onActionClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.padding(BannerInnerPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(BannerItemSpacing),
+    ) {
+        Icon(imageVector = Icons.Default.Warning, contentDescription = null)
+        Text(
+            text = resolveBannerMessage(healthPermissions),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(CONTENT_FILL_WEIGHT),
+        )
+        Button(
+            onClick = onActionClick,
+            contentPadding = PaddingValues(BannerButtonHorizontalPadding, BannerButtonVerticalPadding),
+            modifier = Modifier.testTag("hc_banner_action"),
         ) {
-            Icon(imageVector = Icons.Default.Warning, contentDescription = null)
-            Text(
-                text = resolveBannerMessage(healthPermissions),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.weight(CONTENT_FILL_WEIGHT),
-            )
-            Button(
-                onClick = onActionClick,
-                contentPadding = PaddingValues(
-                    horizontal = BannerButtonHorizontalPadding,
-                    vertical = BannerButtonVerticalPadding,
-                ),
-                modifier = Modifier.testTag("hc_banner_action"),
-            ) {
-                Text(
-                    text = resolveBannerActionLabel(healthPermissions),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
+            Text(text = resolveBannerActionLabel(healthPermissions), style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -421,6 +597,7 @@ private fun resolveBannerActionLabel(healthPermissions: HealthPermissionState): 
  * @param onLaunchNrc Callback invoked to launch Nike Run Club.
  * @param onSyncRuns Callback invoked to trigger Health Connect run sync.
  * @param onSaveRunAnnotation Callback invoked to persist a run tag and qualitative notes.
+ * @param coachCallbacks [ShellCoachCallbacks] wiring Cloud Gemini AI Coach state and actions.
  * @param modifier [Modifier] applied to the [NavHost].
  */
 @Composable
@@ -437,60 +614,115 @@ private fun FitNavHost(
     onLaunchNrc: () -> Unit,
     onSyncRuns: () -> Unit,
     onSaveRunAnnotation: (String, RunTag, String) -> Unit,
+    coachCallbacks: ShellCoachCallbacks,
     modifier: Modifier = Modifier,
 ) {
-    NavHost(
-        navController = navController,
-        startDestination = TopLevelTab.TODAY.route,
-        modifier = modifier,
-    ) {
+    NavHost(navController = navController, startDestination = TopLevelTab.TODAY.route, modifier = modifier) {
         composable(TopLevelTab.TODAY.route) {
-            TodayDestination(
-                navController = navController,
-                settings = uiState.settings,
-                runsUiState = runsUiState,
-                onLaunchNrc = onLaunchNrc,
-            )
+            TodayDestination(navController, uiState.settings, runsUiState, onLaunchNrc)
         }
         composable(TopLevelTab.RUNS.route) {
-            RunsDestination(
-                navController = navController,
-                uiState = uiState,
-                runsUiState = runsUiState,
-                onSelectRunningStage = onSelectRunningStage,
-                onHealthConnectAction = onHealthConnectAction,
-                onLaunchNrc = onLaunchNrc,
-                onSyncRuns = onSyncRuns,
-            )
+            RunsDestination(navController, uiState, runsUiState, onSelectRunningStage, onHealthConnectAction, onLaunchNrc, onSyncRuns)
         }
         composable(TopLevelTab.STRENGTH.route) {
-            StrengthHubScreen()
+            StrengthDestination(navController, uiState.settings, coachCallbacks)
         }
         composable(TopLevelTab.SETTINGS.route) {
-            SettingsDestination(
-                uiState = uiState,
-                onAdjustFloorBpm = onAdjustFloorBpm,
-                onAdjustCeilingBpm = onAdjustCeilingBpm,
-                onResetZoneToDefault = onResetZoneToDefault,
-                onSelectRunningStage = onSelectRunningStage,
-                onAdjustWeeklyGoal = onAdjustWeeklyGoal,
-                onHealthConnectAction = onHealthConnectAction,
-            )
+            SettingsDestination(uiState, onAdjustFloorBpm, onAdjustCeilingBpm, onResetZoneToDefault, onSelectRunningStage, onAdjustWeeklyGoal, onHealthConnectAction, coachCallbacks)
         }
         composable(AppRoutes.RUN_DETAIL_PATTERN) { backStackEntry ->
-            RunDetailDestination(
-                backStackEntry = backStackEntry,
-                settings = uiState.settings,
-                analyzedRuns = runsUiState.analyzedRuns,
-                onBackClick = { navController.popBackStack() },
-                onSaveRunAnnotation = onSaveRunAnnotation,
-            )
+            RunDetailDestination(backStackEntry, navController, uiState.settings, runsUiState, { navController.popBackStack() }, onSaveRunAnnotation, coachCallbacks)
         }
     }
 }
 
 /**
- * Hosts [SettingsScreen] inside [FitNavHost] and forwards all preference and permission callbacks.
+ * Hosts [StrengthHubScreen] paired with the unified Cloud Gemini Strength Coach card.
+ *
+ * @param navController Active [NavHostController] for navigating to Settings if key setup is needed.
+ * @param settings Active [UserSettings] supplying model and athlete profile context.
+ * @param coachCallbacks [ShellCoachCallbacks] providing coach state and prompt actions.
+ */
+@Composable
+private fun StrengthDestination(
+    navController: NavHostController,
+    settings: UserSettings,
+    coachCallbacks: ShellCoachCallbacks,
+) {
+    val strengthState = coachCallbacks.strengthViewState
+    val strengthContext = resolveActiveStrengthCoachContext(strengthState, settings.athleteProfileSummary)
+    val coachState = coachCallbacks.coachUiState
+    StrengthHubScreen(
+        viewState = strengthState,
+        callbacks = coachCallbacks.strengthCallbacks,
+        coachContent = {
+            WorkoutCoachCard(
+                context = strengthContext,
+                messages = coachState.messagesFor(strengthContext),
+                isLoading = coachState.isLoading(strengthContext),
+                errorMessage = coachState.errorFor(strengthContext),
+                apiKeyStatus = coachState.apiKeyStatus,
+                activeModel = settings.coachModel,
+                onAskCoach = { prompt -> coachCallbacks.onAskCoach(strengthContext, prompt) },
+                onShareToGeminiApp = coachCallbacks.onShareText,
+                onOpenSettings = { navigateToTopLevelTab(navController, TopLevelTab.SETTINGS) },
+                onClearThread = { coachCallbacks.onClearCoachThread(strengthContext) },
+            )
+        },
+    )
+}
+
+/**
+ * Selects the focused completed strength session's [StrengthCoachContext] when available, or
+ * falls back to [buildDefaultStrengthHubCoachContext] before the first lift is logged.
+ *
+ * @param strengthState Current [StrengthHubViewState] containing completed sessions and selection.
+ * @param athleteProfileSummary Persisted athlete goal summary from Settings.
+ */
+private fun resolveActiveStrengthCoachContext(
+    strengthState: StrengthHubViewState,
+    athleteProfileSummary: String,
+): StrengthCoachContext {
+    val focused = strengthState.completedSessions.firstOrNull { summary ->
+        summary.sessionId == strengthState.selectedCoachSessionId
+    } ?: strengthState.completedSessions.firstOrNull()
+    return focused?.coachContext?.copy(athleteProfileSummary = athleteProfileSummary)
+        ?: buildDefaultStrengthHubCoachContext(athleteProfileSummary)
+}
+
+/**
+ * Builds the Strength Hub's 4-routine RIR coaching context so athletes can ask Strength + Hybrid
+ * programming questions immediately alongside Run split analysis.
+ *
+ * @param athleteProfileSummary Persisted athlete goal and background summary.
+ */
+private fun buildDefaultStrengthHubCoachContext(
+    athleteProfileSummary: String,
+): StrengthCoachContext = StrengthCoachContext(
+    sessionId = "hub-personal-program",
+    templateTitle = "4-Template Personal Strength Program",
+    durationSeconds = TEMPLATE_COACH_DURATION_SECONDS,
+    exercises = listOf(
+        StrengthExerciseCoachSummary(
+            exerciseName = "Heavy Bench / Squat / Deadlift + Home Timed Circuit",
+            movementPattern = "Full Hybrid Split",
+            sets = listOf(
+                StrengthSetCoachSummary(
+                    setNumber = TEMPLATE_COACH_FIRST_SET_NUMBER,
+                    setTypeLabel = "Top + Working",
+                    weightLbs = TEMPLATE_COACH_PLACEHOLDER_WEIGHT_LBS,
+                    repsOrSeconds = TEMPLATE_COACH_TARGET_REPS,
+                    rir = TEMPLATE_COACH_TARGET_RIR,
+                ),
+            ),
+        ),
+    ),
+    hoursUntilNextRunHint = "Balancing lifting recovery with Zone 2 continuous run progression.",
+    athleteProfileSummary = athleteProfileSummary,
+)
+
+/**
+ * Hosts [SettingsScreen] inside [FitNavHost] and forwards all preference, Health Connect, and AI Coach callbacks.
  *
  * @param uiState Current [SettingsUiState] snapshot.
  * @param onAdjustFloorBpm Callback invoked to adjust Zone 2 floor BPM.
@@ -499,6 +731,7 @@ private fun FitNavHost(
  * @param onSelectRunningStage Callback invoked to switch [RunningStage].
  * @param onAdjustWeeklyGoal Callback invoked to adjust weekly session goal.
  * @param onHealthConnectAction Callback invoked to request permissions or open Health Connect.
+ * @param coachCallbacks [ShellCoachCallbacks] wiring AI Coach key and model actions.
  */
 @Composable
 private fun SettingsDestination(
@@ -509,6 +742,7 @@ private fun SettingsDestination(
     onSelectRunningStage: (RunningStage) -> Unit,
     onAdjustWeeklyGoal: (Int) -> Unit,
     onHealthConnectAction: () -> Unit,
+    coachCallbacks: ShellCoachCallbacks,
 ) {
     SettingsScreen(
         uiState = uiState,
@@ -518,6 +752,10 @@ private fun SettingsDestination(
         onSelectRunningStage = onSelectRunningStage,
         onAdjustWeeklyGoal = onAdjustWeeklyGoal,
         onHealthConnectAction = onHealthConnectAction,
+        onSelectCoachModel = coachCallbacks.onSelectCoachModel,
+        onSaveGeminiApiKey = coachCallbacks.onSaveGeminiApiKey,
+        onClearGeminiApiKey = coachCallbacks.onClearGeminiApiKey,
+        onSaveAthleteProfile = coachCallbacks.onSaveAthleteProfile,
     )
 }
 
@@ -581,36 +819,76 @@ private fun RunsDestination(
 }
 
 /**
- * Resolves the target [AnalyzedRun] from [backStackEntry] and renders [RunDetailScreen],
- * or shows [MissingRunDetailFallback] if the session is no longer present.
+ * Resolves the target [AnalyzedRun] from [backStackEntry] and renders [RunDetailScreen] with its
+ * interactive Cloud Gemini Run Coach card, or shows [MissingRunDetailFallback] if absent.
  *
  * @param backStackEntry Navigation entry carrying [AppRoutes.SESSION_ID_ARG].
- * @param settings Active [UserSettings] passed to [RunDetailScreen].
- * @param analyzedRuns Currently loaded list of [AnalyzedRun] items.
+ * @param navController Active [NavHostController] for opening Settings from the coach card.
+ * @param settings Active [UserSettings] passed to [RunDetailScreen] and [RunCoachContext].
+ * @param runsUiState Active [RunsUiState] supplying analyzed runs and Base-Builder progression.
  * @param onBackClick Callback invoked to return to the previous screen.
  * @param onSaveRunAnnotation Callback invoked with `(sessionId, runTag, notes)` when saving.
+ * @param coachCallbacks [ShellCoachCallbacks] wiring Cloud Gemini AI Coach state and actions.
  */
 @Composable
 private fun RunDetailDestination(
     backStackEntry: NavBackStackEntry,
+    navController: NavHostController,
     settings: UserSettings,
-    analyzedRuns: List<AnalyzedRun>,
+    runsUiState: RunsUiState,
     onBackClick: () -> Unit,
     onSaveRunAnnotation: (String, RunTag, String) -> Unit,
+    coachCallbacks: ShellCoachCallbacks,
 ) {
     val rawArg = backStackEntry.arguments?.getString(AppRoutes.SESSION_ID_ARG)
-    val run = findAnalyzedRun(rawArg, analyzedRuns)
-    if (run == null) {
+    val run = findAnalyzedRun(rawArg, runsUiState.analyzedRuns) ?: run {
         MissingRunDetailFallback(onBackClick = onBackClick)
         return
     }
+    val runCoachContext = buildRunDetailCoachContext(run, settings, runsUiState)
+    val coachState = coachCallbacks.coachUiState
     RunDetailScreen(
         run = run,
         settings = settings,
         onBackClick = onBackClick,
         onSaveAnnotation = { tag, notes -> onSaveRunAnnotation(run.sessionId, tag, notes) },
+        coachContent = {
+            WorkoutCoachCard(
+                context = runCoachContext,
+                messages = coachState.messagesFor(runCoachContext),
+                isLoading = coachState.isLoading(runCoachContext),
+                errorMessage = coachState.errorFor(runCoachContext),
+                apiKeyStatus = coachState.apiKeyStatus,
+                activeModel = settings.coachModel,
+                onAskCoach = { prompt -> coachCallbacks.onAskCoach(runCoachContext, prompt) },
+                onShareToGeminiApp = coachCallbacks.onShareText,
+                onOpenSettings = { navigateToTopLevelTab(navController, TopLevelTab.SETTINGS) },
+                onClearThread = { coachCallbacks.onClearCoachThread(runCoachContext) },
+            )
+        },
     )
 }
+
+/**
+ * Assembles the [RunCoachContext] passed to [WorkoutCoachCard] on [RunDetailScreen].
+ *
+ * @param run Active [AnalyzedRun] opened by the athlete.
+ * @param settings Active [UserSettings] providing Zone 2 bounds, stage, and athlete profile.
+ * @param runsUiState Active [RunsUiState] providing recent run history and Base-Builder milestone state.
+ */
+private fun buildRunDetailCoachContext(
+    run: AnalyzedRun,
+    settings: UserSettings,
+    runsUiState: RunsUiState,
+): RunCoachContext = RunCoachContext(
+    run = run,
+    zone2FloorBpm = settings.zone2FloorBpm,
+    zone2CeilingBpm = settings.zone2CeilingBpm,
+    runningStage = settings.runningStage,
+    baseBuilderProgress = runsUiState.baseBuilderProgress,
+    recentRuns = runsUiState.analyzedRuns,
+    athleteProfileSummary = settings.athleteProfileSummary,
+)
 
 /**
  * Fallback view displayed if [RunDetailDestination] cannot match a `sessionId` in memory.
@@ -637,7 +915,8 @@ private fun MissingRunDetailFallback(onBackClick: () -> Unit) {
 }
 
 /**
- * Matches either the URI-decoded or raw [rawSessionId] route argument against [analyzedRuns].
+ * Matches either the URI-decoded or raw [rawSessionId] route argument against each candidate's
+ * primary `sessionId` or deduplicated `aliasSessionIds` in [analyzedRuns].
  *
  * @param rawSessionId Route argument extracted from [AppRoutes.SESSION_ID_ARG], if any.
  * @param analyzedRuns List of synced [AnalyzedRun] items to search.
@@ -650,7 +929,10 @@ private fun findAnalyzedRun(
     if (rawSessionId.isNullOrEmpty()) return null
     val decodedId = Uri.decode(rawSessionId)
     return analyzedRuns.firstOrNull { candidate ->
-        candidate.sessionId == decodedId || candidate.sessionId == rawSessionId
+        candidate.sessionId == decodedId ||
+            candidate.sessionId == rawSessionId ||
+            decodedId in candidate.aliasSessionIds ||
+            rawSessionId in candidate.aliasSessionIds
     }
 }
 

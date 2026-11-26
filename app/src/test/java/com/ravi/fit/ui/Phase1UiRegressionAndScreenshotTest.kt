@@ -82,7 +82,7 @@ class Phase1UiRegressionAndScreenshotTest {
     }
 
     /**
-     * Verifies `"hc_banner"` disappears once all 5 Health Connect permissions are granted and exports
+     * Verifies `"hc_banner"` disappears once all 7 Health Connect permissions are granted and exports
      * dark-theme screenshots across all four primary destinations.
      */
     @Test
@@ -101,7 +101,7 @@ class Phase1UiRegressionAndScreenshotTest {
         saveScreenInspection("07_strength_dark")
 
         composeRule.onNodeWithTag("nav_settings").performClick()
-        composeRule.onNodeWithText("Health Connect (5/5 Granted)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Health Connect (7/7 Granted)").performScrollTo().assertIsDisplayed()
         saveScreenInspection("08_settings_dark_granted")
     }
 

@@ -17,9 +17,11 @@ import com.ravi.fit.data.health.HealthConnectAvailability
 import com.ravi.fit.data.health.HealthConnectManager
 import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.health.HealthPermissionState
+import com.ravi.fit.ui.coach.CoachViewModel
 import com.ravi.fit.ui.navigation.FitApp
 import com.ravi.fit.ui.runs.RunsViewModel
 import com.ravi.fit.ui.settings.SettingsViewModel
+import com.ravi.fit.ui.strength.StrengthViewModel
 import com.ravi.fit.ui.theme.FitTheme
 import kotlinx.coroutines.launch
 
@@ -64,22 +66,42 @@ class MainActivity : ComponentActivity() {
             factory = SettingsViewModel.factory(
                 settingsRepository = appContainer.settingsRepository,
                 healthConnectManager = appContainer.healthConnectManager,
+                apiKeyVault = appContainer.apiKeyVault,
             ),
         )
         val permissionLauncher = rememberLauncherForActivityResult(
             contract = HealthConnectManager.createPermissionRequestContract(),
-            onResult = { grantedPermissions ->
-                handleHealthPermissionsResult(grantedPermissions, settingsViewModel)
-            },
+            onResult = { granted -> handleHealthPermissionsResult(granted, settingsViewModel) },
+        )
+        MountThemedFitApp(settingsViewModel = settingsViewModel, permissionLauncher = permissionLauncher)
+    }
+
+    /**
+     * Resolves [CoachViewModel] and [StrengthViewModel] and mounts [FitApp] inside [FitTheme].
+     *
+     * @param settingsViewModel Active [SettingsViewModel] instance.
+     * @param permissionLauncher Registered [ActivityResultLauncher] for Health Connect permissions.
+     */
+    @Composable
+    private fun MountThemedFitApp(
+        settingsViewModel: SettingsViewModel,
+        permissionLauncher: ActivityResultLauncher<Set<String>>,
+    ) {
+        val coachViewModel: CoachViewModel = viewModel(
+            factory = CoachViewModel.factory(appContainer.coachRepository, appContainer.settingsRepository, appContainer.apiKeyVault),
+        )
+        val strengthViewModel: StrengthViewModel = viewModel(
+            factory = StrengthViewModel.factory(appContainer.strengthRepository, appContainer.hapticCueEmitter),
         )
         FitTheme {
             FitApp(
                 viewModel = settingsViewModel,
-                onRequestHealthPermissions = { permissionState ->
-                    handleHealthConnectAction(permissionState, permissionLauncher)
-                },
+                onRequestHealthPermissions = { state -> handleHealthConnectAction(state, permissionLauncher) },
                 runsViewModel = runsViewModel,
+                coachViewModel = coachViewModel,
+                strengthViewModel = strengthViewModel,
                 onLaunchNrc = { appContainer.nrcLauncher.launchNikeRunClub() },
+                onShareText = ::shareCoachWorkoutBrief,
             )
         }
     }
@@ -186,6 +208,21 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * Opens the Android system share sheet (`ACTION_SEND`) so the athlete can forward a workout
+     * telemetry brief directly into the personal Google Gemini app (`ravitejasvi@gmail.com`).
+     *
+     * @param promptText Formatted plain-text workout summary and coaching prompt.
+     */
+    private fun shareCoachWorkoutBrief(promptText: String) {
+        if (promptText.isBlank()) return
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = PLAIN_TEXT_MIME_TYPE
+            putExtra(Intent.EXTRA_TEXT, promptText)
+        }
+        launchIntentSafely(Intent.createChooser(sendIntent, SHARE_CHOOSER_TITLE))
+    }
+
+    /**
      * Starts [intent] safely without crashing if no matching system activity is installed.
      *
      * @param intent External [Intent] to launch.
@@ -198,5 +235,13 @@ class MainActivity : ComponentActivity() {
         } catch (_: ActivityNotFoundException) {
             false
         }
+    }
+
+    /**
+     * Intent constants for external share actions.
+     */
+    companion object {
+        private const val PLAIN_TEXT_MIME_TYPE: String = "text/plain"
+        private const val SHARE_CHOOSER_TITLE: String = "Open Workout Brief in Gemini"
     }
 }
