@@ -17,6 +17,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.ravi.fit.data.health.HealthConnectAvailability
@@ -94,11 +98,17 @@ class Phase6StudioAndHybridGuardrailUiTest {
     /** In-memory Room [FitDatabase] closed deterministically after each test. */
     private var activeDatabase: FitDatabase? = null
 
+    /** [ViewModelStore] cleared before closing [activeDatabase] so `viewModelScope` cancels cleanly. */
+    private var activeViewModelStore: ViewModelStore? = null
+
     /**
-     * Releases the active in-memory [FitDatabase] and resets captured view references after each test.
+     * Cancels active ViewModels, drains the main looper, and releases the in-memory [FitDatabase].
      */
     @After
     fun tearDown() {
+        activeViewModelStore?.clear()
+        activeViewModelStore = null
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         activeDatabase?.close()
         activeDatabase = null
         hostView = null
@@ -157,7 +167,8 @@ class Phase6StudioAndHybridGuardrailUiTest {
 
         composeRule.onNodeWithTag("today_start_next_lift_button").performScrollTo().performClick()
         awaitCondition { fixture.strengthViewModel.uiState.value.activeSession != null }
-        composeRule.onNodeWithTag("nav_strength").assertIsSelected()
+        composeRule.onNodeWithTag("active_workout_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_strength").assertDoesNotExist()
         composeRule.onNodeWithText(TITLE_HEAVY_DEADLIFT).assertIsDisplayed()
     }
 
@@ -404,20 +415,39 @@ class Phase6StudioAndHybridGuardrailUiTest {
             .allowMainThreadQueries()
             .build()
         activeDatabase = db
+        val store = ViewModelStore()
+        activeViewModelStore = store
         val fixtureClock = ClockHolder(initialClockMillis)
         val settingsRepo = InMemoryPhase6SettingsRepository()
-        val settingsVm = createGrantedSettingsViewModel(settingsRepo)
+        val settingsVm = ViewModelProvider(
+            store,
+            viewModelFactory { initializer { createGrantedSettingsViewModel(settingsRepo) } },
+        )[SettingsViewModel::class.java]
         val runRepo = OfflineFirstRunRepository(FakePhase6RunSource(rawRuns), InMemoryPhase6AnnotationDao()) {
             fixtureClock.nowMillis
         }
-        val runsVm = RunsViewModel(runRepo, settingsRepo, { fixtureClock.nowMillis }).also { vm -> vm.syncRuns() }
+        val runsVm = ViewModelProvider(
+            store,
+            viewModelFactory {
+                initializer {
+                    RunsViewModel(runRepo, settingsRepo, { fixtureClock.nowMillis }).also { vm -> vm.syncRuns() }
+                }
+            },
+        )[RunsViewModel::class.java]
         val strengthRepo = OfflineFirstStrengthRepository(
             strengthDao = db.strengthDao(),
             healthConnectGateway = RecordingPhase6StrengthGateway(),
             clockMillis = { fixtureClock.nowMillis },
             sessionIdGenerator = { "p6-session-${fixtureClock.nextSessionIndex++}" },
         )
-        val strengthVm = StrengthViewModel(strengthRepo, HapticCueEmitter {}, tickDelayMillis = MANUAL_TICK_DISABLED)
+        val strengthVm = ViewModelProvider(
+            store,
+            viewModelFactory {
+                initializer {
+                    StrengthViewModel(strengthRepo, HapticCueEmitter {}, tickDelayMillis = MANUAL_TICK_DISABLED)
+                }
+            },
+        )[StrengthViewModel::class.java]
         return Phase6UiFixture(settingsVm, runsVm, strengthRepo, strengthVm, fixtureClock)
     }
 
@@ -722,7 +752,7 @@ class Phase6StudioAndHybridGuardrailUiTest {
      */
     companion object {
         private const val ARTIFACT_SCREENSHOT_DIR: String =
-            "/Users/ravi/.gemini/antigravity/brain/014ae953-260f-4ae9-811b-1ef675f48f1f"
+            "build/reports/phase6_screenshots"
         private const val SHOT_TEMPLATE_STUDIO_LIGHT: String = "p6_template_studio_light.png"
         private const val SHOT_TODAY_GUARDRAIL_LIGHT: String = "p6_today_guardrail_light.png"
         private const val SHOT_RUNS_ABOVE_FOLD_DARK: String = "p6_runs_above_fold_dark.png"

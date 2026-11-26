@@ -11,9 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -26,10 +24,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -40,6 +41,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.ravi.fit.R
 import com.ravi.fit.data.health.HealthConnectAvailability
 import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.health.HealthPermissionState
@@ -68,6 +70,7 @@ import com.ravi.fit.ui.runs.RunsViewModel
 import com.ravi.fit.ui.settings.SettingsScreen
 import com.ravi.fit.ui.settings.SettingsUiState
 import com.ravi.fit.ui.settings.SettingsViewModel
+import com.ravi.fit.ui.strength.ActiveStrengthScreen
 import com.ravi.fit.ui.strength.StrengthHubScreen
 import com.ravi.fit.ui.strength.StrengthLoggerCallbacks
 import com.ravi.fit.ui.strength.StrengthViewModel
@@ -256,6 +259,8 @@ private fun buildStrengthLoggerCallbacks(vm: StrengthViewModel?): StrengthLogger
         onStartTemplate = vm::startWorkout,
         onAdjustWeight = vm::adjustWeight,
         onAdjustRepsOrSeconds = vm::adjustRepsOrSeconds,
+        onSetExactWeight = vm::setExactWeight,
+        onSetExactRepsOrSeconds = vm::setExactRepsOrSeconds,
         onSelectRir = vm::selectRir,
         onCycleSetType = vm::cycleSetType,
         onToggleSetCompleted = vm::toggleSetCompleted,
@@ -268,6 +273,11 @@ private fun buildStrengthLoggerCallbacks(vm: StrengthViewModel?): StrengthLogger
         onStartQuickTimer = vm::startQuickTimer,
         onAddTimerSeconds = vm::addTimerSeconds,
         onSkipTimer = vm::skipTimer,
+        onStartGuidedCircuit = vm::startGuidedCircuit,
+        onTogglePauseGuidedCircuit = vm::togglePauseGuidedCircuit,
+        onAddGuidedCircuitSeconds = vm::addGuidedCircuitSeconds,
+        onSkipGuidedCircuitPhase = vm::skipGuidedCircuitPhase,
+        onStopGuidedCircuit = vm::stopGuidedCircuit,
         onRequestFinish = vm::requestFinishWorkout,
         onConfirmFinishKeepTemplate = { vm.completeWorkout(updateMasterTemplate = false) },
         onConfirmFinishUpdateTemplate = { vm.completeWorkout(updateMasterTemplate = true) },
@@ -398,7 +408,8 @@ fun FitAppShell(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: TopLevelTab.TODAY.route
     val isFullScreenRoute = currentRoute == AppRoutes.RUN_DETAIL_PATTERN ||
-        currentRoute == AppRoutes.TEMPLATE_STUDIO
+        currentRoute == AppRoutes.TEMPLATE_STUDIO ||
+        currentRoute == AppRoutes.ACTIVE_WORKOUT
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -514,12 +525,7 @@ private fun FitBottomNavigationBar(
             NavigationBarItem(
                 selected = currentRoute == tab.route,
                 onClick = { onSelectTab(tab) },
-                icon = {
-                    Icon(
-                        imageVector = resolveTabIcon(tab),
-                        contentDescription = tab.label,
-                    )
-                },
+                icon = { TopLevelTabIcon(tab = tab) },
                 label = { Text(text = tab.label) },
                 modifier = Modifier.testTag("nav_${tab.route}"),
             )
@@ -528,17 +534,17 @@ private fun FitBottomNavigationBar(
 }
 
 /**
- * Maps each [TopLevelTab] to a deterministic icon included in `material-icons-core`.
+ * Renders the bespoke vector drawable or Material icon associated with [tab].
  *
  * @param tab Target [TopLevelTab] destination.
- * @return Corresponding [ImageVector] icon.
  */
-private fun resolveTabIcon(tab: TopLevelTab): ImageVector {
-    return when (tab) {
-        TopLevelTab.TODAY -> Icons.Default.Home
-        TopLevelTab.RUNS -> Icons.Default.PlayArrow
-        TopLevelTab.STRENGTH -> Icons.Default.Star
-        TopLevelTab.SETTINGS -> Icons.Default.Settings
+@Composable
+private fun TopLevelTabIcon(tab: TopLevelTab) {
+    when (tab) {
+        TopLevelTab.TODAY -> Icon(imageVector = Icons.Default.Home, contentDescription = tab.label)
+        TopLevelTab.RUNS -> Icon(painter = painterResource(R.drawable.ic_run_24), contentDescription = tab.label)
+        TopLevelTab.STRENGTH -> Icon(painter = painterResource(R.drawable.ic_dumbbell_24), contentDescription = tab.label)
+        TopLevelTab.SETTINGS -> Icon(imageVector = Icons.Default.Settings, contentDescription = tab.label)
     }
 }
 
@@ -667,6 +673,15 @@ private fun FitNavHost(
     coachCallbacks: ShellCoachCallbacks,
     modifier: Modifier = Modifier,
 ) {
+    val activeSessionId = coachCallbacks.strengthViewState.activeSession?.sessionId
+    var previousSessionId by rememberSaveable { mutableStateOf(activeSessionId) }
+    LaunchedEffect(activeSessionId) {
+        if (previousSessionId == null && activeSessionId != null) {
+            navigateToActiveWorkout(navController)
+        }
+        previousSessionId = activeSessionId
+    }
+
     NavHost(navController = navController, startDestination = TopLevelTab.TODAY.route, modifier = modifier) {
         composable(TopLevelTab.TODAY.route) {
             TodayDestination(navController, uiState.settings, runsUiState, coachCallbacks, onLaunchNrc, onSyncRuns)
@@ -685,6 +700,9 @@ private fun FitNavHost(
         }
         composable(AppRoutes.TEMPLATE_STUDIO) {
             TemplateStudioDestination(navController = navController, coachCallbacks = coachCallbacks)
+        }
+        composable(AppRoutes.ACTIVE_WORKOUT) {
+            ActiveWorkoutDestination(navController = navController, coachCallbacks = coachCallbacks)
         }
     }
 }
@@ -705,8 +723,15 @@ private fun StrengthDestination(
     val strengthState = coachCallbacks.strengthViewState
     val strengthContext = resolveActiveStrengthCoachContext(strengthState, settings.athleteProfileSummary)
     val coachState = coachCallbacks.coachUiState
-    val baseStudioCallbacks = coachCallbacks.strengthCallbacks.studioCallbacks
-    val navAwareCallbacks = coachCallbacks.strengthCallbacks.copy(
+    val baseCallbacks = coachCallbacks.strengthCallbacks
+    val baseStudioCallbacks = baseCallbacks.studioCallbacks
+    val navAwareCallbacks = baseCallbacks.copy(
+        onStartTemplate = { templateId ->
+            baseCallbacks.onStartTemplate(templateId)
+            if (strengthState.activeSession != null) {
+                navigateToActiveWorkout(navController)
+            }
+        },
         studioCallbacks = baseStudioCallbacks.copy(
             onOpenNewTemplate = {
                 baseStudioCallbacks.onOpenNewTemplate()
@@ -721,6 +746,7 @@ private fun StrengthDestination(
     StrengthHubScreen(
         viewState = strengthState,
         callbacks = navAwareCallbacks,
+        onResumeActiveWorkout = { navigateToActiveWorkout(navController) },
         coachContent = {
             WorkoutCoachCard(
                 context = strengthContext,
@@ -826,6 +852,34 @@ private fun SettingsDestination(
 }
 
 /**
+ * Hosts the full-screen [ActiveStrengthScreen] inside [FitNavHost] and pops cleanly back to
+ * [TopLevelTab.STRENGTH] whenever `activeSession` becomes `null` (completed or discarded).
+ *
+ * @param navController Active [NavHostController] managing active workout entry and exit pops.
+ * @param coachCallbacks [ShellCoachCallbacks] supplying `strengthViewState` and logger callbacks.
+ */
+@Composable
+private fun ActiveWorkoutDestination(
+    navController: NavHostController,
+    coachCallbacks: ShellCoachCallbacks,
+) {
+    val strengthState = coachCallbacks.strengthViewState
+    val activeSession = strengthState.activeSession
+    if (activeSession == null) {
+        LaunchedEffect(Unit) {
+            popFromActiveWorkout(navController)
+        }
+        return
+    }
+    ActiveStrengthScreen(
+        session = activeSession,
+        viewState = strengthState,
+        callbacks = coachCallbacks.strengthCallbacks,
+        onBack = { popFromActiveWorkout(navController) },
+    )
+}
+
+/**
  * Hosts the full-screen [TemplateStudioScreen] inside [FitNavHost] and returns cleanly to Strength
  * when closed or after saving clears `studioDraft`.
  *
@@ -900,8 +954,11 @@ private fun TodayDestination(
         hybridSummary = hybridSummary,
         nextRecommendedTemplate = nextRecommendedTemplate,
         onStartNextLift = { templateId ->
-            coachCallbacks.strengthCallbacks.onStartTemplate(templateId)
             navigateToTopLevelTab(navController, TopLevelTab.STRENGTH)
+            coachCallbacks.strengthCallbacks.onStartTemplate(templateId)
+            if (strengthState.activeSession != null) {
+                navigateToActiveWorkout(navController)
+            }
         },
         isSyncingRuns = runsUiState.isSyncing,
         onSyncRuns = onSyncRuns,
@@ -1121,6 +1178,32 @@ private fun navigateToRunDetail(
 ) {
     navController.navigate(AppRoutes.runDetail(sessionId)) {
         launchSingleTop = true
+    }
+}
+
+/**
+ * Navigates to the full-screen [AppRoutes.ACTIVE_WORKOUT] destination with single-top semantics.
+ *
+ * @param navController [NavHostController] executing the route push.
+ */
+private fun navigateToActiveWorkout(navController: NavHostController) {
+    if (navController.currentBackStackEntry?.destination?.route == AppRoutes.ACTIVE_WORKOUT) return
+    navController.navigate(AppRoutes.ACTIVE_WORKOUT) {
+        launchSingleTop = true
+    }
+}
+
+/**
+ * Pops back from [AppRoutes.ACTIVE_WORKOUT] when active, falling back to [TopLevelTab.STRENGTH]
+ * if no prior back-stack entry exists.
+ *
+ * @param navController [NavHostController] managing back-stack state.
+ */
+private fun popFromActiveWorkout(navController: NavHostController) {
+    if (navController.currentBackStackEntry?.destination?.route != AppRoutes.ACTIVE_WORKOUT) return
+    val popped = navController.popBackStack()
+    if (!popped) {
+        navigateToTopLevelTab(navController, TopLevelTab.STRENGTH)
     }
 }
 

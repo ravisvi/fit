@@ -7,6 +7,9 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ravi.fit.data.strength.StrengthRepository
 import com.ravi.fit.domain.strength.ActiveWorkoutSession
+import com.ravi.fit.domain.strength.CircuitPhase
+import com.ravi.fit.domain.strength.CircuitPlayerReducer
+import com.ravi.fit.domain.strength.CircuitPlayerState
 import com.ravi.fit.domain.strength.CompletedStrengthWorkoutSummary
 import com.ravi.fit.domain.strength.ExerciseDefinition
 import com.ravi.fit.domain.strength.MovementPattern
@@ -45,7 +48,9 @@ class StrengthViewModel(
     private val finishPromptFlow = MutableStateFlow(false)
     private val selectedCoachSessionIdFlow = MutableStateFlow<String?>(null)
     private val studioDraftFlow = MutableStateFlow<TemplateStudioDraft?>(null)
+    private val circuitPlayerFlow = MutableStateFlow(CircuitPlayerState())
     private var timerJob: Job? = null
+    private var circuitJob: Job? = null
 
     /** Combined stream of [StrengthHubViewState] observed by `StrengthHubScreen`. */
     val uiState: StateFlow<StrengthHubViewState> = combine(
@@ -62,6 +67,7 @@ class StrengthViewModel(
             finishPromptFlow,
             selectedCoachSessionIdFlow,
             studioDraftFlow,
+            circuitPlayerFlow,
             ::EphemeralUiSnapshot,
         ),
         ::assembleViewState,
@@ -107,6 +113,26 @@ class StrengthViewModel(
      */
     fun adjustRepsOrSeconds(setId: Long, delta: Int) {
         viewModelScope.launch { repository.adjustSetRepsOrSeconds(setId, delta) }
+    }
+
+    /**
+     * Sets an exact load in pounds on [setId] (supporting `2.5 lb` micro-loading and decimal entry).
+     *
+     * @param setId Target set primary key.
+     * @param weightLbs Exact weight in pounds.
+     */
+    fun setExactWeight(setId: Long, weightLbs: Double) {
+        viewModelScope.launch { repository.setExactWeight(setId, weightLbs) }
+    }
+
+    /**
+     * Sets an exact repetition count or timed duration in seconds on [setId].
+     *
+     * @param setId Target set primary key.
+     * @param repsOrSeconds Exact repetitions or seconds.
+     */
+    fun setExactRepsOrSeconds(setId: Long, repsOrSeconds: Int) {
+        viewModelScope.launch { repository.setExactRepsOrSeconds(setId, repsOrSeconds) }
     }
 
     /**
@@ -527,6 +553,94 @@ class StrengthViewModel(
     }
 
     /**
+     * Starts the guided auto-advancing timed-circuit player for the active circuit workout.
+     */
+    fun startGuidedCircuit() {
+        val session = uiState.value.activeSession ?: return
+        val started = CircuitPlayerReducer.start(session)
+        circuitPlayerFlow.value = started
+        if (started.isActive) {
+            launchCircuitTickerIfActive()
+        }
+    }
+
+    /**
+     * Pauses or resumes the running guided circuit countdown.
+     */
+    fun togglePauseGuidedCircuit() {
+        circuitPlayerFlow.update(CircuitPlayerReducer::togglePause)
+        val updated = circuitPlayerFlow.value
+        if (updated.isActive && !updated.isPaused && updated.phase != CircuitPhase.COMPLETED) {
+            launchCircuitTickerIfActive()
+        } else {
+            circuitJob?.cancel()
+        }
+    }
+
+    /**
+     * Adds [extraSeconds] (e.g., `+15s`) to the current guided circuit phase countdown.
+     *
+     * @param extraSeconds Additional seconds to add to the current phase.
+     */
+    fun addGuidedCircuitSeconds(extraSeconds: Int) {
+        circuitPlayerFlow.update { current -> CircuitPlayerReducer.addSeconds(current, extraSeconds) }
+    }
+
+    /**
+     * Immediately advances the guided circuit player to the next station, transition, or round.
+     */
+    fun skipGuidedCircuitPhase() {
+        val session = uiState.value.activeSession ?: return
+        val next = CircuitPlayerReducer.advancePhase(circuitPlayerFlow.value, session)
+        circuitPlayerFlow.value = next
+        if (next.phase == CircuitPhase.COMPLETED) {
+            circuitJob?.cancel()
+        }
+    }
+
+    /**
+     * Stops and resets the guided circuit player back to its idle state.
+     */
+    fun stopGuidedCircuit() {
+        circuitJob?.cancel()
+        circuitPlayerFlow.value = CircuitPlayerReducer.stop()
+    }
+
+    /**
+     * Advances the guided circuit countdown by one second, emitting a haptics-only buzz on every
+     * phase transition without requesting audio focus.
+     */
+    internal fun stepGuidedCircuitDownOneSecond() {
+        val session = uiState.value.activeSession ?: return
+        val outcome = CircuitPlayerReducer.stepOneSecond(circuitPlayerFlow.value, session)
+        circuitPlayerFlow.value = outcome.state
+        if (outcome.didTransitionPhase) {
+            hapticCueEmitter.triggerTimerCompletedBuzz()
+        }
+        if (!outcome.state.isActive || outcome.state.phase == CircuitPhase.COMPLETED) {
+            circuitJob?.cancel()
+        }
+    }
+
+    /**
+     * Launches the 1-second coroutine ticker driving the guided circuit player when active.
+     */
+    private fun launchCircuitTickerIfActive() {
+        circuitJob?.cancel()
+        if (tickDelayMillis <= 0L) return
+        circuitJob = viewModelScope.launch {
+            while (
+                circuitPlayerFlow.value.isActive &&
+                !circuitPlayerFlow.value.isPaused &&
+                circuitPlayerFlow.value.phase != CircuitPhase.COMPLETED
+            ) {
+                delay(tickDelayMillis)
+                stepGuidedCircuitDownOneSecond()
+            }
+        }
+    }
+
+    /**
      * Initiates workout completion: prompts Keep vs. Update Template if structural changes were
      * made mid-workout, or finishes immediately otherwise.
      */
@@ -556,6 +670,7 @@ class StrengthViewModel(
         val sessionId = uiState.value.activeSession?.sessionId ?: return
         finishPromptFlow.value = false
         skipTimer()
+        stopGuidedCircuit()
         viewModelScope.launch {
             val summary = repository.finishSession(sessionId, updateMasterTemplate)
             if (summary != null) {
@@ -571,6 +686,7 @@ class StrengthViewModel(
         val sessionId = uiState.value.activeSession?.sessionId ?: return
         finishPromptFlow.value = false
         skipTimer()
+        stopGuidedCircuit()
         viewModelScope.launch { repository.discardSession(sessionId) }
     }
 
@@ -602,6 +718,7 @@ class StrengthViewModel(
         showFinishTemplatePrompt = ephemeral.showFinishPrompt,
         selectedCoachSessionId = ephemeral.selectedCoachId ?: snapshot.completedSessions.firstOrNull()?.sessionId,
         studioDraft = ephemeral.studioDraft,
+        circuitPlayer = ephemeral.circuitPlayer,
     )
 
     /**
@@ -622,18 +739,20 @@ class StrengthViewModel(
     )
 
     /**
-     * Internal holder grouping the four ViewModel-local ephemeral UI flows inside `combine`.
+     * Internal holder grouping the five ViewModel-local ephemeral UI flows inside `combine`.
      *
      * @property restTimer Current haptics-only [RestTimerState].
      * @property showFinishPrompt Whether the structural-change finish prompt is visible.
      * @property selectedCoachId Optional focused completed session ID.
      * @property studioDraft Optional active [TemplateStudioDraft] inside Template Studio.
+     * @property circuitPlayer Current guided timed-circuit [CircuitPlayerState].
      */
     private data class EphemeralUiSnapshot(
         val restTimer: RestTimerState,
         val showFinishPrompt: Boolean,
         val selectedCoachId: String?,
         val studioDraft: TemplateStudioDraft?,
+        val circuitPlayer: CircuitPlayerState,
     )
 
     /**

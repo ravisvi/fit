@@ -14,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -31,8 +30,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.ravi.fit.R
 import com.ravi.fit.data.health.HealthConnectAvailability
 import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.health.HealthPermissionState
@@ -457,7 +458,7 @@ private fun StageHeroProgressCard(
 private fun BaseBuilderMilestoneCard(progress: BaseBuilderProgress) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -553,7 +554,7 @@ private fun computeMilestoneProgress(progress: BaseBuilderProgress): Float {
 private fun NrcPolarizationCard(summary: PolarizationSummary) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -655,7 +656,7 @@ private fun AerobicMetricTile(
 ) {
     Card(
         modifier = modifier,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -712,7 +713,7 @@ private fun FitbitSyncStatusCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("runs_hc_sync_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -807,7 +808,10 @@ private fun NrcLaunchpadCard(onLaunchNrc: () -> Unit) {
                     .defaultMinSize(minHeight = TouchTargetMinHeight)
                     .testTag("runs_open_nrc_button"),
             ) {
-                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null)
+                Icon(
+                    painter = painterResource(R.drawable.ic_open_external_24),
+                    contentDescription = null,
+                )
                 Spacer(modifier = Modifier.width(CompactSpacing))
                 Text(text = "Open NRC")
             }
@@ -916,7 +920,7 @@ private fun SyncErrorNoteCard(errorMessage: String) {
 private fun EmptySyncedRunsCard() {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -952,7 +956,7 @@ private fun SyncedRunSummaryCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("run_card_${run.sessionId}"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),

@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -38,14 +39,14 @@ private val CardPad = 16.dp
 private val InnerGap = 12.dp
 private val CompactGap = 4.dp
 private val InlineGap = 8.dp
+private val TouchTargetMinHeight = 48.dp
 private const val ROW_FILL_WEIGHT = 1f
 private const val PROFILE_MIN_LINES = 2
 private const val PROFILE_MAX_LINES = 4
 
 /**
- * Settings card managing the Cloud Gemini AI Performance Coach: hardware-encrypted `AndroidKeyStore`
- * API key vault (never uploaded to Git), model selector (`Gemini 2.5 Pro` vs. `Gemini 2.5 Flash`),
- * and persistent Athlete Profile & Goal Context.
+ * Settings card managing the Cloud Gemini AI Performance Coach: hardware-encrypted on-device
+ * API key vault, model selector, and persistent Athlete Profile & Goal Context.
  *
  * @param vaultStatus Non-sensitive [ApiKeyVaultStatus] describing key availability and masked tail.
  * @param activeModel Currently selected [GeminiCoachModel].
@@ -67,20 +68,34 @@ fun AiCoachSettingsCard(
     onSaveAthleteProfile: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var showKeyEditor by rememberSaveable(vaultStatus.isConfigured) {
+        mutableStateOf(!vaultStatus.isConfigured)
+    }
     Card(
         modifier = modifier.fillMaxWidth().testTag("ai_coach_settings_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardPad),
             verticalArrangement = Arrangement.spacedBy(InnerGap),
         ) {
             AiCoachVaultHeader(vaultStatus = vaultStatus)
-            ApiKeyEntrySection(
-                vaultStatus = vaultStatus,
-                onSaveApiKey = onSaveApiKey,
-                onClearApiKey = onClearApiKey,
-            )
+            if (vaultStatus.isConfigured && !showKeyEditor) {
+                ConfiguredApiKeyActionsRow(
+                    showClear = vaultStatus.source == ApiKeySource.ENCRYPTED_ON_DEVICE,
+                    onOpenEditor = { showKeyEditor = true },
+                    onClearClick = onClearApiKey,
+                )
+            } else {
+                ApiKeyEntrySection(
+                    vaultStatus = vaultStatus,
+                    onSaveApiKey = { rawKey ->
+                        onSaveApiKey(rawKey)
+                        showKeyEditor = false
+                    },
+                    onClearApiKey = onClearApiKey,
+                )
+            }
             HorizontalDivider()
             CoachModelSelectorSection(
                 activeModel = activeModel,
@@ -96,7 +111,47 @@ fun AiCoachSettingsCard(
 }
 
 /**
- * Header displaying the AI Coach title and hardware-encrypted `AndroidKeyStore` security status.
+ * Compact configured-state action row revealing `"Change Key"` and optional `"Clear"` without
+ * cluttering Settings with an empty password field once a Gemini API key is already active.
+ *
+ * @param showClear Whether an encrypted on-device key is present and can be cleared.
+ * @param onOpenEditor Callback expanding [ApiKeyEntrySection].
+ * @param onClearClick Callback removing the stored on-device API key.
+ */
+@Composable
+private fun ConfiguredApiKeyActionsRow(
+    showClear: Boolean,
+    onOpenEditor: () -> Unit,
+    onClearClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(InlineGap),
+    ) {
+        OutlinedButton(
+            onClick = onOpenEditor,
+            modifier = Modifier
+                .weight(ROW_FILL_WEIGHT)
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("toggle_api_key_editor_button"),
+        ) {
+            Text(text = "Change Key")
+        }
+        if (showClear) {
+            OutlinedButton(
+                onClick = onClearClick,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("clear_gemini_key_button"),
+            ) {
+                Text(text = "Clear")
+            }
+        }
+    }
+}
+
+/**
+ * Header displaying the AI Coach title and plain-language on-device API key status.
  *
  * @param vaultStatus Current [ApiKeyVaultStatus] snapshot.
  */
@@ -104,11 +159,11 @@ fun AiCoachSettingsCard(
 private fun AiCoachVaultHeader(vaultStatus: ApiKeyVaultStatus) {
     val statusText = when (vaultStatus.source) {
         ApiKeySource.ENCRYPTED_ON_DEVICE ->
-            "Key active (${vaultStatus.maskedTail}) • Encrypted in AndroidKeyStore (noBackupFilesDir)"
+            "API key active (${vaultStatus.maskedTail}) • Encrypted on device"
         ApiKeySource.LOCAL_BUILD_CONFIG ->
-            "Key active (${vaultStatus.maskedTail}) • Loaded from gitignored local.properties"
+            "API key active (${vaultStatus.maskedTail}) • Local developer key"
         ApiKeySource.NOT_CONFIGURED ->
-            "No API key configured yet • Stored strictly on-device, never committed to Git"
+            "No API key configured • Stored privately on device"
     }
     Column(verticalArrangement = Arrangement.spacedBy(CompactGap)) {
         Row(
@@ -194,14 +249,19 @@ private fun ApiKeyActionButtonsRow(
         Button(
             onClick = onSaveClick,
             enabled = canSave,
-            modifier = Modifier.weight(ROW_FILL_WEIGHT).testTag("save_gemini_key_button"),
+            modifier = Modifier
+                .weight(ROW_FILL_WEIGHT)
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("save_gemini_key_button"),
         ) {
             Text(text = "Save Encrypted Key")
         }
         if (showClear) {
             OutlinedButton(
                 onClick = onClearClick,
-                modifier = Modifier.testTag("clear_gemini_key_button"),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("clear_gemini_key_button"),
             ) {
                 Text(text = "Clear")
             }

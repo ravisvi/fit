@@ -17,6 +17,10 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.printToString
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.ravi.fit.data.ai.ApiKeyVault
@@ -94,11 +98,17 @@ class Phase5StrengthUiAndScreenshotTest {
     /** In-memory Room [FitDatabase] closed deterministically after each test. */
     private var activeDatabase: FitDatabase? = null
 
+    /** [ViewModelStore] cleared before closing [activeDatabase] so `viewModelScope` cancels cleanly. */
+    private var activeViewModelStore: ViewModelStore? = null
+
     /**
-     * Releases the active in-memory [FitDatabase] and resets captured view references after each test.
+     * Cancels active ViewModels, drains the main looper, and releases the in-memory [FitDatabase].
      */
     @After
     fun tearDown() {
+        activeViewModelStore?.clear()
+        activeViewModelStore = null
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         activeDatabase?.close()
         activeDatabase = null
         hostView = null
@@ -199,8 +209,8 @@ class Phase5StrengthUiAndScreenshotTest {
             activeExerciseGroup(fixture, FIRST_EXERCISE_ORDER).sets.size == EXPECTED_UPDATED_SQUAT_SETS &&
                 fixture.strengthViewModel.uiState.value.activeSession?.hasStructuralChanges == true
         }
-        composeRule.onNodeWithTag("active_rest_timer_banner").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("rir_zero_hint_$FIRST_EXERCISE_ORDER").assertIsDisplayed()
+        composeRule.onNodeWithTag("active_rest_timer_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("rir_zero_hint_$FIRST_EXERCISE_ORDER").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText(EARLY_RIR_ZERO_SNIPPET, substring = true).assertIsDisplayed()
         capturePixelScreenshot(SHOT_02_ACTIVE_SQUAT_RIR0_TIMER_LIGHT)
     }
@@ -436,18 +446,41 @@ class Phase5StrengthUiAndScreenshotTest {
             .allowMainThreadQueries()
             .build()
         activeDatabase = database
+        val store = ViewModelStore()
+        activeViewModelStore = store
         var clockMillis = INITIAL_EPOCH_MILLIS
         val settingsRepository = InMemoryPhase5SettingsRepository()
         val apiKeyVault = InMemoryApiKeyVault(initialKey = FAKE_VAULT_API_KEY)
-        val settingsViewModel = createGrantedSettingsViewModel(settingsRepository, apiKeyVault)
+        val settingsViewModel = ViewModelProvider(
+            store,
+            viewModelFactory {
+                initializer {
+                    createGrantedSettingsViewModel(settingsRepository, apiKeyVault)
+                }
+            },
+        )[SettingsViewModel::class.java]
         val hcStrengthGateway = RecordingStrengthGateway()
         val hapticEmitter = RecordingHapticCueEmitter()
-        val strengthViewModel = createStrengthViewModel(database, hcStrengthGateway, hapticEmitter) { clockMillis }
+        val strengthViewModel = ViewModelProvider(
+            store,
+            viewModelFactory {
+                initializer {
+                    createStrengthViewModel(database, hcStrengthGateway, hapticEmitter) { clockMillis }
+                }
+            },
+        )[StrengthViewModel::class.java]
         val coachTransport = FakeStrengthCoachHttpTransport()
-        val coachViewModel = createCoachViewModel(database, settingsRepository, apiKeyVault, coachTransport) {
-            clockMillis += MILLIS_PER_SECOND
-            clockMillis
-        }
+        val coachViewModel = ViewModelProvider(
+            store,
+            viewModelFactory {
+                initializer {
+                    createCoachViewModel(database, settingsRepository, apiKeyVault, coachTransport) {
+                        clockMillis += MILLIS_PER_SECOND
+                        clockMillis
+                    }
+                }
+            },
+        )[CoachViewModel::class.java]
         return Phase5UiFixture(
             settingsViewModel = settingsViewModel,
             strengthViewModel = strengthViewModel,

@@ -77,6 +77,22 @@ interface StrengthRepository {
     suspend fun adjustSetRepsOrSeconds(setId: Long, delta: Int)
 
     /**
+     * Sets an exact external load in pounds on [setId], clamped to `>= 0.0` and rounded to `0.1` lb.
+     *
+     * @param setId Target set primary key.
+     * @param weightLbs Exact external load in pounds.
+     */
+    suspend fun setExactWeight(setId: Long, weightLbs: Double) {}
+
+    /**
+     * Sets an exact repetition count or timed duration in seconds on [setId], clamped to `>= 1`.
+     *
+     * @param setId Target set primary key.
+     * @param repsOrSeconds Exact repetition count or duration in seconds.
+     */
+    suspend fun setExactRepsOrSeconds(setId: Long, repsOrSeconds: Int) {}
+
+    /**
      * Records or clears Reps-in-Reserve (`0..4`) on [setId].
      *
      * @param setId Target set primary key.
@@ -337,6 +353,36 @@ class OfflineFirstStrengthRepository(
         val existing = strengthDao.getSetById(setId) ?: return
         val updatedCount = (existing.repsOrSeconds + delta).coerceAtLeast(MIN_REPS_OR_SECONDS)
         strengthDao.upsertSet(existing.copy(repsOrSeconds = updatedCount))
+    }
+
+    /**
+     * Sets exact `weightLbs` on [setId], clamped to `>= 0.0` and rounded to `0.1` lb precision.
+     *
+     * @param setId Set primary key.
+     * @param weightLbs Exact external load in pounds.
+     */
+    override suspend fun setExactWeight(
+        setId: Long,
+        weightLbs: Double,
+    ) {
+        if (!weightLbs.isFinite()) return
+        val clamped = weightLbs.coerceAtLeast(MIN_WEIGHT_LBS)
+        val rounded = round(clamped * EXACT_WEIGHT_PRECISION_FACTOR) / EXACT_WEIGHT_PRECISION_FACTOR
+        strengthDao.updateSetWeight(setId, rounded)
+    }
+
+    /**
+     * Sets exact `repsOrSeconds` on [setId], clamped to `>= 1`.
+     *
+     * @param setId Set primary key.
+     * @param repsOrSeconds Exact repetition count or duration in seconds.
+     */
+    override suspend fun setExactRepsOrSeconds(
+        setId: Long,
+        repsOrSeconds: Int,
+    ) {
+        val clamped = repsOrSeconds.coerceAtLeast(MIN_REPS_OR_SECONDS)
+        strengthDao.updateSetRepsOrSeconds(setId, clamped)
     }
 
     /**
@@ -973,6 +1019,8 @@ class OfflineFirstStrengthRepository(
     ): ActiveWorkoutSession {
         val sessionSets = allSets.filter { set -> set.sessionId == activeEntity.sessionId }
         val groups = buildSessionGroupsWithDaoGhosts(activeEntity.sessionId, sessionSets)
+        val roundsCount = strengthDao.getTemplateById(activeEntity.sourceTemplateId)?.roundsCount
+            ?: if (activeEntity.isTimedCircuit) DEFAULT_CIRCUIT_ROUNDS else DEFAULT_TEMPLATE_ROUNDS
         return ActiveWorkoutSession(
             sessionId = activeEntity.sessionId,
             sourceTemplateId = activeEntity.sourceTemplateId,
@@ -985,6 +1033,7 @@ class OfflineFirstStrengthRepository(
             hasStructuralChanges = activeEntity.hasStructuralChanges,
             notes = activeEntity.notes,
             exerciseGroups = groups,
+            roundsCount = roundsCount,
         )
     }
 
@@ -1167,21 +1216,25 @@ class OfflineFirstStrengthRepository(
      *
      * @param entity Persisted set row.
      */
-    private fun toLoggedStrengthSet(entity: SessionSetEntity): LoggedStrengthSet = LoggedStrengthSet(
-        setId = entity.setId,
-        setNumber = entity.setNumber,
-        setType = SetType.fromStoredName(entity.setType),
-        weightLbs = entity.weightLbs,
-        repsOrSeconds = entity.repsOrSeconds,
-        isTimedSet = entity.isTimedSet,
-        rir = entity.rir,
-        isCompleted = entity.isCompleted,
-        estimatedOneRepMaxLbs = StrengthMetrics.computeEpleyOneRepMaxLbs(
+    private fun toLoggedStrengthSet(entity: SessionSetEntity): LoggedStrengthSet {
+        val resolvedSetType = SetType.fromStoredName(entity.setType)
+        return LoggedStrengthSet(
+            setId = entity.setId,
+            setNumber = entity.setNumber,
+            setType = resolvedSetType,
             weightLbs = entity.weightLbs,
             repsOrSeconds = entity.repsOrSeconds,
             isTimedSet = entity.isTimedSet,
-        ),
-    )
+            rir = entity.rir,
+            isCompleted = entity.isCompleted,
+            estimatedOneRepMaxLbs = StrengthMetrics.computeEpleyOneRepMaxLbs(
+                weightLbs = entity.weightLbs,
+                repsOrSeconds = entity.repsOrSeconds,
+                isTimedSet = entity.isTimedSet,
+                setType = resolvedSetType,
+            ),
+        )
+    }
 
     /**
      * Formats a [SessionSetEntity] into a ghost performance reference label.
@@ -1290,6 +1343,7 @@ class OfflineFirstStrengthRepository(
         private const val AUTO_GENERATE_SET_ID: Long = 0L
         private const val MIN_WEIGHT_LBS: Double = 0.0
         private const val WEIGHT_PRECISION_FACTOR: Double = 100.0
+        private const val EXACT_WEIGHT_PRECISION_FACTOR: Double = 10.0
         private const val MIN_SET_COUNT: Int = 1
         private const val MIN_REPS_OR_SECONDS: Int = 1
         private const val FIRST_SET_NUMBER: Int = 1
@@ -1306,6 +1360,7 @@ class OfflineFirstStrengthRepository(
         private const val DEFAULT_SWAPPED_REPS: Int = 10
         private const val DEFAULT_TIMED_HOLD_SECONDS: Int = 45
         private const val DEFAULT_TEMPLATE_ROUNDS: Int = 1
+        private const val DEFAULT_CIRCUIT_ROUNDS: Int = 3
         private const val DEFAULT_TEMPLATE_FOCUS_BADGE: String = "Custom Strength"
     }
 }

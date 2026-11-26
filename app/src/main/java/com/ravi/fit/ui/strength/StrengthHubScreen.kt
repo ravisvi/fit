@@ -14,7 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -29,9 +28,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.ravi.fit.R
 import com.ravi.fit.domain.aerobic.RunFormatters
+import com.ravi.fit.domain.strength.ActiveWorkoutSession
 import com.ravi.fit.domain.strength.CompletedStrengthWorkoutSummary
 import com.ravi.fit.domain.strength.StrengthHubViewState
 import com.ravi.fit.domain.strength.WorkoutTemplate
@@ -98,6 +100,9 @@ private const val TEMPLATE_REORDER_STEP = 1
 /** Single-line constraint preventing management button labels from wrapping on `411dp`. */
 private const val SINGLE_LINE = 1
 
+/** Single completed-set count threshold used for singular vs. plural grammar. */
+private const val SINGLE_SET_COUNT = 1
+
 /** Pixel phone viewport width in dp used by Compose Previews. */
 private const val PREVIEW_WIDTH_DP = 411
 
@@ -149,13 +154,14 @@ private val DefaultStrengthRoutines: List<StrengthRoutineSummary> = listOf(
 )
 
 /**
- * Phase 5 (`V0-05`) Strength & Timed-Circuit Hub rendering either the live mutable
- * [ActiveStrengthWorkoutCard] or reusable [WorkoutTemplate] cards, recent completed workout
- * summaries, and the unified Cloud Gemini Strength AI Coach slot.
+ * Phase 5–7 (`V0-05..V0-07`) Strength & Timed-Circuit Hub rendering a resume banner when a live
+ * workout is in progress, reusable [WorkoutTemplate] cards, archived routines, recent completed
+ * workout summaries, and the unified Cloud Gemini Strength AI Coach slot.
  *
- * @param viewState Unidirectional [StrengthHubViewState] driving templates, active logger, and history.
+ * @param viewState Unidirectional [StrengthHubViewState] driving templates, active session status, and history.
  * @param callbacks [StrengthLoggerCallbacks] dispatching logger, timer, template, and coach actions.
  * @param coachContent Optional composable slot rendering the unified Strength AI Coach card.
+ * @param onResumeActiveWorkout Callback opening the full-screen active workout route when resuming.
  * @param modifier Optional [Modifier] applied to the scrollable root container.
  */
 @Composable
@@ -163,6 +169,7 @@ fun StrengthHubScreen(
     viewState: StrengthHubViewState = StrengthHubViewState(),
     callbacks: StrengthLoggerCallbacks = StrengthLoggerCallbacks(),
     coachContent: (@Composable () -> Unit)? = null,
+    onResumeActiveWorkout: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -174,7 +181,11 @@ fun StrengthHubScreen(
         verticalArrangement = Arrangement.spacedBy(CardSpacing),
     ) {
         StrengthHubHeader()
-        StrengthPrimaryContent(viewState = viewState, callbacks = callbacks)
+        StrengthPrimaryContent(
+            viewState = viewState,
+            callbacks = callbacks,
+            onResumeActiveWorkout = onResumeActiveWorkout,
+        )
         if (viewState.completedSessions.isNotEmpty()) {
             CompletedStrengthSessionsSection(
                 sessions = viewState.completedSessions,
@@ -188,26 +199,24 @@ fun StrengthHubScreen(
 }
 
 /**
- * Renders either the active mutable workout logger or the reusable workout templates list and
- * optional archived routines drawer.
+ * Renders the optional [ResumeActiveWorkoutCard] above reusable workout templates and the
+ * archived routines drawer.
  *
  * @param viewState Current [StrengthHubViewState] snapshot.
  * @param callbacks [StrengthLoggerCallbacks] forwarding logger, studio, and template actions.
+ * @param onResumeActiveWorkout Callback opening the full-screen active workout route.
  */
 @Composable
 private fun StrengthPrimaryContent(
     viewState: StrengthHubViewState,
     callbacks: StrengthLoggerCallbacks,
+    onResumeActiveWorkout: () -> Unit,
 ) {
-    if (viewState.activeSession != null) {
-        ActiveStrengthWorkoutCard(
-            session = viewState.activeSession,
-            restTimer = viewState.restTimer,
-            availableExercises = viewState.exercises,
-            showFinishTemplatePrompt = viewState.showFinishTemplatePrompt,
-            callbacks = callbacks,
+    viewState.activeSession?.let { activeSession ->
+        ResumeActiveWorkoutCard(
+            session = activeSession,
+            onResume = onResumeActiveWorkout,
         )
-        return
     }
     StrengthTemplatesSection(
         templates = viewState.templates,
@@ -219,6 +228,51 @@ private fun StrengthPrimaryContent(
             archivedTemplates = viewState.archivedTemplates,
             onRestoreTemplate = callbacks.studioCallbacks.onRestoreTemplate,
         )
+    }
+}
+
+/**
+ * High-emphasis card shown at the top of [StrengthHubScreen] when an active workout has been
+ * minimized, offering a 1-tap `"Resume Workout"` shortcut back into the full-screen logger.
+ *
+ * @param session Currently active [ActiveWorkoutSession] running in the background.
+ * @param onResume Callback navigating back to the full-screen active workout route.
+ */
+@Composable
+private fun ResumeActiveWorkoutCard(
+    session: ActiveWorkoutSession,
+    onResume: () -> Unit,
+) {
+    val totalSets = session.exerciseGroups.sumOf { group -> group.sets.size }
+    val completedSets = session.exerciseGroups.sumOf { group ->
+        group.sets.count { set -> set.isCompleted }
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("resume_active_workout_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column(modifier = Modifier.padding(CardPadding), verticalArrangement = Arrangement.spacedBy(CardInnerSpacing)) {
+            RoutineFocusBadge(focusBadge = "Workout in Progress")
+            Text(
+                text = session.title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "$completedSets of $totalSets sets logged",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = onResume,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("resume_active_workout_button"),
+            ) {
+                Text(text = "Resume Workout")
+            }
+        }
     }
 }
 
@@ -242,7 +296,7 @@ private fun StrengthHubHeader() {
 }
 
 /**
- * Renders the `"+ New Template"` entry CTA followed by Room-backed [WorkoutTemplate] cards
+ * Renders the `"+ New Template"` entry CTA followed by saved [WorkoutTemplate] cards
  * (or [DefaultStrengthRoutines] fallback when [templates] is empty).
  *
  * @param templates Master [WorkoutTemplate] list loaded from persistence.
@@ -302,7 +356,7 @@ private fun WorkoutTemplateCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().testTag("template_card_${template.templateId}"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(modifier = Modifier.padding(CardPadding), verticalArrangement = Arrangement.spacedBy(CardInnerSpacing)) {
             RoutineFocusBadge(focusBadge = template.focusBadge)
@@ -320,7 +374,10 @@ private fun WorkoutTemplateCard(
             )
             Button(
                 onClick = { onStartTemplate(template.templateId) },
-                modifier = Modifier.fillMaxWidth().testTag("start_template_${template.templateId}"),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("start_template_${template.templateId}"),
             ) {
                 Text(text = "Start Workout")
             }
@@ -429,7 +486,7 @@ private fun ArchivedTemplateCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(CardPadding),
@@ -464,7 +521,7 @@ private fun formatTemplateMovementsSummary(template: WorkoutTemplate): String =
     }
 
 /**
- * Leading star icon paired with a strength routine or template [title].
+ * Leading dumbbell icon paired with a strength routine or template [title].
  *
  * @param title Display name of the routine or template.
  */
@@ -475,7 +532,7 @@ private fun RoutineTitleRow(title: String) {
         horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
     ) {
         Icon(
-            imageVector = Icons.Default.Star,
+            painter = painterResource(R.drawable.ic_dumbbell_24),
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
         )
@@ -536,7 +593,7 @@ private fun CompletedStrengthSessionCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().testTag("completed_session_${summary.sessionId}"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(modifier = Modifier.padding(CardPadding), verticalArrangement = Arrangement.spacedBy(HeaderTextSpacing)) {
             CompletedSessionMainRow(
@@ -568,7 +625,8 @@ private fun CompletedSessionMainRow(
     isSelectedForCoach: Boolean,
     onSelectForCoach: (String) -> Unit,
 ) {
-    val metricsLabel = "${summary.completedSetCount} sets • ${summary.totalVolumeLbs.roundToInt()} lb • " +
+    val setWord = if (summary.completedSetCount == SINGLE_SET_COUNT) "set" else "sets"
+    val metricsLabel = "${summary.completedSetCount} $setWord • ${summary.totalVolumeLbs.roundToInt()} lb • " +
         RunFormatters.formatDuration(summary.durationSeconds)
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -604,19 +662,23 @@ private fun CoachReviewButton(
         Button(
             onClick = { onSelect(sessionId) },
             contentPadding = buttonPadding,
-            modifier = Modifier.testTag("coach_select_$sessionId"),
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("coach_select_$sessionId"),
         ) { Text(text = "Coach Review", style = MaterialTheme.typography.labelMedium) }
     } else {
         OutlinedButton(
             onClick = { onSelect(sessionId) },
             contentPadding = buttonPadding,
-            modifier = Modifier.testTag("coach_select_$sessionId"),
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("coach_select_$sessionId"),
         ) { Text(text = "Coach Review", style = MaterialTheme.typography.labelMedium) }
     }
 }
 
 /**
- * Material 3 card presenting a static fallback [StrengthRoutineSummary] when no Room templates are supplied.
+ * Material 3 card presenting a static fallback [StrengthRoutineSummary] when no saved templates are supplied.
  *
  * @param routine Routine metadata and movement summary to render.
  */
@@ -624,7 +686,7 @@ private fun CoachReviewButton(
 private fun StrengthRoutineCard(routine: StrengthRoutineSummary) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -672,7 +734,7 @@ private fun RoutineFocusBadge(focusBadge: String) {
 private fun StrengthAutoregulationBanner() {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Row(
             modifier = Modifier.padding(CardPadding),
@@ -682,13 +744,13 @@ private fun StrengthAutoregulationBanner() {
             Icon(
                 imageVector = Icons.Default.Info,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
                 text = "Live session cloning, RIR 0–4 autoregulation, movement swaps, and Health Connect " +
                     "writes — strictly zero audio focus.",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

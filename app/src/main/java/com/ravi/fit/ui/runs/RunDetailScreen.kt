@@ -1,18 +1,21 @@
 package com.ravi.fit.ui.runs
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,9 +26,12 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,17 +44,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.ravi.fit.R
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.domain.aerobic.AnalyzedRun
 import com.ravi.fit.domain.aerobic.CardiacDriftResult
@@ -60,6 +72,7 @@ import com.ravi.fit.domain.aerobic.ZoneBreakdown
 import com.ravi.fit.ui.theme.FitTheme
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /** Outer padding around the scrollable Run Detail screen. */
 private val ScreenPadding = 16.dp
@@ -99,6 +112,12 @@ private val PillVerticalPadding = 8.dp
 
 /** Compact vertical padding inside run-walk durability status pills. */
 private val CompactPillVerticalPadding = 4.dp
+
+/** Minimum accessible touch target height for interactive chips and buttons. */
+private val TouchTargetMinHeight = 48.dp
+
+/** Initial scroll Y offset for the optional AI Coach card before layout completes. */
+private const val INITIAL_COACH_OFFSET_Y = 0
 
 /** Equal flex weight for columns sharing a horizontal row. */
 private const val EQUAL_COLUMN_WEIGHT = 1f
@@ -358,17 +377,35 @@ fun RunDetailScreen(
     modifier: Modifier = Modifier,
     coachContent: (@Composable () -> Unit)? = null,
 ) {
+    val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    var coachSectionOffsetY by remember { mutableIntStateOf(INITIAL_COACH_OFFSET_Y) }
+    var selectedTag by rememberSaveable(run.sessionId, run.runTag) { mutableStateOf(run.runTag) }
+    var notesDraft by rememberSaveable(run.sessionId, run.notes) { mutableStateOf(run.notes) }
     Column(
         modifier = modifier
             .fillMaxSize()
             .imePadding()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(ScreenPadding)
             .testTag("run_detail_scroll_column"),
         verticalArrangement = Arrangement.spacedBy(SectionSpacing),
     ) {
         RunDetailHeader(run = run, onBackClick = onBackClick)
         RunScorecardOverviewCard(run = run)
+        RunDetailQuickActionsRow(
+            selectedTag = selectedTag,
+            showJumpToCoach = coachContent != null,
+            onSelectTag = { tag ->
+                selectedTag = tag
+                onSaveAnnotation(tag, notesDraft)
+            },
+            onJumpToCoach = {
+                coroutineScope.launch {
+                    scrollState.animateScrollTo(coachSectionOffsetY)
+                }
+            },
+        )
         Zone2BreakdownCard(run = run, settings = settings)
         AerobicDecouplingCard(run = run)
         if (run.runWalkDurability != null) {
@@ -377,11 +414,78 @@ fun RunDetailScreen(
         if (run.splits.isNotEmpty()) {
             PerKilometerSplitsCard(splits = run.splits)
         }
-        coachContent?.invoke()
+        if (coachContent != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        coachSectionOffsetY = coords.positionInParent().y.roundToInt()
+                    },
+            ) {
+                coachContent()
+            }
+        }
         RunClassificationAndNotesCard(
             run = run,
             onSaveAnnotation = onSaveAnnotation,
+            selectedTag = selectedTag,
+            onSelectedTagChange = { updatedTag -> selectedTag = updatedTag },
+            notesDraft = notesDraft,
+            onNotesDraftChange = { updatedNotes -> notesDraft = updatedNotes },
         )
+    }
+}
+
+/**
+ * Compact 1-row quick actions strip below [RunScorecardOverviewCard] offering an optional
+ * `"Ask Coach"` smooth-scroll chip and 1-tap [RunTag] classification chips.
+ *
+ * @param selectedTag Currently active [RunTag] shared with [RunClassificationAndNotesCard].
+ * @param showJumpToCoach Whether the optional AI Coach card is present below splits.
+ * @param onSelectTag Callback invoked immediately when a quick [RunTag] chip is tapped.
+ * @param onJumpToCoach Callback invoked when `"Ask Coach"` is tapped to scroll to the coach card.
+ */
+@Composable
+private fun RunDetailQuickActionsRow(
+    selectedTag: RunTag,
+    showJumpToCoach: Boolean,
+    onSelectTag: (RunTag) -> Unit,
+    onJumpToCoach: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .testTag("run_detail_quick_actions_row"),
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showJumpToCoach) {
+            AssistChip(
+                onClick = onJumpToCoach,
+                label = { Text(text = "Ask Coach") },
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_coach_sparkle_24),
+                        contentDescription = null,
+                        modifier = Modifier.size(AssistChipDefaults.IconSize),
+                    )
+                },
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("jump_to_coach_chip"),
+            )
+        }
+        RunTag.entries.forEach { tag ->
+            FilterChip(
+                selected = tag == selectedTag,
+                onClick = { onSelectTag(tag) },
+                label = { Text(text = tag.displayLabel) },
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("quick_run_tag_${tag.name}"),
+            )
+        }
     }
 }
 
@@ -571,7 +675,7 @@ fun Zone2BreakdownCard(
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -751,7 +855,7 @@ fun AerobicDecouplingCard(
     val drift = run.cardiacDrift
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -912,7 +1016,7 @@ fun RunWalkDurabilityCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("run_walk_durability_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -1083,7 +1187,7 @@ fun PerKilometerSplitsCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("run_splits_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -1218,35 +1322,47 @@ private fun formatSplitLabel(split: KilometerSplit): String {
  * @param run [AnalyzedRun] providing initial [AnalyzedRun.runTag] and [AnalyzedRun.notes] state.
  * @param onSaveAnnotation Callback invoked when a [RunTag] is selected or `"Save Notes"` is tapped.
  * @param modifier Optional [Modifier] applied to the card container.
+ * @param selectedTag Optional lifted [RunTag] selection shared with the quick-actions strip.
+ * @param onSelectedTagChange Optional callback updating lifted [selectedTag] state.
+ * @param notesDraft Optional lifted notes text draft shared across the screen.
+ * @param onNotesDraftChange Optional callback updating lifted [notesDraft] state.
  */
 @Composable
 fun RunClassificationAndNotesCard(
     run: AnalyzedRun,
     onSaveAnnotation: (RunTag, String) -> Unit,
     modifier: Modifier = Modifier,
+    selectedTag: RunTag? = null,
+    onSelectedTagChange: ((RunTag) -> Unit)? = null,
+    notesDraft: String? = null,
+    onNotesDraftChange: ((String) -> Unit)? = null,
 ) {
     val focusManager = LocalFocusManager.current
-    var selectedTag by rememberSaveable(run.sessionId, run.runTag) { mutableStateOf(run.runTag) }
-    var notesDraft by rememberSaveable(run.sessionId, run.notes) { mutableStateOf(run.notes) }
+    var internalSelectedTag by rememberSaveable(run.sessionId, run.runTag) { mutableStateOf(run.runTag) }
+    var internalNotesDraft by rememberSaveable(run.sessionId, run.notes) { mutableStateOf(run.notes) }
     var saveClickCount by rememberSaveable(run.sessionId) { mutableIntStateOf(INITIAL_SAVE_CLICK_COUNT) }
-    val feedback = resolveNotesSaveFeedback(run, selectedTag, notesDraft, saveClickCount)
+    val activeTag = selectedTag ?: internalSelectedTag
+    val activeNotes = notesDraft ?: internalNotesDraft
+    val feedback = resolveNotesSaveFeedback(run, activeTag, activeNotes, saveClickCount)
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         RunClassificationCardContent(
-            selectedTag = selectedTag,
-            notesDraft = notesDraft,
+            selectedTag = activeTag,
+            notesDraft = activeNotes,
             feedback = feedback,
             onSelectTag = { tag ->
-                selectedTag = tag
-                onSaveAnnotation(tag, notesDraft)
+                onSelectedTagChange?.invoke(tag) ?: run { internalSelectedTag = tag }
+                onSaveAnnotation(tag, activeNotes)
             },
-            onNotesChange = { updated -> notesDraft = updated },
+            onNotesChange = { updated ->
+                onNotesDraftChange?.invoke(updated) ?: run { internalNotesDraft = updated }
+            },
             onSaveClick = {
                 focusManager.clearFocus()
                 saveClickCount += 1
-                onSaveAnnotation(selectedTag, notesDraft)
+                onSaveAnnotation(activeTag, activeNotes)
             },
         )
     }

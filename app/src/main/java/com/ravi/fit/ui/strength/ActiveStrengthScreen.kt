@@ -1,0 +1,329 @@
+package com.ravi.fit.ui.strength
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.ravi.fit.domain.aerobic.RunFormatters
+import com.ravi.fit.domain.strength.ActiveExerciseGroup
+import com.ravi.fit.domain.strength.ActiveWorkoutSession
+import com.ravi.fit.domain.strength.LoggedStrengthSet
+import com.ravi.fit.domain.strength.MovementPattern
+import com.ravi.fit.domain.strength.RestTimerState
+import com.ravi.fit.domain.strength.SetType
+import com.ravi.fit.domain.strength.StrengthHubViewState
+import com.ravi.fit.domain.strength.StrengthMetrics
+import com.ravi.fit.ui.theme.FitTheme
+import kotlinx.coroutines.delay
+
+/** Outer padding inside the scrollable body of [ActiveStrengthScreen]. */
+private val ScreenPadding = 16.dp
+
+/** Horizontal padding inside the sticky top header bar. */
+private val TopBarHorizontalPadding = 8.dp
+
+/** Vertical padding inside the sticky top header bar. */
+private val TopBarVerticalPadding = 8.dp
+
+/** Tonal elevation separating the sticky top bar from scrollable exercises. */
+private val TopBarElevation = 2.dp
+
+/** Horizontal gap between top bar controls and titles. */
+private val TopBarGap = 8.dp
+
+/** Corner radius for the elapsed workout duration badge. */
+private val ElapsedBadgeCornerRadius = 10.dp
+
+/** Horizontal padding inside the elapsed workout duration badge. */
+private val ElapsedBadgeHorizontalPadding = 8.dp
+
+/** Vertical padding inside the elapsed workout duration badge. */
+private val ElapsedBadgeVerticalPadding = 2.dp
+
+/** Vertical padding around the sticky pinned rest timer bar. */
+private val StickyTimerVerticalPadding = 8.dp
+
+/** Minimum touch height and width (`48.dp`) for sticky top bar actions. */
+private val TouchTargetMinSize = 48.dp
+
+private const val FULL_WEIGHT = 1f
+private const val SINGLE_LINE = 1
+private const val MILLIS_PER_SECOND = 1_000L
+private const val ZERO_SECONDS = 0L
+private const val TICK_DELAY_MILLIS = 1_000L
+private const val PREVIEW_WIDTH_DP = 411
+private const val PREVIEW_HEIGHT_DP = 891
+
+/**
+ * Dedicated full-screen active workout route hiding bottom navigation so athletes get maximum
+ * gym-floor visibility, a sticky minimize/elapsed/finish top bar, and a sticky pinned rest timer
+ * bar that never disappears while scrolling exercises.
+ *
+ * @param session Live mutable [ActiveWorkoutSession] being logged.
+ * @param viewState Parent [StrengthHubViewState] supplying rest timer, circuit player, library, and finish prompt.
+ * @param callbacks [StrengthLoggerCallbacks] dispatching set, timer, circuit, and finish actions.
+ * @param onBack Callback minimizing the workout back to the Strength Hub without discarding it.
+ * @param modifier Optional [Modifier] applied to the full-screen root container.
+ */
+@Composable
+fun ActiveStrengthScreen(
+    session: ActiveWorkoutSession,
+    viewState: StrengthHubViewState,
+    callbacks: StrengthLoggerCallbacks,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val elapsedSeconds = rememberElapsedWorkoutSeconds(startedAtEpochMillis = session.startedAtEpochMillis)
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("active_workout_screen"),
+    ) {
+        ActiveWorkoutStickyTopBar(
+            title = session.title,
+            elapsedSeconds = elapsedSeconds,
+            onBack = onBack,
+            onFinish = callbacks.onRequestFinish,
+        )
+        HorizontalDivider()
+        if (viewState.restTimer.isRunning) {
+            ActiveRestTimerBanner(
+                restTimer = viewState.restTimer,
+                onAddTimerSeconds = callbacks.onAddTimerSeconds,
+                onSkipTimer = callbacks.onSkipTimer,
+                modifier = Modifier.padding(horizontal = ScreenPadding, vertical = StickyTimerVerticalPadding),
+            )
+            HorizontalDivider()
+        }
+        Column(
+            modifier = Modifier
+                .weight(FULL_WEIGHT)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .padding(ScreenPadding),
+        ) {
+            ActiveStrengthWorkoutCard(
+                session = session,
+                restTimer = viewState.restTimer,
+                availableExercises = viewState.exercises,
+                showFinishTemplatePrompt = viewState.showFinishTemplatePrompt,
+                callbacks = callbacks,
+                circuitPlayer = viewState.circuitPlayer,
+                showInlineRestBanner = false,
+            )
+        }
+    }
+}
+
+/**
+ * Sticky top bar outside the scroll container showing a minimize/back button, workout title,
+ * live `mm:ss` elapsed badge, and quick `"Finish"` button.
+ *
+ * @param title Active workout title.
+ * @param elapsedSeconds Live elapsed duration in whole seconds.
+ * @param onBack Callback popping back to the Strength Hub while keeping the workout active.
+ * @param onFinish Callback initiating workout completion.
+ */
+@Composable
+private fun ActiveWorkoutStickyTopBar(
+    title: String,
+    elapsedSeconds: Long,
+    onBack: () -> Unit,
+    onFinish: () -> Unit,
+) {
+    Surface(
+        tonalElevation = TopBarElevation,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = TopBarHorizontalPadding, vertical = TopBarVerticalPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(TopBarGap),
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .defaultMinSize(TouchTargetMinSize, TouchTargetMinSize)
+                    .testTag("active_workout_back_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Minimize workout",
+                )
+            }
+            Column(modifier = Modifier.weight(FULL_WEIGHT), verticalArrangement = Arrangement.spacedBy(ElapsedBadgeVerticalPadding)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = SINGLE_LINE,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                ElapsedTimeBadge(elapsedSeconds = elapsedSeconds)
+            }
+            Button(
+                onClick = onFinish,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinSize)
+                    .testTag("top_finish_workout_button"),
+            ) {
+                Text(text = "Finish", maxLines = SINGLE_LINE)
+            }
+        }
+    }
+}
+
+/**
+ * Compact `mm:ss` elapsed time pill displayed beneath the active workout title in the sticky bar.
+ *
+ * @param elapsedSeconds Elapsed workout seconds.
+ */
+@Composable
+private fun ElapsedTimeBadge(elapsedSeconds: Long) {
+    Surface(
+        shape = RoundedCornerShape(ElapsedBadgeCornerRadius),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Text(
+            text = formatElapsedMmSs(elapsedSeconds),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = ElapsedBadgeHorizontalPadding, vertical = ElapsedBadgeVerticalPadding),
+        )
+    }
+}
+
+/**
+ * Tracks live elapsed workout seconds from [startedAtEpochMillis] on a 1-second Compose ticker.
+ *
+ * @param startedAtEpochMillis UTC epoch timestamp when the workout began.
+ * @return Non-negative elapsed workout duration in whole seconds.
+ */
+@Composable
+private fun rememberElapsedWorkoutSeconds(startedAtEpochMillis: Long): Long {
+    var nowMillis by remember(startedAtEpochMillis) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startedAtEpochMillis) {
+        while (true) {
+            nowMillis = System.currentTimeMillis()
+            delay(TICK_DELAY_MILLIS)
+        }
+    }
+    return ((nowMillis - startedAtEpochMillis) / MILLIS_PER_SECOND).coerceAtLeast(ZERO_SECONDS)
+}
+
+/**
+ * Formats [elapsedSeconds] into `mm:ss` (or `h:mm:ss` at `>= 1h`) for the sticky top bar.
+ *
+ * @param elapsedSeconds Non-negative elapsed workout duration in seconds.
+ * @return Formatted elapsed duration string.
+ */
+private fun formatElapsedMmSs(elapsedSeconds: Long): String =
+    RunFormatters.formatDuration(elapsedSeconds.coerceAtLeast(ZERO_SECONDS))
+
+/**
+ * Builds a sample [ActiveWorkoutSession] fixture for [ActiveStrengthScreen] Compose Previews.
+ *
+ * @return Sample Heavy Squat [ActiveWorkoutSession] with warm-up and top sets.
+ */
+private fun buildPreviewScreenSession(): ActiveWorkoutSession = ActiveWorkoutSession(
+    sessionId = "preview-screen-session",
+    sourceTemplateId = "heavy_squat",
+    title = "Heavy Squat Based",
+    isTimedCircuit = false,
+    workSeconds = 0,
+    transitionSeconds = 0,
+    restSeconds = 150,
+    startedAtEpochMillis = System.currentTimeMillis() - 750_000L,
+    hasStructuralChanges = false,
+    notes = "",
+    exerciseGroups = listOf(
+        ActiveExerciseGroup(
+            exerciseOrder = 0,
+            exerciseId = "barbell_back_squat",
+            exerciseName = "Barbell Back Squat",
+            movementPattern = MovementPattern.SQUAT,
+            ghostLastPerformance = "Last: 185 lb × 5 @ RIR 1",
+            showEarlyRirZeroHint = false,
+            sets = listOf(
+                LoggedStrengthSet(1L, 1, SetType.WARMUP, 135.0, 5, false, null, true, null),
+                LoggedStrengthSet(2L, 2, SetType.TOP, 185.0, 5, false, StrengthMetrics.DEFAULT_WORKING_RIR, false, 215.8),
+            ),
+        ),
+    ),
+)
+
+/**
+ * Light-mode Pixel phone Compose Preview for [ActiveStrengthScreen] with sticky rest timer active.
+ */
+@Preview(name = "Active Strength Screen - Light", widthDp = PREVIEW_WIDTH_DP, heightDp = PREVIEW_HEIGHT_DP, showBackground = true)
+@Composable
+private fun ActiveStrengthScreenLightPreview() {
+    val session = buildPreviewScreenSession()
+    FitTheme(darkTheme = false) {
+        Surface {
+            ActiveStrengthScreen(
+                session = session,
+                viewState = StrengthHubViewState(
+                    activeSession = session,
+                    restTimer = RestTimerState(isRunning = true, label = "Rest Timer", remainingSeconds = 95, totalSeconds = 150),
+                ),
+                callbacks = StrengthLoggerCallbacks(),
+                onBack = {},
+            )
+        }
+    }
+}
+
+/**
+ * Dark-mode Pixel phone Compose Preview for [ActiveStrengthScreen].
+ */
+@Preview(name = "Active Strength Screen - Dark", widthDp = PREVIEW_WIDTH_DP, heightDp = PREVIEW_HEIGHT_DP, showBackground = true)
+@Composable
+private fun ActiveStrengthScreenDarkPreview() {
+    val session = buildPreviewScreenSession()
+    FitTheme(darkTheme = true) {
+        Surface {
+            ActiveStrengthScreen(
+                session = session,
+                viewState = StrengthHubViewState(activeSession = session),
+                callbacks = StrengthLoggerCallbacks(),
+                onBack = {},
+            )
+        }
+    }
+}

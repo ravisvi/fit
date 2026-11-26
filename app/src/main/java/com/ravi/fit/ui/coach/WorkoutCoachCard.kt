@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -16,7 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -39,8 +39,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.ravi.fit.R
 import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.domain.aerobic.AnalyzedRun
 import com.ravi.fit.domain.aerobic.BaseBuilderProgress
@@ -72,6 +74,8 @@ private val PillRadius = 16.dp
 private val PillHPad = 10.dp
 private val PillVPad = 4.dp
 private val ChipVPad = 6.dp
+private val TouchTargetMinHeight = 48.dp
+private const val CLEAN_ANALYZE_BUBBLE_TEXT = "Analyze this workout"
 private const val FLEX_WEIGHT = 1f
 private const val QUESTION_MAX_LINES = 3
 private const val PREVIEW_WIDTH_DP = 411
@@ -150,7 +154,7 @@ fun WorkoutCoachCard(
 ) {
     Card(
         modifier = modifier.fillMaxWidth().testTag("workout_coach_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardInnerPadding),
@@ -159,6 +163,7 @@ fun WorkoutCoachCard(
             CoachCardHeader(context = context, activeModel = activeModel, apiKeyStatus = apiKeyStatus)
             QuickCoachPromptRow(workoutKind = context.workoutKind, enabled = !isLoading, onSelectPrompt = onAskCoach)
             CoachPrimaryActionsRow(
+                workoutKind = context.workoutKind,
                 hasMessages = messages.isNotEmpty(),
                 isLoading = isLoading,
                 onAnalyzeClick = { onAskCoach(CoachPromptBuilder.DEFAULT_INITIAL_ANALYSIS_PROMPT) },
@@ -247,19 +252,46 @@ private fun CoachCardHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(InlineGap),
         ) {
-            Icon(imageVector = Icons.Default.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Icon(
+                painter = painterResource(R.drawable.ic_coach_sparkle_24),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
             Text(
                 text = "Gemini AI Performance Coach",
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.weight(FLEX_WEIGHT),
             )
-            ModelStatusBadge(label = if (apiKeyStatus.isConfigured) activeModel.modelId else "Setup Key")
+            ModelStatusBadge(
+                label = resolveModelStatusBadgeLabel(
+                    activeModel = activeModel,
+                    isConfigured = apiKeyStatus.isConfigured,
+                ),
+            )
         }
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/**
+ * Maps the active [GeminiCoachModel] and vault configuration state to a concise athlete-facing pill label.
+ *
+ * @param activeModel Currently selected [GeminiCoachModel].
+ * @param isConfigured Whether an API key is available on device.
+ * @return Short pill text (`"Pro Coach"`, `"Fast Coach"`, or `"Setup Key"`).
+ */
+private fun resolveModelStatusBadgeLabel(
+    activeModel: GeminiCoachModel,
+    isConfigured: Boolean,
+): String {
+    if (!isConfigured) return "Setup Key"
+    return when (activeModel) {
+        GeminiCoachModel.GEMINI_2_5_PRO -> "Pro Coach"
+        GeminiCoachModel.GEMINI_2_5_FLASH -> "Fast Coach"
     }
 }
 
@@ -329,14 +361,16 @@ private fun QuickCoachPromptRow(
  * Primary action buttons for triggering Cloud Gemini analysis, sharing to the personal Gemini app,
  * or resetting an existing thread.
  *
+ * @param workoutKind Active [CoachWorkoutKind] tailoring the analyze button label.
  * @param hasMessages Whether at least one message already exists in the workout thread.
  * @param isLoading Whether a Gemini API request is currently in flight.
- * @param onAnalyzeClick Callback invoked when `"Analyze Workout"` is pressed.
- * @param onShareClick Callback invoked when `"Share to Gemini App"` is pressed.
- * @param onClearClick Callback invoked when `"Reset"` is pressed.
+ * @param onAnalyzeClick Callback invoked when the primary analyze CTA is pressed.
+ * @param onShareClick Callback invoked when `"Share Brief to Gemini App"` is pressed.
+ * @param onClearClick Callback invoked when reset is pressed.
  */
 @Composable
 private fun CoachPrimaryActionsRow(
+    workoutKind: CoachWorkoutKind,
     hasMessages: Boolean,
     isLoading: Boolean,
     onAnalyzeClick: () -> Unit,
@@ -347,9 +381,12 @@ private fun CoachPrimaryActionsRow(
         Button(
             onClick = onAnalyzeClick,
             enabled = !isLoading,
-            modifier = Modifier.fillMaxWidth().testTag("coach_analyze_button"),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("coach_analyze_button"),
         ) {
-            Text(text = if (hasMessages) "Re-Analyze Splits & Workout" else "Analyze Splits & Coaching Focus")
+            Text(text = resolveAnalyzeButtonLabel(workoutKind = workoutKind, hasMessages = hasMessages))
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -357,7 +394,10 @@ private fun CoachPrimaryActionsRow(
         ) {
             OutlinedButton(
                 onClick = onShareClick,
-                modifier = Modifier.weight(FLEX_WEIGHT).testTag("coach_share_gemini_button"),
+                modifier = Modifier
+                    .weight(FLEX_WEIGHT)
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("coach_share_gemini_button"),
             ) {
                 Icon(imageVector = Icons.Default.Share, contentDescription = null)
                 Spacer(modifier = Modifier.width(CompactGap))
@@ -367,13 +407,32 @@ private fun CoachPrimaryActionsRow(
                 OutlinedButton(
                     onClick = onClearClick,
                     enabled = !isLoading,
-                    modifier = Modifier.testTag("coach_clear_button"),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = TouchTargetMinHeight)
+                        .testTag("coach_clear_button"),
                 ) {
                     Icon(imageVector = Icons.Default.Refresh, contentDescription = "Reset chat")
                 }
             }
         }
     }
+}
+
+/**
+ * Resolves the modality-specific primary action button label for [CoachPrimaryActionsRow].
+ *
+ * @param workoutKind Active [CoachWorkoutKind].
+ * @param hasMessages Whether a coaching thread already has messages.
+ * @return Concise action label tailored to Strength or Running analysis.
+ */
+private fun resolveAnalyzeButtonLabel(
+    workoutKind: CoachWorkoutKind,
+    hasMessages: Boolean,
+): String = when (workoutKind) {
+    CoachWorkoutKind.STRENGTH ->
+        if (hasMessages) "Re-Analyze Lift & RIR" else "Analyze Lift & RIR"
+    CoachWorkoutKind.RUN ->
+        if (hasMessages) "Re-Analyze Splits & Pace" else "Analyze Splits & Pace"
 }
 
 /**
@@ -470,6 +529,11 @@ private fun CoachMessageBubble(
         MaterialTheme.colorScheme.onSurface
     }
     val authorLabel = if (isUser) "You" else "Gemini Coach"
+    val displayText = if (isUser && message.content == CoachPromptBuilder.DEFAULT_INITIAL_ANALYSIS_PROMPT) {
+        CLEAN_ANALYZE_BUBBLE_TEXT
+    } else {
+        message.content
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -480,7 +544,11 @@ private fun CoachMessageBubble(
         verticalArrangement = Arrangement.spacedBy(CompactGap),
     ) {
         Text(text = authorLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-        Text(text = message.content, style = MaterialTheme.typography.bodyMedium, color = textColor)
+        Text(
+            text = CoachMarkdownFormatter.format(displayText),
+            style = MaterialTheme.typography.bodyMedium,
+            color = textColor,
+        )
     }
 }
 
@@ -514,7 +582,9 @@ private fun CoachFollowUpInputRow(
         Button(
             onClick = onSendClick,
             enabled = !isLoading && questionDraft.trim().isNotEmpty(),
-            modifier = Modifier.testTag("coach_send_button"),
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("coach_send_button"),
         ) {
             Icon(imageVector = Icons.AutoMirrored.Filled.Send, contentDescription = "Ask Coach")
         }

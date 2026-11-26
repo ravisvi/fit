@@ -5,11 +5,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -26,7 +27,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -64,6 +70,9 @@ private val StepperHorizontalPadding = 14.dp
 
 /** Vertical padding inside compact stepper buttons. */
 private val StepperVerticalPadding = 8.dp
+
+/** Minimum accessible touch target height for collapsible toggles and primary buttons. */
+private val TouchTargetMinHeight = 48.dp
 
 /** Single-BPM increment/decrement delta for Zone 2 stepper buttons. */
 private const val SINGLE_BPM_STEP = 1
@@ -206,7 +215,7 @@ fun ZoneBandSettingsCard(
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardContentPadding),
@@ -367,7 +376,7 @@ fun RunningStageSettingsCard(
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardContentPadding),
@@ -445,7 +454,7 @@ fun WeeklyGoalSettingsCard(
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardContentPadding),
@@ -515,45 +524,63 @@ fun HealthConnectSettingsCard(
     onHealthConnectAction: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var hcDetailsExpanded by rememberSaveable(healthPermissions.allPermissionsGranted) {
+        mutableStateOf(!healthPermissions.allPermissionsGranted)
+    }
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardContentPadding),
             verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
         ) {
-            HealthConnectStatusHeader(healthPermissions = healthPermissions)
-            Text(
-                text = formatHealthStatusDescription(healthPermissions),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            HealthConnectStatusHeader(
+                healthPermissions = healthPermissions,
+                hcDetailsExpanded = hcDetailsExpanded,
+                onToggleDetails = { hcDetailsExpanded = !hcDetailsExpanded },
             )
-            Button(
-                onClick = onHealthConnectAction,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("hc_action_button"),
-            ) {
-                Text(text = resolveHealthActionLabel(healthPermissions))
+            if (!healthPermissions.allPermissionsGranted || hcDetailsExpanded) {
+                Text(
+                    text = formatHealthStatusDescription(healthPermissions),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                    onClick = onHealthConnectAction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = TouchTargetMinHeight)
+                        .testTag("hc_action_button"),
+                ) {
+                    Text(text = resolveHealthActionLabel(healthPermissions))
+                }
             }
         }
     }
 }
 
 /**
- * Header row inside [HealthConnectSettingsCard] pairing a status icon with the granted count.
+ * Header row inside [HealthConnectSettingsCard] pairing a status icon with the granted count
+ * and a collapsible `"Manage"` / `"Hide"` toggle when all Health Connect permissions are active.
  *
  * @param healthPermissions Current [HealthPermissionState] snapshot.
+ * @param hcDetailsExpanded Whether the permission details and action button are expanded.
+ * @param onToggleDetails Callback toggling detail visibility when all permissions are granted.
  */
 @Composable
-private fun HealthConnectStatusHeader(healthPermissions: HealthPermissionState) {
+private fun HealthConnectStatusHeader(
+    healthPermissions: HealthPermissionState,
+    hcDetailsExpanded: Boolean,
+    onToggleDetails: () -> Unit,
+) {
     val statusIcon = if (healthPermissions.allPermissionsGranted) {
         Icons.Default.Check
     } else {
         Icons.Default.Warning
     }
     Row(
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
     ) {
@@ -562,10 +589,32 @@ private fun HealthConnectStatusHeader(healthPermissions: HealthPermissionState) 
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
         )
-        Text(
-            text = "Health Connect (${healthPermissions.grantedPermissions.size}/${healthPermissions.requiredPermissions.size} Granted)",
-            style = MaterialTheme.typography.titleLarge,
-        )
+        Column(
+            modifier = Modifier.weight(FLEX_TEXT_WEIGHT),
+            verticalArrangement = Arrangement.spacedBy(CompactTextSpacing),
+        ) {
+            Text(
+                text = "Health Connect (${healthPermissions.grantedPermissions.size}/${healthPermissions.requiredPermissions.size} Granted)",
+                style = MaterialTheme.typography.titleLarge,
+            )
+            if (healthPermissions.allPermissionsGranted && !hcDetailsExpanded) {
+                Text(
+                    text = "Connected ✓",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        if (healthPermissions.allPermissionsGranted) {
+            TextButton(
+                onClick = onToggleDetails,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("toggle_hc_details_button"),
+            ) {
+                Text(text = if (hcDetailsExpanded) "Hide" else "Manage")
+            }
+        }
     }
 }
 
@@ -615,35 +664,69 @@ private fun resolveHealthActionLabel(healthPermissions: HealthPermissionState): 
  */
 @Composable
 fun FitbitNrcChecklistCard(modifier: Modifier = Modifier) {
+    var checklistExpanded by rememberSaveable { mutableStateOf(false) }
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Column(
             modifier = Modifier.padding(CardContentPadding),
             verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
-            ) {
-                Icon(imageVector = Icons.Default.Info, contentDescription = null)
-                Text(text = "Pixel Watch 3 + NRC Setup", style = MaterialTheme.typography.titleLarge)
+            FitbitNrcChecklistHeader(
+                expanded = checklistExpanded,
+                onToggleExpanded = { checklistExpanded = !checklistExpanded },
+            )
+            if (checklistExpanded) {
+                ChecklistItemRow(
+                    title = "1. Fitbit Exercise (Pixel Watch 3)",
+                    detail = "Set Custom HR Zone to match your Zone 2 BPM bounds, turn Voice Cues OFF, and keep Health Connect sync ON.",
+                )
+                HorizontalDivider()
+                ChecklistItemRow(
+                    title = "2. Nike Run Club (Pixel Phone)",
+                    detail = "Keep Guided Run coaching audio ON, and turn Health Connect write OFF to avoid duplicate runs.",
+                )
+                HorizontalDivider()
+                ChecklistItemRow(
+                    title = "3. Zero Audio Focus Guarantee",
+                    detail = "Fit never interrupts NRC, Spotify, or podcasts — all timers use haptics and visual cues only.",
+                )
             }
-            ChecklistItemRow(
-                title = "1. Fitbit Exercise (Pixel Watch 3)",
-                detail = "Set Custom HR Zone to match your Zone 2 BPM bounds, turn Voice Cues OFF, and keep Health Connect sync ON.",
-            )
-            HorizontalDivider()
-            ChecklistItemRow(
-                title = "2. Nike Run Club (Pixel Phone)",
-                detail = "Keep Guided Run coaching audio ON, and turn Health Connect write OFF to avoid duplicate runs.",
-            )
-            HorizontalDivider()
-            ChecklistItemRow(
-                title = "3. Zero Audio Focus Guarantee",
-                detail = "Fit never interrupts NRC, Spotify, or podcasts — all timers use haptics and visual cues only.",
-            )
+        }
+    }
+}
+
+/**
+ * Header row inside [FitbitNrcChecklistCard] pairing the setup guide title with a collapsible
+ * `"Guide"` / `"Hide"` button.
+ *
+ * @param expanded Whether the three watch + NRC checklist items are currently visible.
+ * @param onToggleExpanded Callback toggling the checklist expansion state.
+ */
+@Composable
+private fun FitbitNrcChecklistHeader(
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+    ) {
+        Icon(imageVector = Icons.Default.Info, contentDescription = null)
+        Text(
+            text = "Pixel Watch 3 + NRC Setup",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.weight(FLEX_TEXT_WEIGHT),
+        )
+        TextButton(
+            onClick = onToggleExpanded,
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("toggle_watch_setup_checklist"),
+        ) {
+            Text(text = if (expanded) "Hide" else "Guide")
         }
     }
 }

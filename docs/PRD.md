@@ -1,6 +1,6 @@
 # Product Requirements Document (PRD) — Personal Hybrid Fitness Coach (`:app` Pixel Phone)
 
-> **Status:** In Progress (`V0-01` through `V0-06` Shipped; `V0-07` Active)  
+> **Status:** Complete (`V0-01` through `V0-07` Shipped; Post-`v0` Phases 8–11 Locked)  
 > **Target Hardware:** Google Pixel 11 Pro (App Host) + Pixel Watch 3 (Fitbit Native Run Sensor)  
 > **Dev Environment:** Apple Silicon MacBook Air (macOS), Android Studio, `adb`
 
@@ -81,10 +81,10 @@ This is a single-module, local-first Android fitness coach (`:app`, `com.ravi.fi
 - [x] **Phase 6 — `V0-06` (Priority #4 + UX Priority 1): Program & Template Studio, Hybrid Today Guardrail & Above-the-Fold UX** *(Completed)*
   - [x] **Full-Screen `TemplateStudioScreen` & Shared `ExercisePickerSheet`:** Dedicated `NavHost` route (`template_studio`) + reusable searchable `ModalBottomSheet` with `MovementPattern` filter chips and Custom Exercise authoring (create, edit, duplicate, reorder, archive, and restore routines; Room `Migration(3, 4)` adding `isArchived`).
   - [x] **Hybrid Today Command Center & Guardrail:** Circular **Weekly Adherence Ring** (deduplicating app-written strength sessions), multi-week consistency streak (`Streak: X wks • Gate X/3`), **`24–36h` Heavy Squat/Deadlift lower-body fatigue guardrail** positioned right above the NRC Launchpad, **1-tap `"Start Next Lift"`** card (replacing redundant `"Go to Runs"` / `"Go to Strength"` nav cards), **`PullToRefreshBox`** on `Today` and `Runs`, and auto-hiding `FitbitSyncStatusCard` on `Runs` once permissions are granted so synced runs appear above the fold.
-- [ ] **Phase 7 — `V0-07` (UX Priority 2): Gym-Floor Ergonomics, Guided Circuit Player & Visual Polish Sprint**
-  - [ ] **Full-Screen Active Strength Logger:** Dedicated `NavHost` route hiding Bottom Nav, sticky pinned Rest Timer bar, compact tabular set layout (`Set | lbs | Reps | RIR | ✓`), direct decimal/numeric keypad input supporting **`2.5 lb` micro-loading**, `48 dp` minimum touch targets, high-contrast RIR chips, `SetType.WARMUP` 1RM suppression, and a `Discard Workout` confirmation `AlertDialog`.
-  - [ ] **Guided Auto-Advancing Circuit Player:** Dedicated player for `isTimedCircuit` templates with giant countdown, active station + `"Up Next"` preview, auto-advancing `Work → Jump Rope/Transition → Next Station → Round Rest` loop with `VibrationEffect` cues (zero audio focus), and bodyweight-friendly rows hiding `0 lb` steppers by default.
-  - [ ] **Visual, Iconography & AI Coach Polish:** Bespoke `24dp` XML vector icons (`Runs`, `Strength`, `Coach`, `NRC Launch`), Material 3 tonal surface hierarchy (`surfaceContainerLow` / `surfaceContainer` / `surfaceContainerHigh`), athlete-friendly copy & pluralization (eliminating engineering jargon like `"Room"`, `"noBackupFilesDir"`, `"Re-Analyze Splits"` on Strength, and `"1 sets"`), concise AI Coach user bubbles + bold markdown rendering, quick Run Tag strip + Coach jump chip on `RunDetailScreen`, and collapsible configured setup cards in `SettingsScreen`.
+- [x] **Phase 7 — `V0-07` (UX Priority 2): Gym-Floor Ergonomics, Guided Circuit Player & Visual Polish Sprint** *(Completed)*
+  - [x] **Full-Screen Active Strength Logger:** Dedicated `NavHost` route hiding Bottom Nav, sticky pinned Rest Timer bar, compact tabular set layout (`Set | lbs | Reps | RIR | ✓`), direct decimal/numeric keypad input supporting **`2.5 lb` micro-loading**, `48 dp` minimum touch targets, high-contrast RIR chips, `SetType.WARMUP` 1RM suppression, and a `Discard Workout` confirmation `AlertDialog`.
+  - [x] **Guided Auto-Advancing Circuit Player:** Dedicated player for `isTimedCircuit` templates with giant countdown, active station + `"Up Next"` preview, auto-advancing `Work → Jump Rope/Transition → Next Station → Round Rest` loop with `VibrationEffect` cues (zero audio focus), and bodyweight-friendly rows hiding `0 lb` steppers by default.
+  - [x] **Visual, Iconography & AI Coach Polish:** Bespoke `24dp` XML vector icons (`Runs`, `Strength`, `Coach`, `NRC Launch`), Material 3 tonal surface hierarchy (`surfaceContainerLow` / `surfaceContainer` / `surfaceContainerHigh`), athlete-friendly copy & pluralization (eliminating engineering jargon like `"Room"`, `"noBackupFilesDir"`, `"Re-Analyze Splits"` on Strength, and `"1 sets"`), concise AI Coach user bubbles + bold markdown rendering, quick Run Tag strip + Coach jump chip on `RunDetailScreen`, and collapsible configured setup cards in `SettingsScreen`.
 
 ---
 

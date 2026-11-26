@@ -16,8 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -35,8 +33,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.ravi.fit.R
 import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.strength.StrengthSeedCatalog
@@ -378,7 +378,7 @@ private fun WeeklyHybridTargetCard(
     val safeCompleted = summary.completedWorkoutsThisWeek.coerceAtLeast(DEFAULT_COMPLETED_WORKOUTS)
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -606,7 +606,10 @@ private fun TodayNrcLaunchCard(onLaunchNrc: () -> Unit) {
                     .defaultMinSize(minHeight = TouchTargetMinHeight)
                     .testTag("today_open_nrc_button"),
             ) {
-                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null)
+                Icon(
+                    painter = painterResource(R.drawable.ic_open_external_24),
+                    contentDescription = null,
+                )
                 Spacer(modifier = Modifier.width(InlineSpacing))
                 Text(text = "Open Nike Run Club")
             }
@@ -632,7 +635,7 @@ private fun TodayNextLiftCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("today_next_lift_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -652,7 +655,10 @@ private fun TodayNextLiftCard(
                         .defaultMinSize(minHeight = TouchTargetMinHeight)
                         .testTag("today_start_next_lift_button"),
                 ) {
-                    Icon(imageVector = Icons.Default.Star, contentDescription = null)
+                    Icon(
+                        painter = painterResource(R.drawable.ic_dumbbell_24),
+                        contentDescription = null,
+                    )
                     Spacer(modifier = Modifier.width(InlineSpacing))
                     Text(text = "Start Next Lift")
                 }
@@ -750,7 +756,7 @@ private fun LatestSyncedRunCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("today_latest_run_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),

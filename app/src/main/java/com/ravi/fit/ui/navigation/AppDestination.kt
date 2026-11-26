@@ -38,6 +38,9 @@ object AppRoutes {
     /** Navigation Compose route for the full-screen Program & Template Studio editor. */
     const val TEMPLATE_STUDIO: String = "template_studio"
 
+    /** Navigation Compose route for the full-screen active strength & timed-circuit logger. */
+    const val ACTIVE_WORKOUT: String = "active_workout"
+
     /**
      * Builds a URI-encoded Run Detail navigation route for [sessionId].
      *

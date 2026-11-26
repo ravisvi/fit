@@ -251,6 +251,7 @@ data class ActiveExerciseGroup(
  * @property workSeconds Default work interval duration in seconds for circuit quick-timers.
  * @property transitionSeconds Default jump-rope / station transition duration in seconds.
  * @property restSeconds Default rest timer duration in seconds triggered on set completion.
+ * @property roundsCount Total circuit rounds configured for the routine (`1` for straight-set workouts).
  * @property startedAtEpochMillis UTC epoch timestamp in milliseconds when the workout started.
  * @property hasStructuralChanges `true` if exercises were swapped, reordered, added, or set counts changed.
  * @property notes Athlete workout notes.
@@ -268,6 +269,53 @@ data class ActiveWorkoutSession(
     val hasStructuralChanges: Boolean,
     val notes: String,
     val exerciseGroups: List<ActiveExerciseGroup>,
+    val roundsCount: Int = 1,
+)
+
+/**
+ * Sequential phase of the guided auto-advancing timed-circuit player.
+ *
+ * @property displayLabel Human-readable badge text rendered on the guided circuit player card.
+ */
+enum class CircuitPhase(val displayLabel: String) {
+    /** Active exercise station interval (e.g., 45s work). */
+    WORK("Work"),
+
+    /** Station-to-station jump-rope or movement transition interval (e.g., 30s). */
+    TRANSITION("Transition"),
+
+    /** Recovery rest interval between full circuit rounds (e.g., 90s). */
+    ROUND_REST("Round Rest"),
+
+    /** Terminal state reached after the final station of the final round finishes. */
+    COMPLETED("Completed"),
+}
+
+/**
+ * Haptics-only state snapshot driving the guided auto-advancing timed-circuit player.
+ *
+ * @property isActive `true` once the guided circuit has been started and not yet reset.
+ * @property isPaused `true` when the athlete paused the guided circuit countdown.
+ * @property phase Current [CircuitPhase] (`WORK`, `TRANSITION`, `ROUND_REST`, or `COMPLETED`).
+ * @property currentRound 1-based active round index.
+ * @property totalRounds Total target rounds for the circuit routine.
+ * @property currentStationIndex 0-based index of the active station in `session.exerciseGroups`.
+ * @property currentStationName Display name of the active station, transition, or rest phase.
+ * @property nextStationName Optional upcoming station or phase name shown in `"Up Next: ..."`.
+ * @property remainingSeconds Countdown seconds remaining in the current phase.
+ * @property totalSeconds Initial duration in seconds of the current phase for progress rendering.
+ */
+data class CircuitPlayerState(
+    val isActive: Boolean = false,
+    val isPaused: Boolean = false,
+    val phase: CircuitPhase = CircuitPhase.WORK,
+    val currentRound: Int = 1,
+    val totalRounds: Int = 3,
+    val currentStationIndex: Int = 0,
+    val currentStationName: String = "",
+    val nextStationName: String? = null,
+    val remainingSeconds: Int = 0,
+    val totalSeconds: Int = 0,
 )
 
 /**
@@ -328,6 +376,7 @@ data class CompletedStrengthWorkoutSummary(
  * @property showFinishTemplatePrompt `true` when Finish requires choosing Keep vs. Update Template.
  * @property selectedCoachSessionId Optional `sessionId` of a completed workout focused in AI Coach.
  * @property studioDraft Active [TemplateStudioDraft] when the Template Studio editor is open, or `null`.
+ * @property circuitPlayer Current [CircuitPlayerState] for guided timed-circuit sessions.
  */
 data class StrengthHubViewState(
     val templates: List<WorkoutTemplate> = emptyList(),
@@ -339,5 +388,6 @@ data class StrengthHubViewState(
     val showFinishTemplatePrompt: Boolean = false,
     val selectedCoachSessionId: String? = null,
     val studioDraft: TemplateStudioDraft? = null,
+    val circuitPlayer: CircuitPlayerState = CircuitPlayerState(),
 )
 

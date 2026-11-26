@@ -31,19 +31,22 @@ object StrengthMetrics {
     private const val FRACTION_EPSILON: Double = 0.01
 
     /**
-     * Computes the Epley estimated one-rep max (`weightLbs * (1 + reps / 30.0)`) for non-timed
-     * weighted sets in `1..20` reps, returning [weightLbs] directly for a `1`-rep set or `null`
-     * when inapplicable.
+     * Computes the Epley estimated one-rep max (`weightLbs * (1 + reps / 30.0)`) for non-timed,
+     * non-warmup weighted sets in `1..20` reps, returning [weightLbs] directly for a `1`-rep set
+     * or `null` when inapplicable (including all [SetType.WARMUP] sets).
      *
      * @param weightLbs External load lifted in pounds.
      * @param repsOrSeconds Completed or target repetitions.
      * @param isTimedSet Whether the set measures seconds rather than repetitions.
+     * @param setType Classification tag of the set; warm-up sets never emit a 1RM estimate.
      */
     fun computeEpleyOneRepMaxLbs(
         weightLbs: Double,
         repsOrSeconds: Int,
         isTimedSet: Boolean,
+        setType: SetType = SetType.WORKING,
     ): Double? {
+        if (setType == SetType.WARMUP) return null
         if (isTimedSet || !weightLbs.isFinite() || weightLbs <= 0.0) return null
         if (repsOrSeconds !in SINGLE_REP..MAX_EPLEY_REPS) return null
         if (repsOrSeconds == SINGLE_REP) return weightLbs

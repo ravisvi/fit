@@ -164,6 +164,24 @@ interface StrengthDao {
     suspend fun upsertSet(set: SessionSetEntity)
 
     /**
+     * Atomically updates only `weightLbs` on [setId] so concurrent rep/weight edits cannot clobber each other.
+     *
+     * @param setId Primary key of the set row.
+     * @param weightLbs Clamped external load in pounds.
+     */
+    @Query("UPDATE session_sets SET weightLbs = :weightLbs WHERE setId = :setId")
+    suspend fun updateSetWeight(setId: Long, weightLbs: Double)
+
+    /**
+     * Atomically updates only `repsOrSeconds` on [setId] so concurrent weight/rep edits cannot clobber each other.
+     *
+     * @param setId Primary key of the set row.
+     * @param repsOrSeconds Clamped repetitions or timed duration in seconds.
+     */
+    @Query("UPDATE session_sets SET repsOrSeconds = :repsOrSeconds WHERE setId = :setId")
+    suspend fun updateSetRepsOrSeconds(setId: Long, repsOrSeconds: Int)
+
+    /**
      * Deletes a single [SessionSetEntity] by [setId].
      *
      * @param setId Primary key of the set to remove.
