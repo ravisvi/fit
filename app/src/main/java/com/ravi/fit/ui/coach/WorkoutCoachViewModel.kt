@@ -8,25 +8,37 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ravi.fit.data.ai.ApiKeyVault
 import com.ravi.fit.data.ai.CoachRepository
 import com.ravi.fit.data.ai.GeminiCoachResult
+import com.ravi.fit.data.local.CoachingCueEntity
 import com.ravi.fit.data.settings.SettingsRepository
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.domain.coach.ApiKeyVaultStatus
 import com.ravi.fit.domain.coach.CoachChatMessage
 import com.ravi.fit.domain.coach.CoachPromptBuilder
+import com.ravi.fit.domain.coach.CoachingCueKeys
+import com.ravi.fit.domain.coach.CrossModalBodyNote
 import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.NextRunFocusCue
+import com.ravi.fit.domain.coach.NextStrengthFocusCue
+import com.ravi.fit.domain.coach.ProposedStrengthSwap
 import com.ravi.fit.domain.coach.RunCoachContext
 import com.ravi.fit.domain.coach.StrengthCoachContext
+import com.ravi.fit.domain.coach.StructuredCoachJsonCodec
 import com.ravi.fit.domain.coach.WorkoutCoachContext
+import com.ravi.fit.domain.strength.TailoredVariantsBundle
+import com.ravi.fit.domain.strength.TailoredWorkoutPlan
+import com.ravi.fit.domain.strength.WorkoutTemplate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Unidirectional UI state snapshot for the unified Running + Strength Cloud Gemini Coach.
+ * Unidirectional UI state snapshot for the unified Running + Strength Cloud Gemini Coach and
+ * closed-loop persisted coaching cues across Today, Runs, and Strength.
  *
  * @property threadsByWorkoutKey Persisted coach messages indexed by `workoutKey`.
  * @property loadingWorkoutKeys Set of `workoutKey`s currently awaiting a Gemini API response.
@@ -34,6 +46,12 @@ import kotlinx.coroutines.launch
  * @property apiKeyStatus Non-sensitive readiness status of the Gemini API key vault.
  * @property activeModel Selected [GeminiCoachModel] from user settings.
  * @property athleteProfileSummary Persisted personal goal/context summary passed into coach prompts.
+ * @property activeRunFocusCue Active Coach-authored [NextRunFocusCue] unless dismissed, or `null`.
+ * @property isRunCueDismissed `true` when the athlete dismissed the active pre-run cue.
+ * @property dismissedRunWorkoutKey Workout key (`"run:<sessionId>"`) whose cue was dismissed, if any.
+ * @property strengthFocusByTemplateId Active [NextStrengthFocusCue] suggestions keyed by `templateId`.
+ * @property acceptedSwapsByTemplateId Athlete-accepted [ProposedStrengthSwap]s keyed by `templateId`.
+ * @property activeBodyNote Unexpired 7-day [CrossModalBodyNote] shared across Running and Strength.
  */
 data class CoachUiState(
     val threadsByWorkoutKey: Map<String, List<CoachChatMessage>> = emptyMap(),
@@ -42,6 +60,12 @@ data class CoachUiState(
     val apiKeyStatus: ApiKeyVaultStatus = ApiKeyVaultStatus(),
     val activeModel: GeminiCoachModel = GeminiCoachModel.GEMINI_2_5_PRO,
     val athleteProfileSummary: String = RunCoachContext.DEFAULT_ATHLETE_PROFILE,
+    val activeRunFocusCue: NextRunFocusCue? = null,
+    val isRunCueDismissed: Boolean = false,
+    val dismissedRunWorkoutKey: String? = null,
+    val strengthFocusByTemplateId: Map<String, NextStrengthFocusCue> = emptyMap(),
+    val acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap> = emptyMap(),
+    val activeBodyNote: CrossModalBodyNote? = null,
 ) {
     /**
      * Resolves chronological messages for [context], merging any alias session keys for deduplicated runs.
@@ -75,27 +99,49 @@ data class CoachUiState(
 }
 
 /**
- * Presentation state holder orchestrating Cloud Gemini workout analysis and multi-turn Q&A chat
- * across both Running (`RunCoachContext`) and Strength (`StrengthCoachContext`) sessions.
+ * Decoded closed-loop Room cues grouped cleanly for [CoachUiState] assembly.
  *
- * @property coachRepository Repository managing persisted Room threads and Gemini HTTPS calls.
+ * @property activeRunFocusCue Active Coach [NextRunFocusCue], or `null` when absent or dismissed.
+ * @property isRunCueDismissed `true` when the persisted run cue is marked dismissed.
+ * @property dismissedRunWorkoutKey Dismissed run workout key (`"run:<sessionId>"`), if any.
+ * @property strengthFocusByTemplateId Active strength focus cues indexed by `templateId`.
+ * @property acceptedSwapsByTemplateId Accepted strength swap proposals indexed by `templateId`.
+ * @property activeBodyNote Active non-expired 7-day [CrossModalBodyNote], if any.
+ */
+private data class DecodedCoachingCues(
+    val activeRunFocusCue: NextRunFocusCue? = null,
+    val isRunCueDismissed: Boolean = false,
+    val dismissedRunWorkoutKey: String? = null,
+    val strengthFocusByTemplateId: Map<String, NextStrengthFocusCue> = emptyMap(),
+    val acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap> = emptyMap(),
+    val activeBodyNote: CrossModalBodyNote? = null,
+)
+
+/**
+ * Presentation state holder orchestrating Cloud Gemini workout analysis, multi-turn Q&A chat,
+ * closed-loop coaching cues, and background multi-variant workout tailoring.
+ *
+ * @property coachRepository Repository managing persisted Room threads, cues, and Gemini HTTPS calls.
  * @property settingsRepository Repository supplying the selected [GeminiCoachModel] and athlete profile.
  * @property apiKeyVault Vault exposing reactive [ApiKeyVaultStatus].
+ * @property clockMillis Clock provider returning current UTC epoch milliseconds for cue expiry checks.
  */
 class CoachViewModel(
     private val coachRepository: CoachRepository,
     private val settingsRepository: SettingsRepository,
     private val apiKeyVault: ApiKeyVault,
+    private val clockMillis: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
     private val loadingKeysFlow = MutableStateFlow<Set<String>>(emptySet())
     private val errorsMapFlow = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val requestStateFlow = combine(loadingKeysFlow, errorsMapFlow, ::Pair)
 
-    /** Reactive [CoachUiState] stream observed by `WorkoutCoachCard` on Run and Strength screens. */
+    /** Reactive [CoachUiState] stream observed by `WorkoutCoachCard`, `TodayScreen`, and `RunsScreen`. */
     val uiState: StateFlow<CoachUiState> = combine(
         coachRepository.observeThreadsByWorkoutKey(),
-        loadingKeysFlow,
-        errorsMapFlow,
+        coachRepository.observeCoachingCues().onStart { emit(emptyList()) },
+        requestStateFlow,
         apiKeyVault.statusFlow,
         settingsRepository.settingsFlow,
         ::assembleCoachUiState,
@@ -150,6 +196,69 @@ class CoachViewModel(
     }
 
     /**
+     * Promotes a Coach follow-up [NextRunFocusCue] proposal to the active pre-run cue in Room.
+     *
+     * @param cue Proposed [NextRunFocusCue] accepted by the athlete.
+     */
+    fun acceptProposedRunFocus(cue: NextRunFocusCue) {
+        viewModelScope.launch {
+            coachRepository.acceptProposedRunFocus(cue)
+        }
+    }
+
+    /**
+     * Saves an athlete-accepted [ProposedStrengthSwap] so tailoring and hub cues reflect the swap.
+     *
+     * @param swap Proposed [ProposedStrengthSwap] accepted by the athlete.
+     */
+    fun acceptProposedStrengthSwap(swap: ProposedStrengthSwap) {
+        viewModelScope.launch {
+            coachRepository.acceptProposedStrengthSwap(swap)
+        }
+    }
+
+    /**
+     * Persists a 7-day [CrossModalBodyNote] shared across Running and Strength readiness briefings.
+     *
+     * @param note Physical cue and optional protective BPM offset to store.
+     */
+    fun saveBodyNote(note: CrossModalBodyNote) {
+        viewModelScope.launch {
+            coachRepository.saveBodyNote(note)
+        }
+    }
+
+    /**
+     * Dismisses the active pre-run cue associated with [sessionId].
+     *
+     * @param sessionId Run session identifier backing the cue.
+     */
+    fun dismissRunCue(sessionId: String) {
+        viewModelScope.launch {
+            coachRepository.dismissRunCue(sessionId)
+        }
+    }
+
+    /**
+     * Requests or loads same-day cached multi-variant Gemini workout tailoring refinements.
+     *
+     * @param template Target master [WorkoutTemplate].
+     * @param baselineVariants Offline-first deterministic plans keyed by variant slug.
+     * @param lastSessionId Latest completed session ID for [template], or `"none"`.
+     */
+    suspend fun requestTailoredVariants(
+        template: WorkoutTemplate,
+        baselineVariants: Map<String, TailoredWorkoutPlan>,
+        lastSessionId: String,
+    ): TailoredVariantsBundle? = coachRepository.tailorWorkoutWithGemini(
+        template = template,
+        baselineVariants = baselineVariants,
+        lastSessionId = lastSessionId,
+        modelId = uiState.value.activeModel.modelId,
+        athleteProfileSummary = uiState.value.athleteProfileSummary,
+    )
+
+    /**
      * Copies the user's persisted [athleteProfile] into [context] prior to prompt construction.
      *
      * @param context Base [WorkoutCoachContext] from the screen.
@@ -164,33 +273,112 @@ class CoachViewModel(
     }
 
     /**
-     * Combines Room threads, in-flight loading flags, errors, vault status, and settings into [CoachUiState].
+     * Combines Room threads, decoded cues, request state, vault status, and settings into [CoachUiState].
      *
-     * @param threads Persisted threads keyed by `workoutKey`.
-     * @param loadingKeys Set of `workoutKey`s with active requests.
-     * @param errors Error messages keyed by `workoutKey`.
+     * @param threads Persisted coach chat threads indexed by `workoutKey`.
+     * @param cueEntities Raw persisted [CoachingCueEntity] rows from Room.
+     * @param requestState Pair of active loading workout keys and latest error messages.
      * @param apiKeyStatus Current [ApiKeyVaultStatus] snapshot.
      * @param settings Current [UserSettings] supplying model and athlete profile.
      */
     private fun assembleCoachUiState(
         threads: Map<String, List<CoachChatMessage>>,
-        loadingKeys: Set<String>,
-        errors: Map<String, String>,
+        cueEntities: List<CoachingCueEntity>,
+        requestState: Pair<Set<String>, Map<String, String>>,
         apiKeyStatus: ApiKeyVaultStatus,
         settings: UserSettings,
-    ): CoachUiState = CoachUiState(
-        threadsByWorkoutKey = threads,
-        loadingWorkoutKeys = loadingKeys,
-        errorsByWorkoutKey = errors,
-        apiKeyStatus = apiKeyStatus,
-        activeModel = settings.coachModel,
-        athleteProfileSummary = settings.athleteProfileSummary,
-    )
+    ): CoachUiState {
+        val decodedCues = decodeCoachingCues(cueEntities, clockMillis())
+        return CoachUiState(
+            threadsByWorkoutKey = threads,
+            loadingWorkoutKeys = requestState.first,
+            errorsByWorkoutKey = requestState.second,
+            apiKeyStatus = apiKeyStatus,
+            activeModel = settings.coachModel,
+            athleteProfileSummary = settings.athleteProfileSummary,
+            activeRunFocusCue = decodedCues.activeRunFocusCue,
+            isRunCueDismissed = decodedCues.isRunCueDismissed,
+            dismissedRunWorkoutKey = decodedCues.dismissedRunWorkoutKey,
+            strengthFocusByTemplateId = decodedCues.strengthFocusByTemplateId,
+            acceptedSwapsByTemplateId = decodedCues.acceptedSwapsByTemplateId,
+            activeBodyNote = decodedCues.activeBodyNote,
+        )
+    }
+
+    /**
+     * Decodes [entities] into typed closed-loop cues, filtering expired 7-day body notes.
+     *
+     * @param entities Raw [CoachingCueEntity] rows observed from Room.
+     * @param nowMillis Reference UTC epoch timestamp in milliseconds for expiry filtering.
+     */
+    private fun decodeCoachingCues(
+        entities: List<CoachingCueEntity>,
+        nowMillis: Long,
+    ): DecodedCoachingCues {
+        if (entities.isEmpty()) return DecodedCoachingCues()
+        var runCue: NextRunFocusCue? = null
+        var isRunDismissed = false
+        var dismissedRunKey: String? = null
+        val strengthFocus = LinkedHashMap<String, NextStrengthFocusCue>()
+        val acceptedSwaps = LinkedHashMap<String, ProposedStrengthSwap>()
+        var bodyNote: CrossModalBodyNote? = null
+
+        entities.forEach { entity ->
+            when {
+                entity.cueKey == CoachingCueKeys.KEY_ACTIVE_RUN_FOCUS ||
+                    entity.category == CoachingCueKeys.CATEGORY_RUN_FOCUS -> {
+                    if (entity.isDismissed) {
+                        isRunDismissed = true
+                        dismissedRunKey = entity.sourceWorkoutKey
+                        runCue = null
+                    } else {
+                        runCue = StructuredCoachJsonCodec.decodeNextRunFocus(entity.payloadJson)
+                    }
+                }
+                entity.category == CoachingCueKeys.CATEGORY_STRENGTH_FOCUS && !entity.isDismissed -> {
+                    StructuredCoachJsonCodec.decodeNextStrengthFocus(entity.payloadJson)?.let { cue ->
+                        val key = cue.templateId.ifBlank {
+                            entity.cueKey.removePrefix(STRENGTH_FOCUS_KEY_PREFIX)
+                        }
+                        if (key.isNotBlank()) strengthFocus.putIfAbsent(key, cue)
+                    }
+                }
+                entity.category == CoachingCueKeys.CATEGORY_STRENGTH_SWAP && !entity.isDismissed -> {
+                    StructuredCoachJsonCodec.decodeProposedStrengthSwap(entity.payloadJson)?.let { swap ->
+                        val key = swap.templateId.ifBlank {
+                            entity.cueKey.removePrefix(STRENGTH_SWAP_KEY_PREFIX)
+                        }
+                        if (key.isNotBlank()) acceptedSwaps.putIfAbsent(key, swap)
+                    }
+                }
+                entity.category == CoachingCueKeys.CATEGORY_BODY_NOTE && !entity.isDismissed -> {
+                    val entityExpired = entity.expiresAtEpochMillis?.let { it <= nowMillis } == true
+                    if (!entityExpired) {
+                        val decoded = StructuredCoachJsonCodec.decodeBodyNote(entity.payloadJson)
+                        if (decoded != null && decoded.expiresAtEpochMillis > nowMillis && bodyNote == null) {
+                            bodyNote = decoded
+                        }
+                    }
+                }
+            }
+        }
+        return DecodedCoachingCues(
+            activeRunFocusCue = runCue,
+            isRunCueDismissed = isRunDismissed,
+            dismissedRunWorkoutKey = dismissedRunKey,
+            strengthFocusByTemplateId = strengthFocus,
+            acceptedSwapsByTemplateId = acceptedSwaps,
+            activeBodyNote = bodyNote,
+        )
+    }
 
     /**
      * Factory builder for constructing [CoachViewModel] without reflection or DI frameworks.
      */
     companion object {
+        private const val STRENGTH_FOCUS_KEY_PREFIX: String = "strength_focus:"
+        private const val STRENGTH_SWAP_KEY_PREFIX: String = "strength_swap:"
+
         /**
          * Creates a [ViewModelProvider.Factory] wired to [coachRepository], [settingsRepository], and [apiKeyVault].
          *

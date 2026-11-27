@@ -70,6 +70,7 @@ import com.ravi.fit.domain.aerobic.RunTag
 import com.ravi.fit.domain.aerobic.RunWalkDurability
 import com.ravi.fit.domain.aerobic.ZoneBreakdown
 import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.theme.FitThemeTokens
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -701,6 +702,7 @@ fun Zone2BreakdownCard(
  */
 @Composable
 private fun ZoneStackedBar(zoneBreakdown: ZoneBreakdown) {
+    val semantic = FitThemeTokens.semanticColors
     val belowPercent = zoneBreakdown.belowZonePercent
     val inZone2Percent = zoneBreakdown.inZone2Percent
     val abovePercent = zoneBreakdown.aboveZonePercent
@@ -718,10 +720,10 @@ private fun ZoneStackedBar(zoneBreakdown: ZoneBreakdown) {
             ZoneBarSegment(MaterialTheme.colorScheme.secondary, Modifier.weight(belowPercent.toFloat()))
         }
         if (inZone2Percent > 0) {
-            ZoneBarSegment(MaterialTheme.colorScheme.primary, Modifier.weight(inZone2Percent.toFloat()))
+            ZoneBarSegment(semantic.zoneAccent, Modifier.weight(inZone2Percent.toFloat()))
         }
         if (abovePercent > 0) {
-            ZoneBarSegment(MaterialTheme.colorScheme.error, Modifier.weight(abovePercent.toFloat()))
+            ZoneBarSegment(semantic.alertAccent, Modifier.weight(abovePercent.toFloat()))
         }
     }
 }
@@ -751,6 +753,7 @@ private fun ZoneBarSegment(
  */
 @Composable
 private fun ZoneMetricsColumns(zoneBreakdown: ZoneBreakdown) {
+    val semantic = FitThemeTokens.semanticColors
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
@@ -766,14 +769,14 @@ private fun ZoneMetricsColumns(zoneBreakdown: ZoneBreakdown) {
             title = "In Zone 2 (${zoneBreakdown.inZone2Percent}%)",
             durationLabel = RunFormatters.formatDuration(zoneBreakdown.inZone2Seconds),
             detailLabel = "Aerobic Target",
-            accentColor = MaterialTheme.colorScheme.primary,
+            accentColor = semantic.zoneAccent,
             modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
         )
         ZoneMetricColumnItem(
             title = "Above",
             durationLabel = RunFormatters.formatDuration(zoneBreakdown.aboveZoneSeconds),
             detailLabel = "${zoneBreakdown.aboveZonePercent}%",
-            accentColor = MaterialTheme.colorScheme.error,
+            accentColor = semantic.alertAccent,
             modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
         )
     }
@@ -817,6 +820,7 @@ private fun ZoneMetricColumnItem(
  */
 @Composable
 private fun LongestZone2StreakRow(longestContinuousZone2Seconds: Long) {
+    val zoneAccent = FitThemeTokens.semanticColors.zoneAccent
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -825,7 +829,7 @@ private fun LongestZone2StreakRow(longestContinuousZone2Seconds: Long) {
         Icon(
             imageVector = Icons.Default.Favorite,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
+            tint = zoneAccent,
         )
         Text(
             text = "Longest Continuous Zone 2",
@@ -835,7 +839,7 @@ private fun LongestZone2StreakRow(longestContinuousZone2Seconds: Long) {
         Text(
             text = RunFormatters.formatDuration(longestContinuousZone2Seconds),
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
+            color = zoneAccent,
         )
     }
 }
@@ -957,9 +961,9 @@ private fun HalfSplitColumn(
  */
 @Composable
 private fun CardiacDriftStatusBadge(isAerobicallyStable: Boolean) {
-    val scheme = MaterialTheme.colorScheme
-    val containerColor = if (isAerobicallyStable) scheme.primaryContainer else scheme.errorContainer
-    val contentColor = if (isAerobicallyStable) scheme.onPrimaryContainer else scheme.onErrorContainer
+    val semantic = FitThemeTokens.semanticColors
+    val containerColor = if (isAerobicallyStable) semantic.zoneContainer else semantic.alertContainer
+    val contentColor = if (isAerobicallyStable) semantic.onZoneContainer else semantic.onAlertContainer
     val icon = if (isAerobicallyStable) Icons.Default.Check else Icons.Default.Warning
     val label = if (isAerobicallyStable) "Aerobically Coupled (< 5% Drift)" else "Aerobically Decoupled (≥ 5% Drift)"
     Row(
@@ -1042,9 +1046,9 @@ fun RunWalkDurabilityCard(
  */
 @Composable
 private fun RunWalkDurabilityHeader(durability: RunWalkDurability) {
-    val scheme = MaterialTheme.colorScheme
-    val containerColor = if (durability.isContinuousRun) scheme.primaryContainer else scheme.secondaryContainer
-    val contentColor = if (durability.isContinuousRun) scheme.onPrimaryContainer else scheme.onSecondaryContainer
+    val semantic = FitThemeTokens.semanticColors
+    val containerColor = if (durability.isContinuousRun) semantic.zoneContainer else semantic.cautionContainer
+    val contentColor = if (durability.isContinuousRun) semantic.onZoneContainer else semantic.onCautionContainer
     val pillLabel = if (durability.isContinuousRun) {
         "100% Continuous Run"
     } else {
@@ -1070,13 +1074,14 @@ private fun RunWalkDurabilityHeader(durability: RunWalkDurability) {
 }
 
 /**
- * Two-segment horizontal bar plotting running share (`primary`) vs. walking share (`tertiary`),
+ * Two-segment horizontal bar plotting running share (`zoneAccent`) vs. walking share (`cautionAccent`),
  * guarding against zero weights so `Modifier.weight` is strictly positive.
  *
  * @param durability [RunWalkDurability] percentages to plot.
  */
 @Composable
 private fun RunWalkStackedBar(durability: RunWalkDurability) {
+    val semantic = FitThemeTokens.semanticColors
     val runPercent = durability.runningPercent
     val walkPercent = durability.walkingPercent
     Row(
@@ -1090,10 +1095,10 @@ private fun RunWalkStackedBar(durability: RunWalkDurability) {
             return@Row
         }
         if (runPercent > 0) {
-            ZoneBarSegment(MaterialTheme.colorScheme.primary, Modifier.weight(runPercent.toFloat()))
+            ZoneBarSegment(semantic.zoneAccent, Modifier.weight(runPercent.toFloat()))
         }
         if (walkPercent > 0) {
-            ZoneBarSegment(MaterialTheme.colorScheme.tertiary, Modifier.weight(walkPercent.toFloat()))
+            ZoneBarSegment(semantic.cautionAccent, Modifier.weight(walkPercent.toFloat()))
         }
     }
 }
@@ -1235,10 +1240,11 @@ private fun SplitsTableHeaderRow() {
  */
 @Composable
 private fun KilometerSplitRow(split: KilometerSplit) {
+    val semantic = FitThemeTokens.semanticColors
     val runPercentColor = if (split.runningPercent >= CONTINUOUS_SPLIT_RUN_PERCENT_THRESHOLD) {
-        MaterialTheme.colorScheme.primary
+        semantic.zoneAccent
     } else {
-        MaterialTheme.colorScheme.tertiary
+        semantic.cautionAccent
     }
     Row(
         modifier = Modifier
@@ -1560,17 +1566,18 @@ private fun RunNotesSaveStatusText(
     hasUnsavedNotes: Boolean,
     isCleanAndSaved: Boolean,
 ) {
+    val semantic = FitThemeTokens.semanticColors
     when {
         hasUnsavedNotes -> Text(
             text = "Unsaved changes — tap Save Notes",
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.tertiary,
+            color = semantic.cautionAccent,
             modifier = Modifier.testTag("run_notes_status_text"),
         )
         isCleanAndSaved -> Text(
             text = "Saved to on-device run log ✓",
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
+            color = semantic.zoneAccent,
             modifier = Modifier.testTag("run_notes_status_text"),
         )
     }

@@ -49,7 +49,12 @@ import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.domain.aerobic.AnalyzedRun
 import com.ravi.fit.domain.aerobic.RunTag
+import com.ravi.fit.domain.coach.CrossModalBodyNote
 import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.NextRunFocusCue
+import com.ravi.fit.domain.coach.NextRunFocusEngine
+import com.ravi.fit.domain.coach.PreRunBriefing
+import com.ravi.fit.domain.coach.ProposedStrengthSwap
 import com.ravi.fit.domain.coach.RunCoachContext
 import com.ravi.fit.domain.coach.StrengthCoachContext
 import com.ravi.fit.domain.coach.StrengthExerciseCoachSummary
@@ -57,6 +62,7 @@ import com.ravi.fit.domain.coach.StrengthSetCoachSummary
 import com.ravi.fit.domain.coach.WorkoutCoachContext
 import com.ravi.fit.domain.hybrid.HybridReadinessAnalyzer
 import com.ravi.fit.domain.hybrid.HybridTodaySummary
+import com.ravi.fit.domain.hybrid.LowerBodyFatigueWarning
 import com.ravi.fit.domain.strength.CompletedStrengthWorkoutSummary
 import com.ravi.fit.domain.strength.StrengthHubViewState
 import com.ravi.fit.domain.strength.WorkoutTemplate
@@ -152,7 +158,11 @@ private const val NEXT_TEMPLATE_STEP = 1
  * @property onClearGeminiApiKey Callback invoked to delete a stored on-device Gemini API key.
  * @property onSaveAthleteProfile Callback invoked to persist personal athlete profile context.
  * @property strengthViewState Reactive [StrengthHubViewState] driving templates, active lift, and history.
- * @property strengthCallbacks [StrengthLoggerCallbacks] forwarding set, swap, timer, and finish actions.
+ * @property strengthCallbacks [StrengthLoggerCallbacks] forwarding set, swap, timer, tailor, and finish actions.
+ * @property onAcceptProposedRunFocus Callback invoked when the athlete confirms a proposed pre-run focus update.
+ * @property onAcceptProposedStrengthSwap Callback invoked when the athlete confirms a proposed exercise swap.
+ * @property onSaveBodyNote Callback invoked when the athlete confirms saving a 7-day cross-modal body note.
+ * @property onDismissRunCue Callback invoked with `sourceSessionId` when dismissing the active pre-run cue.
  */
 data class ShellCoachCallbacks(
     val coachUiState: CoachUiState = CoachUiState(),
@@ -165,6 +175,10 @@ data class ShellCoachCallbacks(
     val onSaveAthleteProfile: (String) -> Unit = {},
     val strengthViewState: StrengthHubViewState = StrengthHubViewState(),
     val strengthCallbacks: StrengthLoggerCallbacks = StrengthLoggerCallbacks(),
+    val onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit = {},
+    val onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit = {},
+    val onSaveBodyNote: (CrossModalBodyNote) -> Unit = {},
+    val onDismissRunCue: (String) -> Unit = {},
 )
 
 /**
@@ -246,6 +260,10 @@ private fun buildShellCoachCallbacks(
     onSaveAthleteProfile = viewModel::saveAthleteProfile,
     strengthViewState = strengthViewState,
     strengthCallbacks = buildStrengthLoggerCallbacks(strengthViewModel),
+    onAcceptProposedRunFocus = { cue -> coachViewModel?.acceptProposedRunFocus(cue) },
+    onAcceptProposedStrengthSwap = { swap -> coachViewModel?.acceptProposedStrengthSwap(swap) },
+    onSaveBodyNote = { note -> coachViewModel?.saveBodyNote(note) },
+    onDismissRunCue = { sessionId -> coachViewModel?.dismissRunCue(sessionId) },
 )
 
 /**
@@ -284,6 +302,13 @@ private fun buildStrengthLoggerCallbacks(vm: StrengthViewModel?): StrengthLogger
         onDismissFinishPrompt = vm::dismissFinishPrompt,
         onDiscardSession = vm::discardActiveWorkout,
         onSelectCompletedSessionForCoach = vm::selectCompletedSessionForCoach,
+        onStartSafeDefaultTemplate = vm::startSafeDefaultWorkout,
+        onOpenTailorSheet = vm::openTailorSheet,
+        onCloseTailorSheet = vm::closeTailorSheet,
+        onSelectTailorLegs = vm::selectTailorLegsReadiness,
+        onSelectTailorTime = vm::selectTailorTimeBudget,
+        onNudgeTailorWeight = vm::nudgeTailorSlotWeight,
+        onConfirmTailoredWorkout = vm::confirmTailoredWorkout,
         studioCallbacks = buildTemplateStudioCallbacks(vm),
     )
 }
@@ -687,7 +712,7 @@ private fun FitNavHost(
             TodayDestination(navController, uiState.settings, runsUiState, coachCallbacks, onLaunchNrc, onSyncRuns)
         }
         composable(TopLevelTab.RUNS.route) {
-            RunsDestination(navController, uiState, runsUiState, onSelectRunningStage, onHealthConnectAction, onLaunchNrc, onSyncRuns)
+            RunsDestination(navController, uiState, runsUiState, coachCallbacks, onSelectRunningStage, onHealthConnectAction, onLaunchNrc, onSyncRuns)
         }
         composable(TopLevelTab.STRENGTH.route) {
             StrengthDestination(navController, uiState.settings, coachCallbacks)
@@ -759,6 +784,9 @@ private fun StrengthDestination(
                 onShareToGeminiApp = coachCallbacks.onShareText,
                 onOpenSettings = { navigateToTopLevelTab(navController, TopLevelTab.SETTINGS) },
                 onClearThread = { coachCallbacks.onClearCoachThread(strengthContext) },
+                onAcceptProposedRunFocus = coachCallbacks.onAcceptProposedRunFocus,
+                onAcceptProposedStrengthSwap = coachCallbacks.onAcceptProposedStrengthSwap,
+                onSaveBodyNote = coachCallbacks.onSaveBodyNote,
             )
         },
     )
@@ -939,10 +967,19 @@ private fun TodayDestination(
         completedSessions = strengthState.completedSessions,
         settings = settings,
     )
+    val preRunBriefing = resolveShellPreRunBriefing(
+        settings = settings,
+        runsUiState = runsUiState,
+        coachUiState = coachCallbacks.coachUiState,
+        fatigueWarning = hybridSummary.fatigueWarning,
+    )
     val nextRecommendedTemplate = resolveNextRecommendedTemplate(
         templates = strengthState.templates,
         completedSessions = strengthState.completedSessions,
     )
+    val nextLiftStatus = nextRecommendedTemplate?.let { template ->
+        strengthState.continuityByTemplateId[template.templateId]
+    }
     TodayScreen(
         settings = settings,
         onNavigateToRuns = { navigateToTopLevelTab(navController, TopLevelTab.RUNS) },
@@ -955,13 +992,20 @@ private fun TodayDestination(
         nextRecommendedTemplate = nextRecommendedTemplate,
         onStartNextLift = { templateId ->
             navigateToTopLevelTab(navController, TopLevelTab.STRENGTH)
-            coachCallbacks.strengthCallbacks.onStartTemplate(templateId)
+            coachCallbacks.strengthCallbacks.onStartSafeDefaultTemplate(templateId)
             if (strengthState.activeSession != null) {
                 navigateToActiveWorkout(navController)
             }
         },
         isSyncingRuns = runsUiState.isSyncing,
         onSyncRuns = onSyncRuns,
+        preRunBriefing = preRunBriefing,
+        nextLiftStatus = nextLiftStatus,
+        onCustomizeNextLift = { templateId ->
+            navigateToTopLevelTab(navController, TopLevelTab.STRENGTH)
+            coachCallbacks.strengthCallbacks.onOpenTailorSheet(templateId, false)
+        },
+        onDismissRunCue = coachCallbacks.onDismissRunCue,
     )
 }
 
@@ -1016,11 +1060,12 @@ private fun resolveNextRecommendedTemplate(
 }
 
 /**
- * Hosts [RunsScreen] inside [FitNavHost] and wires stage, sync, NRC, and detail actions.
+ * Hosts [RunsScreen] inside [FitNavHost] and wires stage, sync, NRC, pre-run briefing, and detail actions.
  *
  * @param navController Active [NavHostController] executing navigation actions.
  * @param uiState Current [SettingsUiState] snapshot.
  * @param runsUiState Current [RunsUiState] snapshot.
+ * @param coachCallbacks [ShellCoachCallbacks] supplying Coach cues, body notes, and strength fatigue state.
  * @param onSelectRunningStage Callback invoked when toggling [RunningStage].
  * @param onHealthConnectAction Callback invoked from the Health Connect readiness CTA.
  * @param onLaunchNrc Callback invoked when launching Nike Run Club.
@@ -1031,11 +1076,23 @@ private fun RunsDestination(
     navController: NavHostController,
     uiState: SettingsUiState,
     runsUiState: RunsUiState,
+    coachCallbacks: ShellCoachCallbacks,
     onSelectRunningStage: (RunningStage) -> Unit,
     onHealthConnectAction: () -> Unit,
     onLaunchNrc: () -> Unit,
     onSyncRuns: () -> Unit,
 ) {
+    val hybridSummary = evaluateTodayHybridSummary(
+        runsUiState = runsUiState,
+        completedSessions = coachCallbacks.strengthViewState.completedSessions,
+        settings = uiState.settings,
+    )
+    val preRunBriefing = resolveShellPreRunBriefing(
+        settings = uiState.settings,
+        runsUiState = runsUiState,
+        coachUiState = coachCallbacks.coachUiState,
+        fatigueWarning = hybridSummary.fatigueWarning,
+    )
     RunsScreen(
         settings = uiState.settings,
         healthPermissions = uiState.healthPermissions,
@@ -1045,7 +1102,67 @@ private fun RunsDestination(
         onLaunchNrc = onLaunchNrc,
         onSyncRuns = onSyncRuns,
         onOpenRunDetail = { sessionId -> navigateToRunDetail(navController, sessionId) },
+        preRunBriefing = preRunBriefing,
     )
+}
+
+/**
+ * Resolves the single authoritative [PreRunBriefing] shared across `TodayScreen` and `RunsScreen`,
+ * honoring [CoachUiState.isRunCueDismissed] and [CoachUiState.dismissedRunWorkoutKey] when matching
+ * the latest qualifying run so dismissed cues stay hidden until a newer qualifying run syncs.
+ *
+ * @param settings Active [UserSettings] supplying Zone 2 BPM bounds and running stage.
+ * @param runsUiState Current [RunsUiState] supplying analyzed runs.
+ * @param coachUiState Current [CoachUiState] supplying Coach cues, dismissal state, and body notes.
+ * @param fatigueWarning Optional active [LowerBodyFatigueWarning] from recent heavy lower-body lifts.
+ */
+private fun resolveShellPreRunBriefing(
+    settings: UserSettings,
+    runsUiState: RunsUiState,
+    coachUiState: CoachUiState,
+    fatigueWarning: LowerBodyFatigueWarning?,
+): PreRunBriefing {
+    val latestRunTimestamp = runsUiState.analyzedRuns.maxOfOrNull { run -> run.startTimeEpochMillis }
+        ?: NO_WORKOUT_TIMESTAMP_MILLIS
+    val referenceMillis = maxOf(System.currentTimeMillis(), latestRunTimestamp)
+    val autoCue = NextRunFocusEngine.buildAutoCue(
+        runs = runsUiState.analyzedRuns,
+        zone2FloorBpm = settings.zone2FloorBpm,
+        zone2CeilingBpm = settings.zone2CeilingBpm,
+        runningStage = settings.runningStage,
+        nowEpochMillis = referenceMillis,
+    )
+    val latestQualifyingRun = autoCue?.let { cue ->
+        runsUiState.analyzedRuns.firstOrNull { run -> run.sessionId == cue.sourceSessionId }
+    }
+    val isDismissedForLatestRun = coachUiState.isRunCueDismissed &&
+        latestQualifyingRun != null &&
+        isDismissedRunMatch(latestQualifyingRun, coachUiState.dismissedRunWorkoutKey)
+    return NextRunFocusEngine.resolvePreRunBriefing(
+        autoCue = if (isDismissedForLatestRun) null else autoCue,
+        coachCue = if (isDismissedForLatestRun) null else coachUiState.activeRunFocusCue,
+        latestQualifyingRun = latestQualifyingRun,
+        fatigueWarning = fatigueWarning,
+        bodyNote = coachUiState.activeBodyNote,
+        zone2FloorBpm = settings.zone2FloorBpm,
+        zone2CeilingBpm = settings.zone2CeilingBpm,
+        nowEpochMillis = referenceMillis,
+    )
+}
+
+/**
+ * Checks whether [run] (or any of its deduplicated alias IDs) matches [dismissedRunWorkoutKey].
+ *
+ * @param run Latest qualifying [AnalyzedRun] being evaluated for pre-run briefing.
+ * @param dismissedRunWorkoutKey Persisted `"run:<sessionId>"` workout key marked dismissed, if any.
+ */
+private fun isDismissedRunMatch(
+    run: AnalyzedRun,
+    dismissedRunWorkoutKey: String?,
+): Boolean {
+    if (dismissedRunWorkoutKey.isNullOrBlank()) return false
+    val candidateKeys = (listOf(run.sessionId) + run.aliasSessionIds).map(RunCoachContext::buildRunWorkoutKey)
+    return dismissedRunWorkoutKey in candidateKeys
 }
 
 /**
@@ -1094,6 +1211,9 @@ private fun RunDetailDestination(
                 onShareToGeminiApp = coachCallbacks.onShareText,
                 onOpenSettings = { navigateToTopLevelTab(navController, TopLevelTab.SETTINGS) },
                 onClearThread = { coachCallbacks.onClearCoachThread(runCoachContext) },
+                onAcceptProposedRunFocus = coachCallbacks.onAcceptProposedRunFocus,
+                onAcceptProposedStrengthSwap = coachCallbacks.onAcceptProposedStrengthSwap,
+                onSaveBodyNote = coachCallbacks.onSaveBodyNote,
             )
         },
     )

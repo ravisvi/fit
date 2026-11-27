@@ -2,164 +2,185 @@ package com.ravi.fit.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-/** Primary athletic emerald brand color for light theme. */
-internal val EmeraldPrimaryLight = Color(0xFF006C4C)
+/** Crisp Cobalt primary brand color for light theme CTAs and Coach targets. */
+internal val CobaltPrimaryLight = Color(0xFF2563EB)
 
-/** Foreground content color atop primary emerald in light theme. */
-internal val OnEmeraldPrimaryLight = Color(0xFFFFFFFF)
+/** Foreground content color atop primary Cobalt in light theme. */
+internal val OnCobaltPrimaryLight = Color(0xFFFFFFFF)
 
-/** Soft emerald container fill for highlighted badges and cards in light theme. */
-internal val EmeraldContainerLight = Color(0xFF89F8C7)
+/** Soft Cobalt container fill for Coach highlights and active focus markers in light theme. */
+internal val CobaltContainerLight = Color(0xFFDBEAFE)
 
-/** Foreground content color atop light emerald containers. */
-internal val OnEmeraldContainerLight = Color(0xFF002114)
+/** Foreground content color atop light Cobalt containers. */
+internal val OnCobaltContainerLight = Color(0xFF1E3A8A)
 
-/** Cool athletic slate secondary accent for light theme. */
-internal val SlateSecondaryLight = Color(0xFF4C6358)
+/** Neutral Zinc secondary accent for light theme supporting labels and chips. */
+internal val ZincSecondaryLight = Color(0xFF475569)
 
-/** Foreground content color atop secondary slate in light theme. */
-internal val OnSlateSecondaryLight = Color(0xFFFFFFFF)
+/** Foreground content color atop secondary Zinc in light theme. */
+internal val OnZincSecondaryLight = Color(0xFFFFFFFF)
 
-/** Muted slate secondary container surface for light theme. */
-internal val SlateSecondaryContainerLight = Color(0xFFCEE9DA)
+/** Subtle neutral Zinc secondary container surface for light theme. */
+internal val ZincSecondaryContainerLight = Color(0xFFE2E8F0)
 
-/** Foreground content color atop light secondary slate containers. */
-internal val OnSlateSecondaryContainerLight = Color(0xFF092017)
+/** Foreground content color atop light secondary Zinc containers. */
+internal val OnZincSecondaryContainerLight = Color(0xFF1E293B)
 
-/** Aerobic teal tertiary accent for Zone 2 and recovery cues in light theme. */
-internal val TealTertiaryLight = Color(0xFF3D6373)
+/** Emerald tertiary accent for Zone 2 aerobic adherence and completion cues in light theme. */
+internal val EmeraldTertiaryLight = Color(0xFF047857)
 
-/** Foreground content color atop tertiary teal in light theme. */
-internal val OnTealTertiaryLight = Color(0xFFFFFFFF)
+/** Foreground content color atop tertiary Emerald in light theme. */
+internal val OnEmeraldTertiaryLight = Color(0xFFFFFFFF)
 
-/** Soft aerobic teal container fill for light theme. */
-internal val TealTertiaryContainerLight = Color(0xFFC1E8FB)
+/** Soft Emerald container fill for Zone 2 badges and streaks in light theme. */
+internal val EmeraldTertiaryContainerLight = Color(0xFFD1FAE5)
 
-/** Foreground content color atop light tertiary teal containers. */
-internal val OnTealTertiaryContainerLight = Color(0xFF001F29)
+/** Foreground content color atop light tertiary Emerald containers. */
+internal val OnEmeraldTertiaryContainerLight = Color(0xFF064E3B)
 
-/** High-contrast alert red for light theme errors and warnings. */
-internal val ErrorLight = Color(0xFFBA1A1A)
+/** High-contrast Coral alert accent for light theme errors, RIR 0, and peak soreness warnings. */
+internal val CoralErrorLight = Color(0xFFB91C1C)
 
-/** Foreground content color atop light theme error fills. */
-internal val OnErrorLight = Color(0xFFFFFFFF)
+/** Foreground content color atop light theme Coral error fills. */
+internal val OnCoralErrorLight = Color(0xFFFFFFFF)
 
-/** Soft red container fill for alert banners in light theme. */
-internal val ErrorContainerLight = Color(0xFFFFDAD6)
+/** Soft Coral container fill for alert banners in light theme. */
+internal val CoralErrorContainerLight = Color(0xFFFEE2E2)
 
-/** Foreground content color atop light theme error containers. */
-internal val OnErrorContainerLight = Color(0xFF410002)
+/** Foreground content color atop light theme Coral error containers. */
+internal val OnCoralErrorContainerLight = Color(0xFF450A0A)
 
-/** Clean neutral-emerald tinted background for light theme screens. */
-internal val SlateBackgroundLight = Color(0xFFF5FBF7)
+/** Neutral slate-white canvas background for light theme screens. */
+internal val NeutralBackgroundLight = Color(0xFFF8FAFC)
 
-/** Primary text and icon color atop light theme backgrounds. */
-internal val OnSlateBackgroundLight = Color(0xFF171D1A)
+/** High-contrast primary ink color atop light theme backgrounds. */
+internal val OnNeutralBackgroundLight = Color(0xFF0F172A)
 
-/** Card and sheet surface fill for light theme. */
-internal val SlateSurfaceLight = Color(0xFFF5FBF7)
+/** Pure white primary card and sheet surface fill for light theme. */
+internal val NeutralSurfaceLight = Color(0xFFFFFFFF)
 
-/** Primary text and icon color atop light theme surfaces. */
-internal val OnSlateSurfaceLight = Color(0xFF171D1A)
+/** Primary ink color atop light theme surfaces. */
+internal val OnNeutralSurfaceLight = Color(0xFF0F172A)
 
-/** Elevated card variant fill for light theme sections. */
-internal val SlateSurfaceVariantLight = Color(0xFFDBE5DD)
+/** Elevated neutral surface variant fill for light theme chips and wells. */
+internal val NeutralSurfaceVariantLight = Color(0xFFE2E8F0)
 
-/** Crisp navigation bar and container surface fill for light theme. */
-internal val SlateSurfaceContainerLight = Color(0xFFE8F1EC)
+/** Clean card and navigation bar container fill for light theme. */
+internal val NeutralSurfaceContainerLight = Color(0xFFFFFFFF)
 
-/** Subtle low-elevation container fill for light theme. */
-internal val SlateSurfaceContainerLowLight = Color(0xFFEFF6F2)
+/** Subtle recessed container fill for light theme grouped sections. */
+internal val NeutralSurfaceContainerLowLight = Color(0xFFF1F5F9)
 
-/** High-elevation container fill for light theme modals and bars. */
-internal val SlateSurfaceContainerHighLight = Color(0xFFE1ECE6)
+/** High-elevation container fill for light theme modals and sticky bars. */
+internal val NeutralSurfaceContainerHighLight = Color(0xFFE2E8F0)
 
-/** Secondary text and icon color atop light theme surface variants. */
-internal val OnSlateSurfaceVariantLight = Color(0xFF404943)
+/** Secondary slate ink color atop light theme surface variants. */
+internal val OnNeutralSurfaceVariantLight = Color(0xFF475569)
 
-/** Crisp border and divider tone for light theme outlines. */
-internal val SlateOutlineLight = Color(0xFF707973)
+/** Crisp border tone for light theme controls and outlined buttons. */
+internal val NeutralOutlineLight = Color(0xFF64748B)
 
 /** Subtle hairline divider tone for light theme cards. */
-internal val SlateOutlineVariantLight = Color(0xFFBFC9C2)
+internal val NeutralOutlineVariantLight = Color(0xFFCBD5E1)
 
-/** Luminous athletic emerald primary color for dark theme. */
-internal val EmeraldPrimaryDark = Color(0xFF6CDBAC)
+/** Luminous Cobalt primary color for dark theme CTAs and Coach targets. */
+internal val CobaltPrimaryDark = Color(0xFF60A5FA)
 
-/** Foreground content color atop primary emerald in dark theme. */
-internal val OnEmeraldPrimaryDark = Color(0xFF003826)
+/** Foreground content color atop primary Cobalt in dark theme. */
+internal val OnCobaltPrimaryDark = Color(0xFF0B1F42)
 
-/** Deep emerald container fill for highlighted cards in dark theme. */
-internal val EmeraldContainerDark = Color(0xFF005138)
+/** Deep Indigo-Cobalt container fill for Coach highlights in dark theme. */
+internal val CobaltContainerDark = Color(0xFF172554)
 
-/** Foreground content color atop dark emerald containers. */
-internal val OnEmeraldContainerDark = Color(0xFF89F8C7)
+/** Foreground content color atop dark Cobalt containers. */
+internal val OnCobaltContainerDark = Color(0xFFDBEAFE)
 
-/** Muted cool slate secondary accent for dark theme. */
-internal val SlateSecondaryDark = Color(0xFFB3CCBE)
+/** Neutral Zinc secondary accent for dark theme supporting chips and labels. */
+internal val ZincSecondaryDark = Color(0xFF94A3B8)
 
-/** Foreground content color atop secondary slate in dark theme. */
-internal val OnSlateSecondaryDark = Color(0xFF1F352B)
+/** Foreground content color atop secondary Zinc in dark theme. */
+internal val OnZincSecondaryDark = Color(0xFF0F172A)
 
-/** Deep slate secondary container surface for dark theme. */
-internal val SlateSecondaryContainerDark = Color(0xFF354B41)
+/** Deep Zinc secondary container surface for dark theme. */
+internal val ZincSecondaryContainerDark = Color(0xFF1E293B)
 
-/** Foreground content color atop dark secondary slate containers. */
-internal val OnSlateSecondaryContainerDark = Color(0xFFCEE9DA)
+/** Foreground content color atop dark secondary Zinc containers. */
+internal val OnZincSecondaryContainerDark = Color(0xFFE2E8F0)
 
-/** Crisp aerobic teal tertiary accent for dark theme. */
-internal val TealTertiaryDark = Color(0xFFA5CCDF)
+/** Crisp Emerald tertiary accent for Zone 2 aerobic adherence and completion in dark theme. */
+internal val EmeraldTertiaryDark = Color(0xFF34D399)
 
-/** Foreground content color atop tertiary teal in dark theme. */
-internal val OnTealTertiaryDark = Color(0xFF073543)
+/** Foreground content color atop tertiary Emerald in dark theme. */
+internal val OnEmeraldTertiaryDark = Color(0xFF022C22)
 
-/** Deep aerobic teal container fill for dark theme. */
-internal val TealTertiaryContainerDark = Color(0xFF244C5B)
+/** Deep Emerald container fill for Zone 2 badges and streaks in dark theme. */
+internal val EmeraldTertiaryContainerDark = Color(0xFF064E3B)
 
-/** Foreground content color atop dark tertiary teal containers. */
-internal val OnTealTertiaryContainerDark = Color(0xFFC1E8FB)
+/** Foreground content color atop dark tertiary Emerald containers. */
+internal val OnEmeraldTertiaryContainerDark = Color(0xFFD1FAE5)
 
-/** Accessible coral-red error accent for dark theme. */
-internal val ErrorDark = Color(0xFFFFB4AB)
+/** Accessible Coral error accent for dark theme RIR 0 and peak alert cues. */
+internal val CoralErrorDark = Color(0xFFF87171)
 
-/** Foreground content color atop dark theme error fills. */
-internal val OnErrorDark = Color(0xFF690005)
+/** Foreground content color atop dark theme Coral error fills. */
+internal val OnCoralErrorDark = Color(0xFF450A0A)
 
-/** Deep crimson container fill for alert banners in dark theme. */
-internal val ErrorContainerDark = Color(0xFF93000A)
+/** Deep Coral-crimson container fill for alert banners in dark theme. */
+internal val CoralErrorContainerDark = Color(0xFF450A0A)
 
-/** Foreground content color atop dark theme error containers. */
-internal val OnErrorContainerDark = Color(0xFFFFDAD6)
+/** Foreground content color atop dark theme Coral error containers. */
+internal val OnCoralErrorContainerDark = Color(0xFFFEE2E2)
 
-/** Deep carbon-slate background for dark theme screens. */
-internal val SlateBackgroundDark = Color(0xFF0F1512)
+/** Neutral deep charcoal-zinc background for dark theme screens. */
+internal val NeutralBackgroundDark = Color(0xFF0B0E14)
 
-/** Primary text and icon color atop dark theme backgrounds. */
-internal val OnSlateBackgroundDark = Color(0xFFDEE4DF)
+/** High-contrast foreground ink color atop dark theme backgrounds. */
+internal val OnNeutralBackgroundDark = Color(0xFFF1F5F9)
 
-/** Card and sheet surface fill for dark theme. */
-internal val SlateSurfaceDark = Color(0xFF0F1512)
+/** Neutral charcoal surface fill for dark theme screens. */
+internal val NeutralSurfaceDark = Color(0xFF0B0E14)
 
-/** Primary text and icon color atop dark theme surfaces. */
-internal val OnSlateSurfaceDark = Color(0xFFDEE4DF)
+/** Primary foreground ink color atop dark theme surfaces. */
+internal val OnNeutralSurfaceDark = Color(0xFFF1F5F9)
 
-/** Elevated slate surface variant fill for dark theme cards. */
-internal val SlateSurfaceVariantDark = Color(0xFF222B26)
+/** Elevated charcoal surface variant fill for dark theme chips and wells. */
+internal val NeutralSurfaceVariantDark = Color(0xFF1E2636)
 
-/** Crisp navigation bar and container surface fill for dark theme. */
-internal val SlateSurfaceContainerDark = Color(0xFF18211D)
+/** Crisp charcoal card and bar container fill for dark theme. */
+internal val NeutralSurfaceContainerDark = Color(0xFF151B26)
 
-/** Subtle low-elevation container fill for dark theme. */
-internal val SlateSurfaceContainerLowDark = Color(0xFF141C18)
+/** Subtle low-elevation charcoal container fill for dark theme. */
+internal val NeutralSurfaceContainerLowDark = Color(0xFF10141D)
 
-/** High-elevation container fill for dark theme modals and bars. */
-internal val SlateSurfaceContainerHighDark = Color(0xFF1F2924)
+/** High-elevation charcoal container fill for dark theme modals and sticky bars. */
+internal val NeutralSurfaceContainerHighDark = Color(0xFF1E2636)
 
-/** Secondary text and icon color atop dark theme surface variants. */
-internal val OnSlateSurfaceVariantDark = Color(0xFFBFC9C2)
+/** Secondary cool-slate ink color atop dark theme surface variants. */
+internal val OnNeutralSurfaceVariantDark = Color(0xFF94A3B8)
 
-/** Crisp border and outline tone for dark theme controls. */
-internal val SlateOutlineDark = Color(0xFF8A938C)
+/** Crisp outline tone for dark theme controls and inputs. */
+internal val NeutralOutlineDark = Color(0xFF475569)
 
 /** Subtle hairline divider tone for dark theme cards. */
-internal val SlateOutlineVariantDark = Color(0xFF404943)
+internal val NeutralOutlineVariantDark = Color(0xFF263042)
+
+/** Amber caution accent for light theme diagnosis, layoff re-entry, and HR caps. */
+internal val AmberCautionLight = Color(0xFFB45309)
+
+/** Soft Amber container fill for light theme caution banners. */
+internal val AmberCautionContainerLight = Color(0xFFFEF3C7)
+
+/** High-contrast foreground ink atop light Amber containers. */
+internal val OnAmberCautionContainerLight = Color(0xFF451A03)
+
+/** Luminous Amber caution accent for dark theme diagnosis, layoff re-entry, and HR caps. */
+internal val AmberCautionDark = Color(0xFFFBBF24)
+
+/** Deep Amber container fill for dark theme caution banners. */
+internal val AmberCautionContainerDark = Color(0xFF451A03)
+
+/** High-contrast foreground ink atop dark Amber containers. */
+internal val OnAmberCautionContainerDark = Color(0xFFFEF3C7)
+
+/** Cobalt semantic coach accent for light theme focus markers and Coach highlights. */
+internal val CobaltCoachAccentLight = Color(0xFF1D4ED8)

@@ -204,9 +204,10 @@ data class TemplateStudioDraft(
  * @property weightLbs Load in pounds (`0.0` for bodyweight).
  * @property repsOrSeconds Target/completed repetitions or duration in seconds.
  * @property isTimedSet `true` when [repsOrSeconds] represents seconds rather than reps.
- * @property rir Logged Reps-in-Reserve (`0..4`), or `null` for warm-up/timed sets.
+ * @property rir Logged Reps-in-Reserve (`0..4`), or `null` until rated by the athlete.
  * @property isCompleted `true` when checked off by the athlete (unchecked sets never block Finish).
  * @property estimatedOneRepMaxLbs Live Epley estimated 1RM in pounds, or `null` when inapplicable.
+ * @property targetRir Optional prescribed target Reps-in-Reserve (`0..4`) shown as a `🎯` coaching marker.
  */
 data class LoggedStrengthSet(
     val setId: Long,
@@ -218,6 +219,7 @@ data class LoggedStrengthSet(
     val rir: Int?,
     val isCompleted: Boolean,
     val estimatedOneRepMaxLbs: Double?,
+    val targetRir: Int? = null,
 )
 
 /**
@@ -251,11 +253,14 @@ data class ActiveExerciseGroup(
  * @property workSeconds Default work interval duration in seconds for circuit quick-timers.
  * @property transitionSeconds Default jump-rope / station transition duration in seconds.
  * @property restSeconds Default rest timer duration in seconds triggered on set completion.
- * @property roundsCount Total circuit rounds configured for the routine (`1` for straight-set workouts).
  * @property startedAtEpochMillis UTC epoch timestamp in milliseconds when the workout started.
  * @property hasStructuralChanges `true` if exercises were swapped, reordered, added, or set counts changed.
  * @property notes Athlete workout notes.
  * @property exerciseGroups Ordered [ActiveExerciseGroup] cards in the live session.
+ * @property roundsCount Total circuit rounds configured for the routine (`1` for straight-set workouts).
+ * @property isSessionOnlyTailoring `true` when adjusted for today only without altering master template prompts.
+ * @property sessionFocusCue Optional coaching focus banner displayed during the active workout.
+ * @property sessionFocusBadge Optional compact focus chip label (e.g., `"Re-entry"` or `"Tailored"`).
  */
 data class ActiveWorkoutSession(
     val sessionId: String,
@@ -270,6 +275,9 @@ data class ActiveWorkoutSession(
     val notes: String,
     val exerciseGroups: List<ActiveExerciseGroup>,
     val roundsCount: Int = 1,
+    val isSessionOnlyTailoring: Boolean = false,
+    val sessionFocusCue: String? = null,
+    val sessionFocusBadge: String? = null,
 )
 
 /**
@@ -364,8 +372,33 @@ data class CompletedStrengthWorkoutSummary(
 )
 
 /**
- * Unidirectional UI state snapshot driving the Phase 5–6 Strength Hub, Program & Template Studio,
- * and live workout logger.
+ * Ephemeral UI state for the `0ms` offline-first [TailorWorkoutSheet] modal bottom sheet.
+ *
+ * @property isOpen `true` while the tailoring bottom sheet is presented.
+ * @property template Target master [WorkoutTemplate] being tailored, or `null` when closed.
+ * @property legsReadiness Active [LegsReadiness] filter selection (`FRESH`, `NORMAL`, `SORE_PROTECT_RUN`).
+ * @property timeBudget Active [TimeBudget] filter selection (`FULL`, `EXPRESS_30M`).
+ * @property variants Map of readiness/time keys (`"fresh"`, `"normal"`, `"sore"`, `"express30"`) to [TailoredWorkoutPlan].
+ * @property activePlan Currently previewed [TailoredWorkoutPlan] including any manual `±2.5 lb` nudges.
+ * @property isRefiningWithCoach `true` while a non-blocking Cloud Gemini refinement request is in flight.
+ * @property coachAdjustedCount Number of exercise or circuit values modified by Gemini refinement.
+ * @property isApplyToActiveSession `true` when editing uncompleted sets of an in-progress session.
+ */
+data class TailorSheetUiState(
+    val isOpen: Boolean = false,
+    val template: WorkoutTemplate? = null,
+    val legsReadiness: LegsReadiness = LegsReadiness.NORMAL,
+    val timeBudget: TimeBudget = TimeBudget.FULL,
+    val variants: Map<String, TailoredWorkoutPlan> = emptyMap(),
+    val activePlan: TailoredWorkoutPlan? = null,
+    val isRefiningWithCoach: Boolean = false,
+    val coachAdjustedCount: Int = 0,
+    val isApplyToActiveSession: Boolean = false,
+)
+
+/**
+ * Unidirectional UI state snapshot driving the Phase 5–8 Strength Hub, Program & Template Studio,
+ * continuity badges, `TailorWorkoutSheet`, and live workout logger.
  *
  * @property templates Ordered active master [WorkoutTemplate] routines (4 personal routines pre-seeded).
  * @property archivedTemplates Archived [WorkoutTemplate] routines available for 1-tap restoration.
@@ -377,6 +410,8 @@ data class CompletedStrengthWorkoutSummary(
  * @property selectedCoachSessionId Optional `sessionId` of a completed workout focused in AI Coach.
  * @property studioDraft Active [TemplateStudioDraft] when the Template Studio editor is open, or `null`.
  * @property circuitPlayer Current [CircuitPlayerState] for guided timed-circuit sessions.
+ * @property continuityByTemplateId Pre-computed [TemplateContinuityStatus] keyed by `templateId`.
+ * @property tailorSheet Reactive [TailorSheetUiState] backing the `0ms` offline-first workout tailor sheet.
  */
 data class StrengthHubViewState(
     val templates: List<WorkoutTemplate> = emptyList(),
@@ -389,5 +424,219 @@ data class StrengthHubViewState(
     val selectedCoachSessionId: String? = null,
     val studioDraft: TemplateStudioDraft? = null,
     val circuitPlayer: CircuitPlayerState = CircuitPlayerState(),
+    val continuityByTemplateId: Map<String, TemplateContinuityStatus> = emptyMap(),
+    val tailorSheet: TailorSheetUiState = TailorSheetUiState(),
 )
+
+/**
+ * Continuity layoff tier derived from days since the same routine (and softened by cross-template
+ * movement-pattern recency within `7` days).
+ */
+enum class LayoffTier {
+    /** `0–10` days since same template: normal continuity and RIR-gated `+2.5 lb` progression. */
+    NORMAL_1_10D,
+
+    /** `11–20` days since same template: conservative `~-7.5%` re-entry deload and `🎯 RIR 3`. */
+    RE_ENTRY_11_20D,
+
+    /** `21+` days since same template: protective `~-12.5%` ramp-back, `🎯 RIR 3`, and `-1` working set. */
+    RAMP_BACK_21D_PLUS,
+}
+
+/**
+ * Athlete-selected lower-body and CNS readiness state in `TailorWorkoutSheet`.
+ */
+enum class LegsReadiness {
+    /** Well-rested legs and nervous system; allows RIR-earned progression. */
+    FRESH,
+
+    /** Standard readiness preserving current continuity loads. */
+    NORMAL,
+
+    /** Heavy or sore legs; trims lower-body load/volume to protect upcoming Zone 2 runs. */
+    SORE_PROTECT_RUN,
+}
+
+/**
+ * Athlete-selected session duration budget in `TailorWorkoutSheet`.
+ */
+enum class TimeBudget {
+    /** Standard full routine volume and intervals. */
+    FULL,
+
+    /** Condensed ~30-minute express prescription trimming accessory volume or circuit rounds. */
+    EXPRESS_30M,
+}
+
+/**
+ * Single tailored set prescription produced by `StrengthContinuityEngine`.
+ *
+ * @property setNumber 1-based ordinal within its exercise slot.
+ * @property setType Prescribed [SetType] (`WARMUP`, `TOP`, or `WORKING`).
+ * @property weightLbs Prescribed load in pounds (`0.0` for bodyweight/timed).
+ * @property repsOrSeconds Prescribed repetition count or timed seconds.
+ * @property isTimedSet `true` when [repsOrSeconds] represents seconds.
+ * @property targetRir Optional target Reps-in-Reserve (`0..4`) rendered as `🎯 RIR N`.
+ */
+data class PrescribedSetSpec(
+    val setNumber: Int,
+    val setType: SetType,
+    val weightLbs: Double,
+    val repsOrSeconds: Int,
+    val isTimedSet: Boolean,
+    val targetRir: Int?,
+)
+
+/**
+ * Before-vs-after exercise diff row rendered inside `TailorWorkoutSheet`.
+ *
+ * @property slotIndex 0-based index of the slot in the source [WorkoutTemplate].
+ * @property exerciseId Target [ExerciseDefinition] slug.
+ * @property exerciseName Exercise display name.
+ * @property movementPattern Biomechanical [MovementPattern] of the exercise.
+ * @property isAssistedMovement `true` when counterweight assistance is used (inverted deload math).
+ * @property previousTopWeightLbs Prior completed top/working load for comparison, or `null` if none.
+ * @property prescribedSets Ordered list of [PrescribedSetSpec] rows for this exercise.
+ * @property summaryBeforeAfter Concise diff string (e.g., `"170 → 152.5 lb × 5 (-10%)"`).
+ */
+data class TailoredExerciseDiff(
+    val slotIndex: Int,
+    val exerciseId: String,
+    val exerciseName: String,
+    val movementPattern: MovementPattern,
+    val isAssistedMovement: Boolean,
+    val previousTopWeightLbs: Double?,
+    val prescribedSets: List<PrescribedSetSpec>,
+    val summaryBeforeAfter: String,
+)
+
+/**
+ * Interval-only prescription diff for timed circuits (zero `lb` or `RIR` clutter).
+ *
+ * @property previousRounds Baseline round count from the template.
+ * @property prescribedRounds Tailored round count for today's readiness and time budget.
+ * @property previousWorkSeconds Baseline work station duration in seconds.
+ * @property prescribedWorkSeconds Tailored work station duration in seconds.
+ * @property prescribedTransitionSeconds Tailored transition/jump-rope duration in seconds.
+ * @property prescribedRestSeconds Tailored between-round rest duration in seconds.
+ * @property estimatedTotalMinutes Estimated total circuit duration in whole minutes.
+ */
+data class TailoredCircuitSpec(
+    val previousRounds: Int,
+    val prescribedRounds: Int,
+    val previousWorkSeconds: Int,
+    val prescribedWorkSeconds: Int,
+    val prescribedTransitionSeconds: Int,
+    val prescribedRestSeconds: Int,
+    val estimatedTotalMinutes: Int,
+)
+
+/**
+ * Complete session-only workout prescription generated instantaneously offline (`0ms`) and
+ * optionally refined by Cloud Gemini.
+ *
+ * @property templateId Source [WorkoutTemplate] identifier.
+ * @property templateTitle Routine display title.
+ * @property isTimedCircuit `true` for interval circuits; `false` for straight/ramping strength.
+ * @property layoffTier Evaluated [LayoffTier] (`NORMAL_1_10D`, `RE_ENTRY_11_20D`, `RAMP_BACK_21D_PLUS`).
+ * @property daysSinceSameTemplate Elapsed whole days since this exact template was last completed, or `null`.
+ * @property contextPillText Short context pill shown at the top of the sheet (e.g., `"14d since Squat · Re-entry"`).
+ * @property rationale Concise sports-science explanation for the tailored plan.
+ * @property focusBadge Short badge shown during the live workout (e.g., `"Re-entry"` or `"Express 30m"`).
+ * @property legsReadiness Active [LegsReadiness] selection.
+ * @property timeBudget Active [TimeBudget] selection.
+ * @property exerciseDiffs Ordered [TailoredExerciseDiff] entries mirroring the template slots.
+ * @property circuitSpec Optional [TailoredCircuitSpec] when [isTimedCircuit] is `true`.
+ * @property isCoachRefined `true` when upgraded by a Cloud Gemini Coach response.
+ */
+data class TailoredWorkoutPlan(
+    val templateId: String,
+    val templateTitle: String,
+    val isTimedCircuit: Boolean,
+    val layoffTier: LayoffTier,
+    val daysSinceSameTemplate: Int?,
+    val contextPillText: String,
+    val rationale: String,
+    val focusBadge: String,
+    val legsReadiness: LegsReadiness,
+    val timeBudget: TimeBudget,
+    val exerciseDiffs: List<TailoredExerciseDiff>,
+    val circuitSpec: TailoredCircuitSpec? = null,
+    val isCoachRefined: Boolean = false,
+)
+
+/**
+ * Continuity status summary computed for each template card on `StrengthHubScreen` and `TodayScreen`.
+ *
+ * @property templateId Target [WorkoutTemplate] identifier.
+ * @property layoffTier Evaluated [LayoffTier].
+ * @property daysSinceSameTemplate Elapsed whole days since last completion of this template, or `null`.
+ * @property badgeLabel Concise badge text (e.g., `"Last: 4d ago"`, `"Re-entry · 14d ago"`, `"Ramp-back · 26d"`).
+ * @property lastSummaryLine Short summary of the last session or saved Coach hint.
+ * @property defaultSafePlan Pre-computed [TailoredWorkoutPlan] ready for 1-tap start in `0ms`.
+ */
+data class TemplateContinuityStatus(
+    val templateId: String,
+    val layoffTier: LayoffTier,
+    val daysSinceSameTemplate: Int?,
+    val badgeLabel: String,
+    val lastSummaryLine: String,
+    val defaultSafePlan: TailoredWorkoutPlan,
+)
+
+/**
+ * Cached multi-variant tailoring payload fetched in a single background Gemini call so switching
+ * readiness/time chips in `TailorWorkoutSheet` never waits on another network request.
+ *
+ * @property templateId Source [WorkoutTemplate] identifier.
+ * @property lastSessionId Latest completed session ID anchoring the cache key (`"none"` when fresh).
+ * @property dateKey Local ISO date (`YYYY-MM-DD`) invalidating cache across calendar days.
+ * @property rationale Shared Coach rationale summarizing readiness trade-offs.
+ * @property variants Map of variant key (`"fresh"`, `"normal"`, `"sore"`, `"express30"`) to [TailoredWorkoutPlan].
+ */
+data class TailoredVariantsBundle(
+    val templateId: String,
+    val lastSessionId: String,
+    val dateKey: String,
+    val rationale: String,
+    val variants: Map<String, TailoredWorkoutPlan>,
+) {
+    /**
+     * Resolves the closest matching [TailoredWorkoutPlan] for [legsReadiness] and [timeBudget].
+     *
+     * @param legsReadiness Selected [LegsReadiness] chip.
+     * @param timeBudget Selected [TimeBudget] chip.
+     */
+    fun variantFor(
+        legsReadiness: LegsReadiness,
+        timeBudget: TimeBudget,
+    ): TailoredWorkoutPlan? {
+        if (timeBudget == TimeBudget.EXPRESS_30M) {
+            return variants[KEY_EXPRESS_30M] ?: variants[KEY_NORMAL]
+        }
+        val key = when (legsReadiness) {
+            LegsReadiness.FRESH -> KEY_FRESH
+            LegsReadiness.NORMAL -> KEY_NORMAL
+            LegsReadiness.SORE_PROTECT_RUN -> KEY_SORE
+        }
+        return variants[key] ?: variants[KEY_NORMAL]
+    }
+
+    /**
+     * Canonical variant lookup keys shared with `CoachPromptBuilder` and `StructuredCoachJsonCodec`.
+     */
+    companion object {
+        /** Variant key for [LegsReadiness.FRESH] + [TimeBudget.FULL]. */
+        const val KEY_FRESH: String = "fresh"
+
+        /** Variant key for [LegsReadiness.NORMAL] + [TimeBudget.FULL]. */
+        const val KEY_NORMAL: String = "normal"
+
+        /** Variant key for [LegsReadiness.SORE_PROTECT_RUN] + [TimeBudget.FULL]. */
+        const val KEY_SORE: String = "sore"
+
+        /** Variant key for [TimeBudget.EXPRESS_30M]. */
+        const val KEY_EXPRESS_30M: String = "express30"
+    }
+}
 

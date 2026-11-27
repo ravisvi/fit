@@ -2,6 +2,7 @@ package com.ravi.fit.ui.strength
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +19,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,6 +45,7 @@ import com.ravi.fit.domain.strength.SetType
 import com.ravi.fit.domain.strength.StrengthHubViewState
 import com.ravi.fit.domain.strength.StrengthMetrics
 import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.theme.FitThemeTokens
 import kotlinx.coroutines.delay
 
 /** Outer padding inside the scrollable body of [ActiveStrengthScreen]. */
@@ -75,6 +78,15 @@ private val StickyTimerVerticalPadding = 8.dp
 /** Minimum touch height and width (`48.dp`) for sticky top bar actions. */
 private val TouchTargetMinSize = 48.dp
 
+/** Horizontal padding inside the compact `"✨ Tailor"` sticky bar button. */
+private val TailorButtonHorizontalPadding = 10.dp
+
+/** Vertical padding inside the compact `"✨ Tailor"` sticky bar button. */
+private val TailorButtonVerticalPadding = 4.dp
+
+/** Corner radius for the collapsed `"🎯 ..."` focus pill in the sticky top bar. */
+private val FocusPillCornerRadius = 10.dp
+
 private const val FULL_WEIGHT = 1f
 private const val SINGLE_LINE = 1
 private const val MILLIS_PER_SECOND = 1_000L
@@ -85,12 +97,12 @@ private const val PREVIEW_HEIGHT_DP = 891
 
 /**
  * Dedicated full-screen active workout route hiding bottom navigation so athletes get maximum
- * gym-floor visibility, a sticky minimize/elapsed/finish top bar, and a sticky pinned rest timer
- * bar that never disappears while scrolling exercises.
+ * gym-floor visibility, a sticky minimize/elapsed/finish top bar, mid-workout `"✨ Tailor"` sheet,
+ * and a sticky pinned rest timer bar that never disappears while scrolling exercises.
  *
  * @param session Live mutable [ActiveWorkoutSession] being logged.
  * @param viewState Parent [StrengthHubViewState] supplying rest timer, circuit player, library, and finish prompt.
- * @param callbacks [StrengthLoggerCallbacks] dispatching set, timer, circuit, and finish actions.
+ * @param callbacks [StrengthLoggerCallbacks] dispatching set, timer, circuit, tailor, and finish actions.
  * @param onBack Callback minimizing the workout back to the Strength Hub without discarding it.
  * @param modifier Optional [Modifier] applied to the full-screen root container.
  */
@@ -103,6 +115,9 @@ fun ActiveStrengthScreen(
     modifier: Modifier = Modifier,
 ) {
     val elapsedSeconds = rememberElapsedWorkoutSeconds(startedAtEpochMillis = session.startedAtEpochMillis)
+    val anySetCompleted = session.exerciseGroups.any { group ->
+        group.sets.any { set -> set.isCompleted }
+    }
 
     Column(
         modifier = modifier
@@ -112,7 +127,10 @@ fun ActiveStrengthScreen(
         ActiveWorkoutStickyTopBar(
             title = session.title,
             elapsedSeconds = elapsedSeconds,
+            focusBadge = session.sessionFocusBadge,
+            showCollapsedFocusBadge = anySetCompleted,
             onBack = onBack,
+            onOpenTailor = { callbacks.onOpenTailorSheet(session.sourceTemplateId, true) },
             onFinish = callbacks.onRequestFinish,
         )
         HorizontalDivider()
@@ -144,22 +162,40 @@ fun ActiveStrengthScreen(
             )
         }
     }
+
+    if (viewState.tailorSheet.isOpen && viewState.tailorSheet.isApplyToActiveSession) {
+        TailorWorkoutSheet(
+            sheetState = viewState.tailorSheet,
+            onDismiss = callbacks.onCloseTailorSheet,
+            onSelectLegs = callbacks.onSelectTailorLegs,
+            onSelectTime = callbacks.onSelectTailorTime,
+            onNudgeWeight = callbacks.onNudgeTailorWeight,
+            onConfirmTailored = callbacks.onConfirmTailoredWorkout,
+            onStartRawTemplate = callbacks.onStartTemplate,
+        )
+    }
 }
 
 /**
  * Sticky top bar outside the scroll container showing a minimize/back button, workout title,
- * live `mm:ss` elapsed badge, and quick `"Finish"` button.
+ * live `mm:ss` elapsed badge, optional collapsed `🎯` focus pill, `"✨ Tailor"`, and `"Finish"`.
  *
  * @param title Active workout title.
  * @param elapsedSeconds Live elapsed duration in whole seconds.
+ * @param focusBadge Optional focus badge text displayed once a set is completed.
+ * @param showCollapsedFocusBadge `true` once Set 1 is completed and the inline focus card collapses.
  * @param onBack Callback popping back to the Strength Hub while keeping the workout active.
+ * @param onOpenTailor Callback opening [TailorWorkoutSheet] to adjust remaining uncompleted sets.
  * @param onFinish Callback initiating workout completion.
  */
 @Composable
 private fun ActiveWorkoutStickyTopBar(
     title: String,
     elapsedSeconds: Long,
+    focusBadge: String?,
+    showCollapsedFocusBadge: Boolean,
     onBack: () -> Unit,
+    onOpenTailor: () -> Unit,
     onFinish: () -> Unit,
 ) {
     Surface(
@@ -193,7 +229,24 @@ private fun ActiveWorkoutStickyTopBar(
                     maxLines = SINGLE_LINE,
                     overflow = TextOverflow.Ellipsis,
                 )
-                ElapsedTimeBadge(elapsedSeconds = elapsedSeconds)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(TopBarGap),
+                ) {
+                    ElapsedTimeBadge(elapsedSeconds = elapsedSeconds)
+                    if (showCollapsedFocusBadge && focusBadge != null) {
+                        CollapsedFocusChip(focusBadge = focusBadge)
+                    }
+                }
+            }
+            OutlinedButton(
+                onClick = onOpenTailor,
+                contentPadding = PaddingValues(horizontal = TailorButtonHorizontalPadding, vertical = TailorButtonVerticalPadding),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinSize)
+                    .testTag("active_tailor_button"),
+            ) {
+                Text(text = "✨ Tailor", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE)
             }
             Button(
                 onClick = onFinish,
@@ -204,6 +257,31 @@ private fun ActiveWorkoutStickyTopBar(
                 Text(text = "Finish", maxLines = SINGLE_LINE)
             }
         }
+    }
+}
+
+/**
+ * Compact Cobalt pill displaying the active session focus badge in the top bar once Set 1 is done.
+ *
+ * @param focusBadge Short focus tag (e.g., `"Re-entry"` or `"Express 30m"`).
+ */
+@Composable
+private fun CollapsedFocusChip(focusBadge: String) {
+    val semantics = FitThemeTokens.semanticColors
+    Surface(
+        shape = RoundedCornerShape(FocusPillCornerRadius),
+        color = semantics.coachContainer,
+        contentColor = semantics.onCoachContainer,
+        modifier = Modifier.testTag("active_collapsed_focus_chip"),
+    ) {
+        Text(
+            text = "🎯 $focusBadge",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = SINGLE_LINE,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = ElapsedBadgeHorizontalPadding, vertical = ElapsedBadgeVerticalPadding),
+        )
     }
 }
 

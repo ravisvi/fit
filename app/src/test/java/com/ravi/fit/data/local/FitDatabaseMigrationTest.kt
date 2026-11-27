@@ -19,10 +19,11 @@ import org.robolectric.annotation.Config
 
 /**
  * Robolectric SQLite migration test verifying that [FitDatabase.MIGRATION_1_2],
- * [FitDatabase.MIGRATION_2_3], and [FitDatabase.MIGRATION_3_4] upgrade real `version = 1`,
- * `version = 2`, and `version = 3` databases to `version = 4` without losing `run_annotations`,
- * `coach_messages`, `workout_templates`, `workout_sessions`, or `session_sets`, while adding
- * `isArchived` to `workout_templates`.
+ * [FitDatabase.MIGRATION_2_3], [FitDatabase.MIGRATION_3_4], and [FitDatabase.MIGRATION_4_5]
+ * upgrade real `version = 1`, `version = 2`, `version = 3`, and `version = 4` databases to
+ * `version = 5` without losing `run_annotations`, `coach_messages`, `workout_templates`,
+ * `workout_sessions`, or `session_sets`, while adding `isArchived`, `targetRir`,
+ * `isSessionOnlyTailoring`, and `coaching_cues`.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -41,11 +42,11 @@ class FitDatabaseMigrationTest {
 
     /**
      * Seeds a genuine `version = 1` database containing Run #1's note, migrates all the way to
-     * `version = 4` (`MIGRATION_1_2` + `MIGRATION_2_3` + `MIGRATION_3_4`), and verifies notes,
-     * coach messages, and strength DAO persistence all succeed.
+     * `version = 5` (`1 -> 2 -> 3 -> 4 -> 5`), and verifies notes, coach messages, strength DAO
+     * persistence, and `coaching_cues` all succeed.
      */
     @Test
-    fun migration1To2To3To4_preservesRunAnnotationsAndEnablesCoachAndStrengthTables() = runTest {
+    fun migration1To5_preservesRunAnnotationsAndEnablesCoachStrengthAndCuesTables() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.deleteDatabase(MIGRATION_TEST_DB_NAME)
         seedVersion1Database(context)
@@ -70,19 +71,29 @@ class FitDatabaseMigrationTest {
         db.strengthDao().upsertExercises(
             listOf(ExerciseEntity(REAL_EXERCISE_ID, REAL_EXERCISE_NAME, PATTERN_SQUAT, false)),
         )
+        db.coachingCueDao().upsertCue(
+            CoachingCueEntity(
+                cueKey = TEST_CUE_KEY,
+                category = "RUN_FOCUS",
+                payloadJson = "{\"openingPaceChip\":\"Open Km 1-2 ~7:50/km\"}",
+                sourceWorkoutKey = "run:$REAL_RUN_ONE_SESSION_ID",
+                updatedAtEpochMillis = REAL_RUN_ONE_UPDATED_MILLIS,
+            ),
+        )
         assertEquals(
             EXPECTED_SINGLE_ROW,
             db.coachMessageDao().getMessagesForWorkoutKeys(listOf("run:$REAL_RUN_ONE_SESSION_ID")).size,
         )
         assertEquals(EXPECTED_SINGLE_ROW, db.strengthDao().countExercises())
+        assertEquals(TEST_CUE_KEY, db.coachingCueDao().getCue(TEST_CUE_KEY)?.cueKey)
     }
 
     /**
      * Seeds a genuine `version = 2` database (matching the state installed on Pixel after Phase 4)
-     * and verifies `MIGRATION_2_3` + `MIGRATION_3_4` preserve `run_annotations` and `coach_messages`.
+     * and verifies `2 -> 3 -> 4 -> 5` preserves `run_annotations` and `coach_messages`.
      */
     @Test
-    fun migration2To3To4_preservesExistingCoachMessagesAndRunAnnotations() = runTest {
+    fun migration2To5_preservesExistingCoachMessagesAndRunAnnotations() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.deleteDatabase(MIGRATION_TEST_DB_NAME)
         seedVersion2Database(context)
@@ -99,11 +110,11 @@ class FitDatabaseMigrationTest {
 
     /**
      * Seeds a genuine `version = 3` database (without `isArchived` on `workout_templates`),
-     * executes [FitDatabase.MIGRATION_3_4], and verifies all templates, sessions, sets, coach
-     * threads, and annotations survive with `isArchived == false` and archive/restore works.
+     * executes `MIGRATION_3_4` + `MIGRATION_4_5`, and verifies all templates, sessions, sets, coach
+     * threads, and annotations survive cleanly to `version = 5` with indexes intact.
      */
     @Test
-    fun migration3To4_preservesTemplatesSessionsAndAddsIsArchivedColumn() = runTest {
+    fun migration3To5_preservesTemplatesSessionsAndAddsV4AndV5Columns() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.deleteDatabase(MIGRATION_TEST_DB_NAME)
         seedVersion3Database(context)
@@ -112,7 +123,111 @@ class FitDatabaseMigrationTest {
         migratedDb = db
 
         assertPreservedVersion3Records(db)
+        assertVersion5ColumnsAndIndexes(db)
         verifyTemplateArchiveAndRestoreAfterMigration(db.strengthDao())
+    }
+
+    /**
+     * Seeds a genuine `version = 4` database (with `isArchived` on `workout_templates`),
+     * executes [FitDatabase.MIGRATION_4_5], and verifies existing sets/sessions/templates survive
+     * with `targetRir == null`, `isSessionOnlyTailoring == false`, and `coaching_cues` CRUD works.
+     */
+    @Test
+    fun migration4To5_preservesExistingRowsAddsTargetRirAndEnablesCoachingCues() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.deleteDatabase(MIGRATION_TEST_DB_NAME)
+        seedVersion4Database(context)
+
+        val db = buildMigratedDatabase(context)
+        migratedDb = db
+
+        assertPreservedVersion3Records(db)
+        assertVersion5ColumnsAndIndexes(db)
+        verifyCoachingCuePersistenceAfterMigration(db.coachingCueDao())
+    }
+
+    /**
+     * Verifies v5 schema additions (`session_sets.targetRir`, `workout_sessions.isSessionOnlyTailoring`)
+     * and existing table indexes (`index_workout_sessions_status`, `index_session_sets_sessionId`,
+     * `index_session_sets_exerciseId`, `index_coach_messages_workoutKey`) survived migration.
+     *
+     * @param db Migrated v5 [FitDatabase] instance.
+     */
+    private suspend fun assertVersion5ColumnsAndIndexes(db: FitDatabase) {
+        val session = db.strengthDao().getSessionById(REAL_SESSION_ID)
+        assertNotNull(session)
+        assertFalse(session!!.isSessionOnlyTailoring)
+
+        val sets = db.strengthDao().getSetsForSession(REAL_SESSION_ID)
+        assertEquals(EXPECTED_SINGLE_ROW, sets.size)
+        assertEquals(null, sets.first().targetRir)
+
+        val sqlite = db.openHelper.readableDatabase
+        val indexes = queryIndexNames(sqlite, "session_sets") +
+            queryIndexNames(sqlite, "workout_sessions") +
+            queryIndexNames(sqlite, "coach_messages")
+        assertTrue("index_session_sets_sessionId" in indexes)
+        assertTrue("index_session_sets_exerciseId" in indexes)
+        assertTrue("index_workout_sessions_status" in indexes)
+        assertTrue("index_coach_messages_workoutKey" in indexes)
+
+        val cueColumns = queryColumnNames(sqlite, "coaching_cues")
+        assertTrue(setOf("cueKey", "category", "payloadJson", "sourceWorkoutKey", "updatedAtEpochMillis", "expiresAtEpochMillis", "isDismissed").all { it in cueColumns })
+    }
+
+    /**
+     * Verifies `coaching_cues` upsert, query, and delete succeed on a migrated v5 database.
+     *
+     * @param cueDao Migrated [CoachingCueDao].
+     */
+    private suspend fun verifyCoachingCuePersistenceAfterMigration(cueDao: CoachingCueDao) {
+        val cue = CoachingCueEntity(
+            cueKey = TEST_CUE_KEY,
+            category = "BODY_NOTE",
+            payloadJson = "{\"note\":\"Calves tight\"}",
+            sourceWorkoutKey = "run:$REAL_RUN_ONE_SESSION_ID",
+            updatedAtEpochMillis = SESSION_END_MILLIS,
+            expiresAtEpochMillis = SESSION_END_MILLIS + ONE_WEEK_MILLIS,
+            isDismissed = false,
+        )
+        cueDao.upsertCue(cue)
+        val loaded = cueDao.getCue(TEST_CUE_KEY)
+        assertNotNull(loaded)
+        assertEquals("BODY_NOTE", loaded?.category)
+        assertEquals(EXPECTED_SINGLE_ROW, cueDao.observeAllCues().first().size)
+
+        cueDao.deleteCue(TEST_CUE_KEY)
+        assertEquals(null, cueDao.getCue(TEST_CUE_KEY))
+    }
+
+    /**
+     * Queries SQLite `PRAGMA index_list` for [tableName].
+     */
+    private fun queryIndexNames(
+        db: androidx.sqlite.db.SupportSQLiteDatabase,
+        tableName: String,
+    ): Set<String> = buildSet {
+        db.query("PRAGMA index_list(`$tableName`)").use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0) add(cursor.getString(nameIdx))
+            }
+        }
+    }
+
+    /**
+     * Queries SQLite `PRAGMA table_info` column names for [tableName].
+     */
+    private fun queryColumnNames(
+        db: androidx.sqlite.db.SupportSQLiteDatabase,
+        tableName: String,
+    ): Set<String> = buildSet {
+        db.query("PRAGMA table_info(`$tableName`)").use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0) add(cursor.getString(nameIdx))
+            }
+        }
     }
 
     /**
@@ -161,7 +276,7 @@ class FitDatabaseMigrationTest {
     }
 
     /**
-     * Opens [MIGRATION_TEST_DB_NAME] with all explicit Room migrations (`1 -> 2 -> 3 -> 4`).
+     * Opens [MIGRATION_TEST_DB_NAME] with all explicit Room migrations (`1 -> 2 -> 3 -> 4 -> 5`).
      *
      * @param context Android test [Context] resolving the database file path.
      */
@@ -171,9 +286,26 @@ class FitDatabaseMigrationTest {
                 FitDatabase.MIGRATION_1_2,
                 FitDatabase.MIGRATION_2_3,
                 FitDatabase.MIGRATION_3_4,
+                FitDatabase.MIGRATION_4_5,
             )
             .allowMainThreadQueries()
             .build()
+
+    /**
+     * Seeds a raw SQLite database at user version `4` matching Phase 6/7 (`isArchived` column present).
+     *
+     * @param context Android test [Context] resolving the database file path.
+     */
+    private fun seedVersion4Database(context: Context) {
+        seedVersion3Database(context)
+        val dbFile = context.getDatabasePath(MIGRATION_TEST_DB_NAME)
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { sqlite ->
+            sqlite.execSQL(
+                "ALTER TABLE `workout_templates` ADD COLUMN `isArchived` INTEGER NOT NULL DEFAULT 0",
+            )
+            sqlite.version = FitDatabase.VERSION_4
+        }
+    }
 
     /**
      * Seeds a raw SQLite database at user version `1` matching Phase 2's exact `run_annotations` DDL.
@@ -460,5 +592,7 @@ class FitDatabaseMigrationTest {
         private const val EXPECTED_SINGLE_ROW: Int = 1
         private const val ZERO_COUNT: Int = 0
         private const val ZERO_INT: Int = 0
+        private const val TEST_CUE_KEY: String = "test_cue_v5"
+        private const val ONE_WEEK_MILLIS: Long = 7L * 24L * 60L * 60L * 1_000L
     }
 }

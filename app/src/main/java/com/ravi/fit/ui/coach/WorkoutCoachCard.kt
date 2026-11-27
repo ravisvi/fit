@@ -3,12 +3,18 @@ package com.ravi.fit.ui.coach
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,9 +44,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ravi.fit.R
@@ -53,16 +62,25 @@ import com.ravi.fit.domain.aerobic.ZoneBreakdown
 import com.ravi.fit.domain.coach.ApiKeySource
 import com.ravi.fit.domain.coach.ApiKeyVaultStatus
 import com.ravi.fit.domain.coach.CoachChatMessage
+import com.ravi.fit.domain.coach.CoachFollowUpEnvelope
 import com.ravi.fit.domain.coach.CoachPromptBuilder
 import com.ravi.fit.domain.coach.CoachRole
 import com.ravi.fit.domain.coach.CoachWorkoutKind
+import com.ravi.fit.domain.coach.CrossModalBodyNote
 import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.NextRunFocusCue
+import com.ravi.fit.domain.coach.NextStrengthFocusCue
+import com.ravi.fit.domain.coach.ParsedCoachTurn
+import com.ravi.fit.domain.coach.ProposedStrengthSwap
 import com.ravi.fit.domain.coach.RunCoachContext
 import com.ravi.fit.domain.coach.StrengthCoachContext
 import com.ravi.fit.domain.coach.StrengthExerciseCoachSummary
 import com.ravi.fit.domain.coach.StrengthSetCoachSummary
+import com.ravi.fit.domain.coach.StructuredCoachDebrief
+import com.ravi.fit.domain.coach.StructuredCoachJsonCodec
 import com.ravi.fit.domain.coach.WorkoutCoachContext
 import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.theme.FitThemeTokens
 
 private val CardInnerPadding = 16.dp
 private val ItemSpacing = 12.dp
@@ -74,6 +92,8 @@ private val PillRadius = 16.dp
 private val PillHPad = 10.dp
 private val PillVPad = 4.dp
 private val ChipVPad = 6.dp
+private val AccentBarWidth = 4.dp
+private val AccentBarCorner = 2.dp
 private val TouchTargetMinHeight = 48.dp
 private const val CLEAN_ANALYZE_BUBBLE_TEXT = "Analyze this workout"
 private const val FLEX_WEIGHT = 1f
@@ -122,9 +142,18 @@ private const val PREVIEW_MSG_ID = 1L
 private const val PREVIEW_MSG_EPOCH = 1L
 
 /**
+ * Resolution status for an inline Coach follow-up delta confirmation card.
+ */
+private enum class DeltaActionState {
+    PENDING,
+    ACCEPTED,
+    DISMISSED,
+}
+
+/**
  * Reusable Cloud Gemini AI Performance Coach card supporting **both** Running split/drift analysis
- * (`RunCoachContext`) and Strength set/RIR analysis (`StrengthCoachContext`), with multi-turn Q&A
- * and a 1-tap share bridge to the personal Google Gemini app.
+ * (`RunCoachContext`) and Strength set/RIR analysis (`StrengthCoachContext`), with structured JSON
+ * debrief rendering, inline follow-up delta confirmation, multi-turn Q&A, and 1-tap Gemini share.
  *
  * @param context Active [WorkoutCoachContext] (`RunCoachContext` or `StrengthCoachContext`).
  * @param messages Chronological [CoachChatMessage] turns persisted for this workout.
@@ -136,6 +165,9 @@ private const val PREVIEW_MSG_EPOCH = 1L
  * @param onShareToGeminiApp Callback invoked with a formatted plain-text workout brief for `ACTION_SEND`.
  * @param onOpenSettings Optional callback navigating to Settings when the user needs to add an API key.
  * @param onClearThread Callback invoked to reset the persisted chat thread for this workout.
+ * @param onAcceptProposedRunFocus Callback invoked when the athlete confirms a proposed run cue update.
+ * @param onAcceptProposedStrengthSwap Callback invoked when the athlete confirms a proposed exercise swap.
+ * @param onSaveBodyNote Callback invoked when the athlete confirms saving a 7-day cross-modal body note.
  * @param modifier Optional [Modifier] applied to the card container.
  */
 @Composable
@@ -150,6 +182,9 @@ fun WorkoutCoachCard(
     onShareToGeminiApp: (String) -> Unit = {},
     onOpenSettings: (() -> Unit)? = null,
     onClearThread: () -> Unit = {},
+    onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit = {},
+    onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit = {},
+    onSaveBodyNote: (CrossModalBodyNote) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Card(
@@ -171,13 +206,16 @@ fun WorkoutCoachCard(
                 onClearClick = onClearThread,
             )
             CoachStatusAndThreadBody(
-                workoutKey = context.workoutKey,
+                context = context,
                 messages = messages,
                 isLoading = isLoading,
                 errorMessage = errorMessage,
                 showSettingsAction = !apiKeyStatus.isConfigured,
                 onOpenSettings = onOpenSettings,
                 onAskCoach = onAskCoach,
+                onAcceptProposedRunFocus = onAcceptProposedRunFocus,
+                onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
+                onSaveBodyNote = onSaveBodyNote,
             )
         }
     }
@@ -186,25 +224,31 @@ fun WorkoutCoachCard(
 /**
  * Renders loading progress, error feedback, persisted message bubbles, and the follow-up input row.
  *
- * @param workoutKey Scoped key preserving draft question state per workout.
+ * @param context Active [WorkoutCoachContext] scoping draft follow-up text and reply parsing.
  * @param messages Chronological [CoachChatMessage] turns for this workout.
  * @param isLoading Whether a Gemini API request is active.
  * @param errorMessage Optional actionable error message.
  * @param showSettingsAction Whether to surface `"Open Settings → AI Coach"` inside errors.
  * @param onOpenSettings Optional callback opening Settings.
  * @param onAskCoach Callback invoked when submitting a follow-up question.
+ * @param onAcceptProposedRunFocus Callback invoked when confirming a proposed run cue update.
+ * @param onAcceptProposedStrengthSwap Callback invoked when confirming a proposed exercise swap.
+ * @param onSaveBodyNote Callback invoked when confirming a 7-day cross-modal body note.
  */
 @Composable
 private fun CoachStatusAndThreadBody(
-    workoutKey: String,
+    context: WorkoutCoachContext,
     messages: List<CoachChatMessage>,
     isLoading: Boolean,
     errorMessage: String?,
     showSettingsAction: Boolean,
     onOpenSettings: (() -> Unit)?,
     onAskCoach: (String) -> Unit,
+    onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit,
+    onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit,
+    onSaveBodyNote: (CrossModalBodyNote) -> Unit,
 ) {
-    var questionDraft by rememberSaveable(workoutKey) { mutableStateOf("") }
+    var questionDraft by rememberSaveable(context.workoutKey) { mutableStateOf("") }
     val focusManager = LocalFocusManager.current
     if (isLoading) {
         LinearProgressIndicator(modifier = Modifier.fillMaxWidth().testTag("coach_loading_indicator"))
@@ -213,7 +257,13 @@ private fun CoachStatusAndThreadBody(
         CoachErrorBanner(errorMessage = errorMessage, showSettingsAction = showSettingsAction, onOpenSettings = onOpenSettings)
     }
     if (messages.isNotEmpty()) {
-        CoachConversationSection(messages = messages)
+        CoachConversationSection(
+            context = context,
+            messages = messages,
+            onAcceptProposedRunFocus = onAcceptProposedRunFocus,
+            onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
+            onSaveBodyNote = onSaveBodyNote,
+        )
     }
     CoachFollowUpInputRow(
         questionDraft = questionDraft,
@@ -255,7 +305,7 @@ private fun CoachCardHeader(
             Icon(
                 painter = painterResource(R.drawable.ic_coach_sparkle_24),
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = FitThemeTokens.semanticColors.coachAccent,
             )
             Text(
                 text = "Gemini AI Performance Coach",
@@ -282,7 +332,6 @@ private fun CoachCardHeader(
  *
  * @param activeModel Currently selected [GeminiCoachModel].
  * @param isConfigured Whether an API key is available on device.
- * @return Short pill text (`"Pro Coach"`, `"Fast Coach"`, or `"Setup Key"`).
  */
 private fun resolveModelStatusBadgeLabel(
     activeModel: GeminiCoachModel,
@@ -296,16 +345,17 @@ private fun resolveModelStatusBadgeLabel(
 }
 
 /**
- * Compact rounded badge highlighting the active Gemini model ID or key setup prompt.
+ * Compact Cobalt badge highlighting the active Gemini model preset or key setup prompt.
  *
- * @param label Short badge text.
+ * @param label Short pill text.
  */
 @Composable
 private fun ModelStatusBadge(label: String) {
+    val semantic = FitThemeTokens.semanticColors
     Surface(
         shape = RoundedCornerShape(PillRadius),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        color = semantic.coachContainer,
+        contentColor = semantic.onCoachContainer,
     ) {
         Text(
             text = label,
@@ -423,7 +473,6 @@ private fun CoachPrimaryActionsRow(
  *
  * @param workoutKind Active [CoachWorkoutKind].
  * @param hasMessages Whether a coaching thread already has messages.
- * @return Concise action label tailored to Strength or Running analysis.
  */
 private fun resolveAnalyzeButtonLabel(
     workoutKind: CoachWorkoutKind,
@@ -439,7 +488,7 @@ private fun resolveAnalyzeButtonLabel(
  * Error banner surfaced when the API key is unconfigured or a network/quota failure occurs.
  *
  * @param errorMessage Safe diagnostic string explaining how to recover.
- * @param showSettingsAction Whether to show a direct `"Configure Key"` button.
+ * @param showSettingsAction Whether to show a direct `"Open Settings → AI Coach"` button.
  * @param onOpenSettings Optional callback opening the Settings tab.
  */
 @Composable
@@ -448,14 +497,15 @@ private fun CoachErrorBanner(
     showSettingsAction: Boolean,
     onOpenSettings: (() -> Unit)?,
 ) {
+    val semantic = FitThemeTokens.semanticColors
     val bannerModifier = Modifier
         .fillMaxWidth()
         .clip(RoundedCornerShape(BubbleCornerRadius))
-        .background(MaterialTheme.colorScheme.errorContainer)
+        .background(semantic.alertContainer)
         .padding(BubblePadding)
         .testTag("coach_error_banner")
     Column(modifier = bannerModifier, verticalArrangement = Arrangement.spacedBy(InlineGap)) {
-        CoachErrorMessageRow(errorMessage = errorMessage)
+        CoachErrorMessageRow(errorMessage = errorMessage, textColor = semantic.onAlertContainer)
         if (showSettingsAction && onOpenSettings != null) {
             OutlinedButton(
                 onClick = onOpenSettings,
@@ -471,18 +521,22 @@ private fun CoachErrorBanner(
  * Leading warning icon paired with [errorMessage] inside [CoachErrorBanner].
  *
  * @param errorMessage Safe diagnostic string shown to the athlete.
+ * @param textColor Semantic foreground ink [Color] matching the error banner surface.
  */
 @Composable
-private fun CoachErrorMessageRow(errorMessage: String) {
+private fun CoachErrorMessageRow(
+    errorMessage: String,
+    textColor: Color,
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(InlineGap),
     ) {
-        Icon(imageVector = Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
+        Icon(imageVector = Icons.Default.Warning, contentDescription = null, tint = textColor)
         Text(
             text = errorMessage,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onErrorContainer,
+            color = textColor,
             modifier = Modifier.weight(FLEX_WEIGHT),
         )
     }
@@ -491,31 +545,57 @@ private fun CoachErrorMessageRow(errorMessage: String) {
 /**
  * Renders persisted chronological [CoachChatMessage] bubbles inside `WorkoutCoachCard`.
  *
+ * @param context Active [WorkoutCoachContext] used for fallback IDs during reply parsing.
  * @param messages Ordered list of user questions and coach responses.
+ * @param onAcceptProposedRunFocus Callback invoked when accepting a follow-up run cue proposal.
+ * @param onAcceptProposedStrengthSwap Callback invoked when accepting a follow-up swap proposal.
+ * @param onSaveBodyNote Callback invoked when accepting a 7-day cross-modal body note.
  */
 @Composable
-private fun CoachConversationSection(messages: List<CoachChatMessage>) {
+private fun CoachConversationSection(
+    context: WorkoutCoachContext,
+    messages: List<CoachChatMessage>,
+    onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit,
+    onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit,
+    onSaveBodyNote: (CrossModalBodyNote) -> Unit,
+) {
     Column(
         modifier = Modifier.fillMaxWidth().testTag("coach_messages_list"),
         verticalArrangement = Arrangement.spacedBy(InlineGap),
     ) {
         HorizontalDivider()
         messages.forEachIndexed { index, message ->
-            CoachMessageBubble(message = message, index = index)
+            CoachMessageBubble(
+                context = context,
+                message = message,
+                index = index,
+                onAcceptProposedRunFocus = onAcceptProposedRunFocus,
+                onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
+                onSaveBodyNote = onSaveBodyNote,
+            )
         }
     }
 }
 
 /**
- * Single conversation bubble distinguishing athlete questions from Cloud Gemini Coach replies.
+ * Single conversation bubble distinguishing athlete questions from Cloud Gemini Coach replies,
+ * rendering structured debrief cards or conversational follow-ups with inline delta confirmations.
  *
+ * @param context Active [WorkoutCoachContext] scoping reply parsing.
  * @param message [CoachChatMessage] turn to render.
  * @param index 0-based turn index used for deterministic test tags.
+ * @param onAcceptProposedRunFocus Callback invoked when confirming a proposed run cue update.
+ * @param onAcceptProposedStrengthSwap Callback invoked when confirming a proposed swap.
+ * @param onSaveBodyNote Callback invoked when confirming a 7-day body note.
  */
 @Composable
 private fun CoachMessageBubble(
+    context: WorkoutCoachContext,
     message: CoachChatMessage,
     index: Int,
+    onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit,
+    onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit,
+    onSaveBodyNote: (CrossModalBodyNote) -> Unit,
 ) {
     val isUser = message.role == CoachRole.USER
     val bgColor = if (isUser) {
@@ -529,11 +609,6 @@ private fun CoachMessageBubble(
         MaterialTheme.colorScheme.onSurface
     }
     val authorLabel = if (isUser) "You" else "Gemini Coach"
-    val displayText = if (isUser && message.content == CoachPromptBuilder.DEFAULT_INITIAL_ANALYSIS_PROMPT) {
-        CLEAN_ANALYZE_BUBBLE_TEXT
-    } else {
-        message.content
-    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -541,14 +616,529 @@ private fun CoachMessageBubble(
             .background(bgColor)
             .padding(BubblePadding)
             .testTag("coach_message_$index"),
-        verticalArrangement = Arrangement.spacedBy(CompactGap),
+        verticalArrangement = Arrangement.spacedBy(InlineGap),
     ) {
-        Text(text = authorLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
         Text(
-            text = CoachMarkdownFormatter.format(displayText),
-            style = MaterialTheme.typography.bodyMedium,
+            text = authorLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = FitThemeTokens.semanticColors.coachAccent,
+        )
+        if (isUser) {
+            val displayText = if (message.content == CoachPromptBuilder.DEFAULT_INITIAL_ANALYSIS_PROMPT) {
+                CLEAN_ANALYZE_BUBBLE_TEXT
+            } else {
+                message.content
+            }
+            Text(
+                text = CoachMarkdownFormatter.format(displayText),
+                style = MaterialTheme.typography.bodyMedium,
+                color = textColor,
+            )
+        } else {
+            val parsedTurn = parseCoachReplyForContext(context = context, message = message)
+            when (parsedTurn) {
+                is ParsedCoachTurn.Debrief -> StructuredDebriefBody(
+                    debrief = parsedTurn.debrief,
+                    textColor = textColor,
+                    index = index,
+                )
+                is ParsedCoachTurn.FollowUp -> FollowUpMessageBody(
+                    messageKey = "${message.id}_${message.createdAtEpochMillis}",
+                    envelope = parsedTurn.envelope,
+                    textColor = textColor,
+                    onAcceptProposedRunFocus = onAcceptProposedRunFocus,
+                    onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
+                    onSaveBodyNote = onSaveBodyNote,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Parses a stored assistant [CoachChatMessage] using metadata from [context] for fallback IDs.
+ *
+ * @param context Active [WorkoutCoachContext] providing session and template metadata.
+ * @param message Assistant [CoachChatMessage] turn to parse.
+ */
+private fun parseCoachReplyForContext(
+    context: WorkoutCoachContext,
+    message: CoachChatMessage,
+): ParsedCoachTurn {
+    val sessionId = when (context) {
+        is RunCoachContext -> context.run.sessionId
+        is StrengthCoachContext -> context.sessionId
+    }
+    val templateSlug = when (context) {
+        is RunCoachContext -> ""
+        is StrengthCoachContext -> context.templateTitle
+            .lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+    }
+    return StructuredCoachJsonCodec.parseModelReply(
+        rawContent = message.content,
+        sourceSessionId = sessionId,
+        templateId = templateSlug,
+        nowEpochMillis = message.createdAtEpochMillis,
+    )
+}
+
+/**
+ * Renders a [StructuredCoachDebrief] using Emerald (`✓ What Went Well`), Amber (`▲ Diagnosis`),
+ * and Cobalt (`🎯 Next Run Focus` / `🎯 Next Lift Focus`) left accent bars.
+ *
+ * @param debrief Parsed [StructuredCoachDebrief] sections to render.
+ * @param textColor Base foreground text [Color] for body copy.
+ * @param index Turn index appended to the deterministic test tag.
+ */
+@Composable
+private fun StructuredDebriefBody(
+    debrief: StructuredCoachDebrief,
+    textColor: Color,
+    index: Int,
+) {
+    val semantic = FitThemeTokens.semanticColors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("coach_structured_debrief_$index"),
+        verticalArrangement = Arrangement.spacedBy(InlineGap),
+    ) {
+        Text(
+            text = CoachMarkdownFormatter.format(debrief.headline),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
             color = textColor,
         )
+        if (debrief.whatWentWell.isNotEmpty()) {
+            DebriefAccentSection(
+                title = "✓ What Went Well",
+                accentColor = semantic.zoneAccent,
+                bullets = debrief.whatWentWell,
+                textColor = textColor,
+            )
+        }
+        if (debrief.diagnosis.isNotEmpty()) {
+            DebriefAccentSection(
+                title = "▲ Diagnosis",
+                accentColor = semantic.cautionAccent,
+                bullets = debrief.diagnosis,
+                textColor = textColor,
+            )
+        }
+        debrief.nextRunFocus?.let { runFocus ->
+            NextRunFocusDebriefBlock(runFocus = runFocus, textColor = textColor)
+        }
+        debrief.nextStrengthFocus?.let { strengthFocus ->
+            NextStrengthFocusDebriefBlock(strengthFocus = strengthFocus, textColor = textColor)
+        }
+    }
+}
+
+/**
+ * Left-accented vertical bar block rendering a structured debrief section title and bullet items.
+ *
+ * @param title Section heading label (e.g., `"✓ What Went Well"`).
+ * @param accentColor Semantic [Color] for the `4.dp` accent bar and heading text.
+ * @param bullets Ordered list of bullet takeaways inside this section.
+ * @param textColor Foreground text [Color] for bullet copy.
+ */
+@Composable
+private fun DebriefAccentSection(
+    title: String,
+    accentColor: Color,
+    bullets: List<String>,
+    textColor: Color,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(InlineGap),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(AccentBarWidth)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(AccentBarCorner))
+                .background(accentColor),
+        )
+        Column(
+            modifier = Modifier.weight(FLEX_WEIGHT),
+            verticalArrangement = Arrangement.spacedBy(CompactGap),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = accentColor,
+            )
+            bullets.forEach { bullet ->
+                Text(
+                    text = CoachMarkdownFormatter.format("• $bullet"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = textColor,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Cobalt left-accent block summarizing a persisted [NextRunFocusCue] inside a structured debrief.
+ *
+ * @param runFocus Persisted [NextRunFocusCue] extracted from the debrief.
+ * @param textColor Foreground text [Color] for optional summary copy.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NextRunFocusDebriefBlock(
+    runFocus: NextRunFocusCue,
+    textColor: Color,
+) {
+    val semantic = FitThemeTokens.semanticColors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(InlineGap),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(AccentBarWidth)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(AccentBarCorner))
+                .background(semantic.coachAccent),
+        )
+        Column(
+            modifier = Modifier.weight(FLEX_WEIGHT),
+            verticalArrangement = Arrangement.spacedBy(CompactGap),
+        ) {
+            FocusHeaderWithActiveBadge(
+                title = "🎯 Next Run Focus",
+                accentColor = semantic.coachAccent,
+                badgeContainer = semantic.coachContainer,
+                badgeContent = semantic.onCoachContainer,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(CompactGap),
+                verticalArrangement = Arrangement.spacedBy(CompactGap),
+            ) {
+                FocusDetailChip(
+                    label = runFocus.openingPaceChip,
+                    containerColor = semantic.coachContainer,
+                    contentColor = semantic.onCoachContainer,
+                )
+                FocusDetailChip(
+                    label = runFocus.durabilityGoalChip,
+                    containerColor = semantic.zoneContainer,
+                    contentColor = semantic.onZoneContainer,
+                )
+                runFocus.wholeRunCapBpm?.let { cap ->
+                    FocusDetailChip(
+                        label = "Cap ≤ $cap BPM",
+                        containerColor = semantic.cautionContainer,
+                        contentColor = semantic.onCautionContainer,
+                    )
+                }
+            }
+            if (runFocus.summaryLine.isNotBlank()) {
+                Text(
+                    text = CoachMarkdownFormatter.format(runFocus.summaryLine),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = textColor,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Cobalt left-accent block summarizing a persisted [NextStrengthFocusCue] inside a structured debrief.
+ *
+ * @param strengthFocus Persisted [NextStrengthFocusCue] extracted from the debrief.
+ * @param textColor Foreground text [Color] for the headline and load-adjustment hint.
+ */
+@Composable
+private fun NextStrengthFocusDebriefBlock(
+    strengthFocus: NextStrengthFocusCue,
+    textColor: Color,
+) {
+    val semantic = FitThemeTokens.semanticColors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(InlineGap),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(AccentBarWidth)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(AccentBarCorner))
+                .background(semantic.coachAccent),
+        )
+        Column(
+            modifier = Modifier.weight(FLEX_WEIGHT),
+            verticalArrangement = Arrangement.spacedBy(CompactGap),
+        ) {
+            FocusHeaderWithActiveBadge(
+                title = "🎯 Next Lift Focus",
+                accentColor = semantic.coachAccent,
+                badgeContainer = semantic.coachContainer,
+                badgeContent = semantic.onCoachContainer,
+            )
+            Text(
+                text = CoachMarkdownFormatter.format(strengthFocus.headline),
+                style = MaterialTheme.typography.labelLarge,
+                color = textColor,
+            )
+            if (strengthFocus.loadAdjustmentHint.isNotBlank()) {
+                Text(
+                    text = CoachMarkdownFormatter.format(strengthFocus.loadAdjustmentHint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = textColor,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Shared header row inside debrief focus blocks displaying `"🎯 Next ... Focus"` and `"Active on Today ✓"`.
+ *
+ * @param title Section heading label.
+ * @param accentColor Semantic accent [Color] applied to [title].
+ * @param badgeContainer Container background [Color] for `"Active on Today ✓"`.
+ * @param badgeContent Foreground ink [Color] for `"Active on Today ✓"`.
+ */
+@Composable
+private fun FocusHeaderWithActiveBadge(
+    title: String,
+    accentColor: Color,
+    badgeContainer: Color,
+    badgeContent: Color,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(InlineGap),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = accentColor,
+            modifier = Modifier.weight(FLEX_WEIGHT),
+        )
+        Surface(
+            shape = RoundedCornerShape(PillRadius),
+            color = badgeContainer,
+            contentColor = badgeContent,
+        ) {
+            Text(
+                text = "Active on Today ✓",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = PillHPad, vertical = PillVPad),
+            )
+        }
+    }
+}
+
+/**
+ * Compact rounded chip displaying a pacing, durability, or heart-rate cap target inside debriefs.
+ *
+ * @param label Chip text label.
+ * @param containerColor Semantic chip background [Color].
+ * @param contentColor Semantic chip foreground [Color].
+ */
+@Composable
+private fun FocusDetailChip(
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+) {
+    Surface(
+        shape = RoundedCornerShape(PillRadius),
+        color = containerColor,
+        contentColor = contentColor,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = PillHPad, vertical = PillVPad),
+        )
+    }
+}
+
+/**
+ * Renders a conversational [CoachFollowUpEnvelope] message body plus an optional inline Cobalt
+ * delta confirmation card when Gemini proposes updating run focus, swapping an exercise, or saving
+ * a 7-day cross-modal body note.
+ *
+ * @param messageKey Stable saveable key identifying this message turn.
+ * @param envelope Parsed [CoachFollowUpEnvelope] containing reply markdown and optional deltas.
+ * @param textColor Foreground text [Color] for reply prose.
+ * @param onAcceptProposedRunFocus Callback invoked when accepting a proposed run focus update.
+ * @param onAcceptProposedStrengthSwap Callback invoked when accepting a proposed swap.
+ * @param onSaveBodyNote Callback invoked when saving a 7-day body note.
+ */
+@Composable
+private fun FollowUpMessageBody(
+    messageKey: String,
+    envelope: CoachFollowUpEnvelope,
+    textColor: Color,
+    onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit,
+    onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit,
+    onSaveBodyNote: (CrossModalBodyNote) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(InlineGap)) {
+        CoachRichMessageBody(raw = envelope.replyMarkdown, textColor = textColor)
+        val hasDelta = envelope.proposedRunFocus != null ||
+            envelope.proposedStrengthSwap != null ||
+            envelope.bodyNote != null
+        if (hasDelta) {
+            FollowUpDeltaConfirmationCard(
+                messageKey = messageKey,
+                envelope = envelope,
+                onAcceptProposedRunFocus = onAcceptProposedRunFocus,
+                onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
+                onSaveBodyNote = onSaveBodyNote,
+            )
+        }
+    }
+}
+
+/**
+ * Inline Cobalt confirmation card allowing 1-tap promotion of Coach follow-up proposals.
+ *
+ * @param messageKey Stable saveable key persisting accepted/dismissed delta state across recomposition.
+ * @param envelope Parsed [CoachFollowUpEnvelope] supplying proposed updates.
+ * @param onAcceptProposedRunFocus Callback invoked when accepting a proposed run focus update.
+ * @param onAcceptProposedStrengthSwap Callback invoked when accepting a proposed swap.
+ * @param onSaveBodyNote Callback invoked when saving a 7-day body note.
+ */
+@Composable
+private fun FollowUpDeltaConfirmationCard(
+    messageKey: String,
+    envelope: CoachFollowUpEnvelope,
+    onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit,
+    onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit,
+    onSaveBodyNote: (CrossModalBodyNote) -> Unit,
+) {
+    var actionState by rememberSaveable(messageKey) { mutableStateOf(DeltaActionState.PENDING) }
+    if (actionState == DeltaActionState.DISMISSED) return
+
+    val semantic = FitThemeTokens.semanticColors
+    Surface(
+        shape = RoundedCornerShape(BubbleCornerRadius),
+        color = semantic.coachContainer,
+        contentColor = semantic.onCoachContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("coach_followup_delta_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(BubblePadding),
+            verticalArrangement = Arrangement.spacedBy(InlineGap),
+        ) {
+            Text(
+                text = "Suggested Plan Update",
+                style = MaterialTheme.typography.labelLarge,
+                color = semantic.coachAccent,
+            )
+            DeltaSummaryLines(envelope = envelope, textColor = semantic.onCoachContainer)
+            if (actionState == DeltaActionState.ACCEPTED) {
+                Text(
+                    text = "Focus updated ✓",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = semantic.zoneAccent,
+                )
+            } else {
+                DeltaActionButtonsRow(
+                    onAccept = {
+                        envelope.proposedRunFocus?.let(onAcceptProposedRunFocus)
+                        envelope.proposedStrengthSwap?.let(onAcceptProposedStrengthSwap)
+                        envelope.bodyNote?.let(onSaveBodyNote)
+                        actionState = DeltaActionState.ACCEPTED
+                    },
+                    onDismiss = { actionState = DeltaActionState.DISMISSED },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Summarizes proposed run focus, strength swap, and body-note deltas inside [FollowUpDeltaConfirmationCard].
+ *
+ * @param envelope Parsed [CoachFollowUpEnvelope] supplying non-null proposal fields.
+ * @param textColor Foreground text [Color] matching the Cobalt delta card surface.
+ */
+@Composable
+private fun DeltaSummaryLines(
+    envelope: CoachFollowUpEnvelope,
+    textColor: Color,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(CompactGap)) {
+        envelope.proposedRunFocus?.let { runFocus ->
+            val capText = runFocus.wholeRunCapBpm?.let { " • Cap ≤ $it BPM" }.orEmpty()
+            Text(
+                text = "• Run Focus: ${runFocus.openingPaceChip} • ${runFocus.durabilityGoalChip}$capText",
+                style = MaterialTheme.typography.bodySmall,
+                color = textColor,
+            )
+        }
+        envelope.proposedStrengthSwap?.let { swap ->
+            val fromLabel = swap.fromExerciseId.ifBlank { "current movement" }
+            Text(
+                text = "• Swap $fromLabel → ${swap.toExerciseId}: ${swap.reason}",
+                style = MaterialTheme.typography.bodySmall,
+                color = textColor,
+            )
+        }
+        envelope.bodyNote?.let { note ->
+            val capDelta = if (note.suggestedRunCapDeltaBpm < 0) " (${note.suggestedRunCapDeltaBpm} BPM cap)" else ""
+            Text(
+                text = "• 7-Day Body Note: ${note.note}$capDelta",
+                style = MaterialTheme.typography.bodySmall,
+                color = textColor,
+            )
+        }
+    }
+}
+
+/**
+ * Action buttons row inside [FollowUpDeltaConfirmationCard] offering `"Update Focus"` and `"Keep Current"`.
+ *
+ * @param onAccept Callback invoked when `"Update Focus"` is tapped.
+ * @param onDismiss Callback invoked when `"Keep Current"` is tapped.
+ */
+@Composable
+private fun DeltaActionButtonsRow(
+    onAccept: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(InlineGap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Button(
+            onClick = onAccept,
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("coach_accept_delta_button"),
+        ) {
+            Text(text = "Update Focus", style = MaterialTheme.typography.labelMedium)
+        }
+        TextButton(
+            onClick = onDismiss,
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("coach_dismiss_delta_button"),
+        ) {
+            Text(text = "Keep Current", style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 
@@ -630,7 +1220,7 @@ private fun sampleRunCoachPreviewContext(): RunCoachContext = RunCoachContext(
 )
 
 /**
- * Light-mode Compose Preview of [WorkoutCoachCard] for a Run session with late-run walking diagnosis.
+ * Light-mode Compose Preview of [WorkoutCoachCard] showing a structured JSON debrief.
  */
 @Preview(name = "Run Coach Card - Light", widthDp = PREVIEW_WIDTH_DP, showBackground = true)
 @Composable
@@ -643,9 +1233,7 @@ private fun RunCoachCardPreview() {
                     CoachChatMessage(
                         id = PREVIEW_MSG_ID,
                         role = CoachRole.MODEL,
-                        content = "**What Went Well:** 82% of your 34-min run stayed disciplined inside 126–144 BPM.\n" +
-                            "**Split Diagnosis:** Km 1 opened at 7:30/km, nudging HR to 142 BPM by Km 3 so walking was needed in Km 4 (45% running).\n" +
-                            "**Next Run Gameplan:** Start Km 1–2 at 8:00/km capped at 136 BPM to push continuous running from 24:00 to 28:00.",
+                        content = """{"headline":"Strong 82% Zone 2 control; ease Km 1–2 opening pace.","whatWentWell":["Held 126–144 BPM across 28 minutes."],"diagnosis":["Km 1 opened at 7:30/km, pushing HR to 142 BPM by Km 3."],"nextRunFocus":{"wholeRunCapBpm":138,"openingPaceChip":"Open Km 1–2 ~7:55/km","durabilityGoalChip":"Goal: 28m continuous","summaryLine":"Keep opening kilometers relaxed."}}""",
                         createdAtEpochMillis = PREVIEW_MSG_EPOCH,
                     ),
                 ),

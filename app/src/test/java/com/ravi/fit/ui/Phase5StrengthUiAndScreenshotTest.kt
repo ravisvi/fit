@@ -232,12 +232,13 @@ class Phase5StrengthUiAndScreenshotTest {
         composeRule.onNodeWithText(EXPECTED_TOP_SQUAT_ONE_RM_LABEL).performScrollTo().assertIsDisplayed()
 
         composeRule.onNodeWithTag("rir_${topSetId}_$ZERO_RIR").performScrollTo().performClick()
-        awaitCondition { activeSquatTopSet(fixture).rir == ZERO_RIR }
-        composeRule.onNodeWithTag("complete_set_$topSetId").performScrollTo().performClick()
         awaitCondition {
-            fixture.strengthViewModel.uiState.value.restTimer.isRunning &&
+            activeSquatTopSet(fixture).rir == ZERO_RIR &&
+                activeSquatTopSet(fixture).isCompleted &&
+                fixture.strengthViewModel.uiState.value.restTimer.isRunning &&
                 activeExerciseGroup(fixture, FIRST_EXERCISE_ORDER).showEarlyRirZeroHint
         }
+        composeRule.onNodeWithTag("complete_set_$topSetId").performScrollTo().assertIsDisplayed()
     }
 
     /**

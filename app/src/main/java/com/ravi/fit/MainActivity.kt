@@ -91,7 +91,11 @@ class MainActivity : ComponentActivity() {
             factory = CoachViewModel.factory(appContainer.coachRepository, appContainer.settingsRepository, appContainer.apiKeyVault),
         )
         val strengthViewModel: StrengthViewModel = viewModel(
-            factory = StrengthViewModel.factory(appContainer.strengthRepository, appContainer.hapticCueEmitter),
+            factory = StrengthViewModel.factory(
+                repository = appContainer.strengthRepository,
+                hapticCueEmitter = appContainer.hapticCueEmitter,
+                coachRepository = appContainer.coachRepository,
+            ),
         )
         FitTheme {
             FitApp(

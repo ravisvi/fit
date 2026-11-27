@@ -6,9 +6,10 @@ package com.ravi.fit.domain.hybrid
  *
  * @property triggerWorkoutTitle Name of the recent lower-body strength session causing residual fatigue.
  * @property hoursSinceLift Whole hours elapsed since the lower-body strength workout completed.
- * @property isPeakSorenessWindow `true` when [hoursSinceLift] falls inside the `24–36h` peak DOMS window.
+ * @property isPeakSorenessWindow `true` when [hoursSinceLift] falls inside the `24–36h` (or `24–48h` re-entry) peak DOMS window.
  * @property suggestedRecoveryCeilingBpm Conservative Zone 2 ceiling (`ceilingBpm - 5`) recommended today.
  * @property guidanceMessage Actionable aerobic pacing advice protecting Zone 2 cardiac stability.
+ * @property isExtendedReEntryWindow `true` when the lower-body session followed an `11d+` layoff gap, extending recovery to `48h`.
  */
 data class LowerBodyFatigueWarning(
     val triggerWorkoutTitle: String,
@@ -16,6 +17,7 @@ data class LowerBodyFatigueWarning(
     val isPeakSorenessWindow: Boolean,
     val suggestedRecoveryCeilingBpm: Int,
     val guidanceMessage: String,
+    val isExtendedReEntryWindow: Boolean = false,
 )
 
 /**

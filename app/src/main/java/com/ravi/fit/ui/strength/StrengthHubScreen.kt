@@ -35,9 +35,12 @@ import com.ravi.fit.R
 import com.ravi.fit.domain.aerobic.RunFormatters
 import com.ravi.fit.domain.strength.ActiveWorkoutSession
 import com.ravi.fit.domain.strength.CompletedStrengthWorkoutSummary
+import com.ravi.fit.domain.strength.LayoffTier
 import com.ravi.fit.domain.strength.StrengthHubViewState
+import com.ravi.fit.domain.strength.TemplateContinuityStatus
 import com.ravi.fit.domain.strength.WorkoutTemplate
 import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.theme.FitThemeTokens
 import kotlin.math.roundToInt
 
 /** Outer padding around the scrollable Strength Hub screen. */
@@ -196,6 +199,18 @@ fun StrengthHubScreen(
         coachContent?.invoke()
         StrengthAutoregulationBanner()
     }
+
+    if (viewState.tailorSheet.isOpen && !viewState.tailorSheet.isApplyToActiveSession) {
+        TailorWorkoutSheet(
+            sheetState = viewState.tailorSheet,
+            onDismiss = callbacks.onCloseTailorSheet,
+            onSelectLegs = callbacks.onSelectTailorLegs,
+            onSelectTime = callbacks.onSelectTailorTime,
+            onNudgeWeight = callbacks.onNudgeTailorWeight,
+            onConfirmTailored = callbacks.onConfirmTailoredWorkout,
+            onStartRawTemplate = callbacks.onStartTemplate,
+        )
+    }
 }
 
 /**
@@ -203,7 +218,7 @@ fun StrengthHubScreen(
  * archived routines drawer.
  *
  * @param viewState Current [StrengthHubViewState] snapshot.
- * @param callbacks [StrengthLoggerCallbacks] forwarding logger, studio, and template actions.
+ * @param callbacks [StrengthLoggerCallbacks] forwarding logger, studio, tailor, and template actions.
  * @param onResumeActiveWorkout Callback opening the full-screen active workout route.
  */
 @Composable
@@ -220,8 +235,8 @@ private fun StrengthPrimaryContent(
     }
     StrengthTemplatesSection(
         templates = viewState.templates,
-        onStartTemplate = callbacks.onStartTemplate,
-        studioCallbacks = callbacks.studioCallbacks,
+        continuityByTemplateId = viewState.continuityByTemplateId,
+        callbacks = callbacks,
     )
     if (viewState.archivedTemplates.isNotEmpty()) {
         ArchivedTemplatesSection(
@@ -300,15 +315,16 @@ private fun StrengthHubHeader() {
  * (or [DefaultStrengthRoutines] fallback when [templates] is empty).
  *
  * @param templates Master [WorkoutTemplate] list loaded from persistence.
- * @param onStartTemplate Callback invoked with `templateId` when `"Start Workout"` is tapped.
- * @param studioCallbacks [TemplateStudioCallbacks] handling new template, edit, copy, reorder, and archive actions.
+ * @param continuityByTemplateId Pre-computed [TemplateContinuityStatus] map keyed by `templateId`.
+ * @param callbacks [StrengthLoggerCallbacks] handling launch, safe-default, tailor, and studio actions.
  */
 @Composable
 private fun StrengthTemplatesSection(
     templates: List<WorkoutTemplate>,
-    onStartTemplate: (String) -> Unit,
-    studioCallbacks: TemplateStudioCallbacks,
+    continuityByTemplateId: Map<String, TemplateContinuityStatus>,
+    callbacks: StrengthLoggerCallbacks,
 ) {
+    val studioCallbacks = callbacks.studioCallbacks
     FilledTonalButton(
         onClick = studioCallbacks.onOpenNewTemplate,
         modifier = Modifier
@@ -328,39 +344,56 @@ private fun StrengthTemplatesSection(
     templates.forEachIndexed { index, template ->
         WorkoutTemplateCard(
             template = template,
+            continuityStatus = continuityByTemplateId[template.templateId],
             templateIndex = index,
             lastTemplateIndex = lastTemplateIndex,
-            onStartTemplate = onStartTemplate,
-            studioCallbacks = studioCallbacks,
+            callbacks = callbacks,
         )
     }
 }
 
 /**
- * Material 3 card presenting a persisted [WorkoutTemplate], its management action strip, and its
- * primary `"Start Workout"` action button.
+ * Material 3 card presenting a persisted [WorkoutTemplate], continuity badge & summary line,
+ * management action strip, primary launch CTA (`"Start Workout"` / `"Start Re-Entry"` /
+ * `"Start Ramp-Back"`), `"✨ Customize"`, and optional `"Use last loads"` fallback.
  *
  * @param template Master [WorkoutTemplate] blueprint to render.
+ * @param continuityStatus Optional [TemplateContinuityStatus] evaluating layoff tier and last session.
  * @param templateIndex 0-based order of [template] in the active templates list.
  * @param lastTemplateIndex Last 0-based index in the active templates list.
- * @param onStartTemplate Callback invoked with `template.templateId` to start a cloned session.
- * @param studioCallbacks [TemplateStudioCallbacks] dispatching edit, duplicate, reorder, and archive actions.
+ * @param callbacks [StrengthLoggerCallbacks] dispatching start, tailor, and studio actions.
  */
 @Composable
 private fun WorkoutTemplateCard(
     template: WorkoutTemplate,
+    continuityStatus: TemplateContinuityStatus?,
     templateIndex: Int,
     lastTemplateIndex: Int,
-    onStartTemplate: (String) -> Unit,
-    studioCallbacks: TemplateStudioCallbacks,
+    callbacks: StrengthLoggerCallbacks,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().testTag("template_card_${template.templateId}"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(modifier = Modifier.padding(CardPadding), verticalArrangement = Arrangement.spacedBy(CardInnerSpacing)) {
-            RoutineFocusBadge(focusBadge = template.focusBadge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RoutineFocusBadge(focusBadge = template.focusBadge)
+                if (continuityStatus != null) {
+                    ContinuityStatusBadge(status = continuityStatus)
+                }
+            }
             RoutineTitleRow(title = template.title)
+            if (continuityStatus != null) {
+                Text(
+                    text = continuityStatus.lastSummaryLine,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text(
                 text = formatTemplateMovementsSummary(template),
                 style = MaterialTheme.typography.bodyMedium,
@@ -370,16 +403,105 @@ private fun WorkoutTemplateCard(
                 templateId = template.templateId,
                 templateIndex = templateIndex,
                 lastTemplateIndex = lastTemplateIndex,
-                studioCallbacks = studioCallbacks,
+                studioCallbacks = callbacks.studioCallbacks,
             )
+            TemplatePrimaryActionRow(
+                templateId = template.templateId,
+                continuityStatus = continuityStatus,
+                callbacks = callbacks,
+            )
+        }
+    }
+}
+
+/**
+ * Semantic continuity badge indicating layoff tier (`Re-entry`, `Ramp-back`), recent same-template
+ * cadence, or `"New routine"`.
+ *
+ * @param status [TemplateContinuityStatus] evaluated for this template.
+ */
+@Composable
+private fun ContinuityStatusBadge(status: TemplateContinuityStatus) {
+    val semantics = FitThemeTokens.semanticColors
+    val (containerColor, contentColor) = when {
+        status.layoffTier != LayoffTier.NORMAL_1_10D -> semantics.cautionContainer to semantics.onCautionContainer
+        status.daysSinceSameTemplate != null -> semantics.zoneContainer to semantics.onZoneContainer
+        else -> semantics.coachContainer to semantics.onCoachContainer
+    }
+    Surface(
+        shape = RoundedCornerShape(BadgeCornerRadius),
+        color = containerColor,
+        contentColor = contentColor,
+    ) {
+        Text(
+            text = status.badgeLabel,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = SINGLE_LINE,
+            modifier = Modifier.padding(horizontal = BadgeHorizontalPadding, vertical = BadgeVerticalPadding),
+        )
+    }
+}
+
+/**
+ * Primary launch row pairing `"Start Workout"` / `"Start Re-Entry"` / `"Start Ramp-Back"` with
+ * `"✨ Customize"` and an optional `"Use last loads"` action on layoff tiers.
+ *
+ * @param templateId Target [WorkoutTemplate] identifier.
+ * @param continuityStatus Optional [TemplateContinuityStatus] determining layoff-aware primary CTA.
+ * @param callbacks [StrengthLoggerCallbacks] dispatching start, safe-default, and tailor sheet actions.
+ */
+@Composable
+private fun TemplatePrimaryActionRow(
+    templateId: String,
+    continuityStatus: TemplateContinuityStatus?,
+    callbacks: StrengthLoggerCallbacks,
+) {
+    val tier = continuityStatus?.layoffTier ?: LayoffTier.NORMAL_1_10D
+    val primaryLabel = when (tier) {
+        LayoffTier.NORMAL_1_10D -> "Start Workout"
+        LayoffTier.RE_ENTRY_11_20D -> "Start Re-Entry"
+        LayoffTier.RAMP_BACK_21D_PLUS -> "Start Ramp-Back"
+    }
+    val onPrimaryClick = {
+        if (tier == LayoffTier.NORMAL_1_10D) {
+            callbacks.onStartTemplate(templateId)
+        } else {
+            callbacks.onStartSafeDefaultTemplate(templateId)
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(CompactActionGap)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Button(
-                onClick = { onStartTemplate(template.templateId) },
+                onClick = onPrimaryClick,
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .weight(FLEX_TEXT_WEIGHT)
                     .defaultMinSize(minHeight = TouchTargetMinHeight)
-                    .testTag("start_template_${template.templateId}"),
+                    .testTag("start_template_$templateId"),
             ) {
-                Text(text = "Start Workout")
+                Text(text = primaryLabel, maxLines = SINGLE_LINE)
+            }
+            OutlinedButton(
+                onClick = { callbacks.onOpenTailorSheet(templateId, false) },
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("customize_template_$templateId"),
+            ) {
+                Text(text = "✨ Customize", maxLines = SINGLE_LINE)
+            }
+        }
+        if (continuityStatus != null && tier != LayoffTier.NORMAL_1_10D) {
+            TextButton(
+                onClick = { callbacks.onStartTemplate(templateId) },
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("use_last_loads_$templateId"),
+            ) {
+                Text(text = "Use last loads", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE)
             }
         }
     }

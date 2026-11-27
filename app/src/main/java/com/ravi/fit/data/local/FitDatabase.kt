@@ -19,6 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WorkoutTemplateEntity::class,
         WorkoutSessionEntity::class,
         SessionSetEntity::class,
+        CoachingCueEntity::class,
     ],
     version = FitDatabase.SCHEMA_VERSION,
     exportSchema = false,
@@ -40,11 +41,16 @@ abstract class FitDatabase : RoomDatabase() {
     abstract fun strengthDao(): StrengthDao
 
     /**
+     * Provides the [CoachingCueDao] for closed-loop coaching cues, body notes, and tailoring cache.
+     */
+    abstract fun coachingCueDao(): CoachingCueDao
+
+    /**
      * Schema migrations and process-wide singleton holder for [FitDatabase].
      */
     companion object {
-        /** Current Room schema version (`4`: adds `isArchived` to `workout_templates` for Template Studio). */
-        const val SCHEMA_VERSION: Int = 4
+        /** Current Room schema version (`5`: adds `targetRir`, `isSessionOnlyTailoring`, and `coaching_cues`). */
+        const val SCHEMA_VERSION: Int = 5
 
         /** Initial Room schema version shipped in Phases 1–2 (`run_annotations`). */
         const val VERSION_1: Int = 1
@@ -54,6 +60,9 @@ abstract class FitDatabase : RoomDatabase() {
 
         /** Phase 5 Room schema version (`exercises`, `workout_templates`, `workout_sessions`, `session_sets`). */
         const val VERSION_3: Int = 3
+
+        /** Phase 6 Room schema version (`isArchived` on `workout_templates`). */
+        const val VERSION_4: Int = 4
 
         /** SQLite database filename stored inside the application's private databases directory. */
         const val DATABASE_NAME: String = "fit_database.db"
@@ -90,10 +99,10 @@ abstract class FitDatabase : RoomDatabase() {
         }
 
         /**
-         * Non-destructive migration from [VERSION_3] to [SCHEMA_VERSION] (`4`) adding `isArchived`
+         * Non-destructive migration from [VERSION_3] to [VERSION_4] adding `isArchived`
          * to `workout_templates` while preserving all existing templates, sessions, sets, and notes.
          */
-        val MIGRATION_3_4: Migration = object : Migration(VERSION_3, SCHEMA_VERSION) {
+        val MIGRATION_3_4: Migration = object : Migration(VERSION_3, VERSION_4) {
             /**
              * Appends the non-null `isArchived` column defaulting to `0` (`false`) on [db].
              *
@@ -103,6 +112,25 @@ abstract class FitDatabase : RoomDatabase() {
                 db.execSQL(
                     "ALTER TABLE `workout_templates` ADD COLUMN `isArchived` INTEGER NOT NULL DEFAULT 0",
                 )
+            }
+        }
+
+        /**
+         * Non-destructive migration from [VERSION_4] to [SCHEMA_VERSION] (`5`) adding `targetRir`
+         * to `session_sets`, `isSessionOnlyTailoring` to `workout_sessions`, and `coaching_cues`.
+         */
+        val MIGRATION_4_5: Migration = object : Migration(VERSION_4, SCHEMA_VERSION) {
+            /**
+             * Appends Phase 8 columns and creates `coaching_cues` on [db].
+             *
+             * @param db Open [SupportSQLiteDatabase] migrating from v4 to v5.
+             */
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `session_sets` ADD COLUMN `targetRir` INTEGER")
+                db.execSQL(
+                    "ALTER TABLE `workout_sessions` ADD COLUMN `isSessionOnlyTailoring` INTEGER NOT NULL DEFAULT 0",
+                )
+                createCoachingCuesTable(db)
             }
         }
 
@@ -123,15 +151,37 @@ abstract class FitDatabase : RoomDatabase() {
         }
 
         /**
-         * Constructs the disk-backed [FitDatabase] with [MIGRATION_1_2], [MIGRATION_2_3], and [MIGRATION_3_4].
+         * Constructs the disk-backed [FitDatabase] with migrations `1 -> 2 -> 3 -> 4 -> 5`.
          *
          * @param context Android [Context] used to locate the database directory.
          */
         private fun buildDatabase(context: Context): FitDatabase {
             val appContext = context.applicationContext ?: context
             return Room.databaseBuilder(appContext, FitDatabase::class.java, DATABASE_NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
+        }
+
+        /**
+         * Executes DDL creating `coaching_cues`.
+         *
+         * @param db Target [SupportSQLiteDatabase].
+         */
+        private fun createCoachingCuesTable(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `coaching_cues` (
+                    `cueKey` TEXT NOT NULL,
+                    `category` TEXT NOT NULL,
+                    `payloadJson` TEXT NOT NULL,
+                    `sourceWorkoutKey` TEXT NOT NULL,
+                    `updatedAtEpochMillis` INTEGER NOT NULL,
+                    `expiresAtEpochMillis` INTEGER,
+                    `isDismissed` INTEGER NOT NULL,
+                    PRIMARY KEY(`cueKey`)
+                )
+                """.trimIndent(),
+            )
         }
 
         /**

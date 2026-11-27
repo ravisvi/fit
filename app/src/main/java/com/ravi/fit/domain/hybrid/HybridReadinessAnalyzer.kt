@@ -20,14 +20,21 @@ object HybridReadinessAnalyzer {
     /** Upper bound (`36` hours) during which post-Squat/Deadlift DOMS & CNS fatigue elevates running HR. */
     const val FATIGUE_GUARDRAIL_MAX_HOURS: Long = 36L
 
-    /** Start (`24` hours) of the peak delayed-onset muscle soreness (`24–36h`) window. */
+    /** Extended upper bound (`48` hours) after a first Heavy Squat/Deadlift session following an `11d+` layoff. */
+    const val EXTENDED_REENTRY_GUARDRAIL_MAX_HOURS: Long = 48L
+
+    /** Minimum prior layoff gap (`11` days) that extends the lower-body soreness guardrail to `48h`. */
+    const val REENTRY_GAP_THRESHOLD_DAYS: Long = 11L
+
+    /** Start (`24` hours) of the peak delayed-onset muscle soreness (`24–36h` / `24–48h`) window. */
     const val PEAK_SORENESS_START_HOURS: Int = 24
 
-    /** Conservative BPM reduction (`-5 BPM`) suggested when running within `36h` of heavy lower body. */
+    /** Conservative BPM reduction (`-5 BPM`) suggested when running within `36–48h` of heavy lower body. */
     const val RECOVERY_CEILING_OFFSET_BPM: Int = 5
 
     private const val MIN_ZONE_BAND_SPAN_BPM: Int = 5
     private const val MILLIS_PER_HOUR: Long = 3_600_000L
+    private const val MILLIS_PER_DAY: Long = 86_400_000L
     private const val MAX_STREAK_LOOKBACK_WEEKS: Int = 52
     private const val ONE_WEEK_STEP: Long = 1L
     private const val MIN_HEAVY_LOWER_WORKING_SETS: Int = 2
@@ -178,8 +185,8 @@ object HybridReadinessAnalyzer {
     }
 
     /**
-     * Inspects [completedStrengthSessions] within the past `36` hours (`0..36h`) for Heavy Squat or
-     * Heavy Deadlift exposure and builds a [LowerBodyFatigueWarning] when active.
+     * Inspects [completedStrengthSessions] within `0..36h` (or `0..48h` when that session followed
+     * an `11d+` lower-body layoff gap) for Heavy Squat or Heavy Deadlift exposure.
      *
      * @param completedStrengthSessions Deduplicated strength sessions ordered newest first.
      * @param settings Current [UserSettings] supplying Zone 2 floor and ceiling BPM.
@@ -190,13 +197,19 @@ object HybridReadinessAnalyzer {
         settings: UserSettings,
         nowEpochMillis: Long,
     ): LowerBodyFatigueWarning? {
-        val maxWindowMillis = FATIGUE_GUARDRAIL_MAX_HOURS * MILLIS_PER_HOUR
+        val normalWindowMillis = FATIGUE_GUARDRAIL_MAX_HOURS * MILLIS_PER_HOUR
+        val extendedWindowMillis = EXTENDED_REENTRY_GUARDRAIL_MAX_HOURS * MILLIS_PER_HOUR
         val recentHeavyLower = completedStrengthSessions.firstOrNull { session ->
             val elapsedMillis = nowEpochMillis - session.completedAtEpochMillis
-            elapsedMillis in 0L..maxWindowMillis && isHeavySquatOrDeadliftSession(session)
+            elapsedMillis in 0L..extendedWindowMillis && isHeavySquatOrDeadliftSession(session)
         } ?: return null
 
-        val elapsedHours = ((nowEpochMillis - recentHeavyLower.completedAtEpochMillis) / MILLIS_PER_HOUR).toInt()
+        val isExtendedReEntry = followedLayoffGapBefore(recentHeavyLower, completedStrengthSessions)
+        val activeWindowMillis = if (isExtendedReEntry) extendedWindowMillis else normalWindowMillis
+        val elapsedMillis = nowEpochMillis - recentHeavyLower.completedAtEpochMillis
+        if (elapsedMillis !in 0L..activeWindowMillis) return null
+
+        val elapsedHours = (elapsedMillis / MILLIS_PER_HOUR).toInt()
         val isPeakWindow = elapsedHours >= PEAK_SORENESS_START_HOURS
         val recoveryCeiling = (settings.zone2CeilingBpm - RECOVERY_CEILING_OFFSET_BPM)
             .coerceAtLeast(settings.zone2FloorBpm + MIN_ZONE_BAND_SPAN_BPM)
@@ -209,8 +222,34 @@ object HybridReadinessAnalyzer {
                 workoutTitle = recentHeavyLower.title,
                 hoursSinceLift = elapsedHours,
                 recoveryCeilingBpm = recoveryCeiling,
+                isExtendedReEntry = isExtendedReEntry,
             ),
+            isExtendedReEntryWindow = isExtendedReEntry,
         )
+    }
+
+    /**
+     * Returns `true` when [session] was preceded by at least an `11`-day gap since the previous
+     * heavy lower-body or same-template session.
+     *
+     * @param session Latest heavy lower-body workout.
+     * @param allSessions Deduplicated completed strength sessions.
+     */
+    private fun followedLayoffGapBefore(
+        session: CompletedStrengthWorkoutSummary,
+        allSessions: List<CompletedStrengthWorkoutSummary>,
+    ): Boolean {
+        val priorComparable = allSessions
+            .asSequence()
+            .filter { prior ->
+                prior.sessionId != session.sessionId &&
+                    prior.completedAtEpochMillis < session.completedAtEpochMillis &&
+                    (prior.sourceTemplateId == session.sourceTemplateId || isHeavySquatOrDeadliftSession(prior))
+            }
+            .maxByOrNull(CompletedStrengthWorkoutSummary::completedAtEpochMillis)
+            ?: return false
+        val gapMillis = session.completedAtEpochMillis - priorComparable.completedAtEpochMillis
+        return gapMillis >= REENTRY_GAP_THRESHOLD_DAYS * MILLIS_PER_DAY
     }
 
     /**
@@ -270,14 +309,23 @@ object HybridReadinessAnalyzer {
      * @param workoutTitle Title of the recent lower-body session.
      * @param hoursSinceLift Whole hours elapsed since completion.
      * @param recoveryCeilingBpm Suggested conservative HR ceiling in BPM.
+     * @param isExtendedReEntry `true` when the lift followed an `11d+` layoff gap.
      */
     private fun buildFatigueGuidanceMessage(
         workoutTitle: String,
         hoursSinceLift: Int,
         recoveryCeilingBpm: Int,
-    ): String = "$workoutTitle logged ${hoursSinceLift}h ago (24–36h lower-body recovery window). " +
-        "Residual quad/posterior fatigue can raise HR +3–5 BPM — use brisk walk breaks or cap today's " +
-        "easy run near $recoveryCeilingBpm BPM."
+        isExtendedReEntry: Boolean = false,
+    ): String {
+        val windowLine = if (isExtendedReEntry) {
+            "First session back — soreness peaks later (24–48h recovery window)."
+        } else {
+            "24–36h lower-body recovery window."
+        }
+        return "$workoutTitle logged ${hoursSinceLift}h ago ($windowLine) " +
+            "Residual quad/posterior fatigue can raise HR +3–5 BPM — use brisk walk breaks or cap today's " +
+            "easy run near $recoveryCeilingBpm BPM."
+    }
 
     /**
      * Resolves the Monday [LocalDate] anchoring the ISO week containing [epochMillis] in [zoneId].

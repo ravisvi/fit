@@ -170,6 +170,37 @@ class GeminiCoachClient(
     }
 
     /**
+     * Requests a single-turn structured JSON multi-variant strength tailoring payload for [prompt]
+     * using [modelId] with automatic model failover.
+     *
+     * @param prompt Self-contained strength tailoring prompt built by `CoachPromptBuilder`.
+     * @param modelId Target Gemini model identifier.
+     */
+    suspend fun generateTailoredStrengthVariants(
+        prompt: String,
+        modelId: String = DEFAULT_MODEL_ID,
+    ): GeminiCoachResult {
+        val apiKey = apiKeyVault.resolveActiveApiKey()
+            ?: return GeminiCoachResult.Failure(MISSING_API_KEY_MESSAGE)
+        val requestBody = JSONObject()
+            .put("contents", JSONArray().put(buildRoleTurnJson(API_ROLE_USER, prompt)))
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("temperature", COACH_TEMPERATURE)
+                    .put("maxOutputTokens", MAX_OUTPUT_TOKENS)
+                    .put("responseMimeType", RESPONSE_MIME_TYPE_JSON),
+            )
+            .toString()
+        val candidateModels = buildFailoverModelChain(sanitizeModelId(modelId))
+        return executeWithModelFailover(
+            candidateModels = candidateModels,
+            apiKey = apiKey,
+            requestBody = requestBody,
+        )
+    }
+
+    /**
      * Tries each model in [candidateModels] sequentially, failing over automatically only when a
      * model returns `404` (retired), `429` (quota exhausted), or `503` (transient high demand).
      *
@@ -257,7 +288,8 @@ class GeminiCoachClient(
             "generationConfig",
             JSONObject()
                 .put("temperature", COACH_TEMPERATURE)
-                .put("maxOutputTokens", MAX_OUTPUT_TOKENS),
+                .put("maxOutputTokens", MAX_OUTPUT_TOKENS)
+                .put("responseMimeType", RESPONSE_MIME_TYPE_JSON),
         )
         return root.toString()
     }
@@ -439,6 +471,7 @@ class GeminiCoachClient(
         private val FAILOVER_HTTP_STATUS_CODES: Set<Int> = setOf(404, 429, 503)
         private const val API_ROLE_USER: String = "user"
         private const val API_ROLE_MODEL: String = "model"
+        private const val RESPONSE_MIME_TYPE_JSON: String = "application/json"
         private const val COACH_TEMPERATURE: Double = 0.35
         private const val MAX_OUTPUT_TOKENS: Int = 4096
         private const val HTTP_OK_START: Int = 200

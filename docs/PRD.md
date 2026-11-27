@@ -1,6 +1,6 @@
 # Product Requirements Document (PRD) — Personal Hybrid Fitness Coach (`:app` Pixel Phone)
 
-> **Status:** Complete (`V0-01` through `V0-07` Shipped; Post-`v0` Phases 8–11 Locked)  
+> **Status:** In Progress (`V0-01` through `V0-07` Shipped; `V0-08` Active — Semantic Palette, Closed-Loop AI Coach & Smart Workout Tailoring)  
 > **Target Hardware:** Google Pixel 11 Pro (App Host) + Pixel Watch 3 (Fitbit Native Run Sensor)  
 > **Dev Environment:** Apple Silicon MacBook Air (macOS), Android Studio, `adb`
 
@@ -52,7 +52,7 @@ This is a single-module, local-first Android fitness coach (`:app`, `com.ravi.fi
 | **UI** | Jetpack Compose Material 3, Navigation Compose | `v0` |
 | **Health Data** | Android Health Connect SDK (`androidx.health.connect:connect-client`) — Read `ExerciseSessionRecord`, `HeartRateRecord`, `SpeedRecord`, `DistanceRecord`, `StepsCadenceRecord`, `ElevationGainedRecord`; Write Strength `ExerciseSessionRecord` | `v0` |
 | **AI Coach** | Google Gemini REST API (`HttpsURLConnection` + `org.json`) + `AndroidKeyStore` (`AES-256-GCM`) key vault | `v0` |
-| **Persistence** | Room Database (`version = 4` with explicit non-destructive migrations: run annotations, coach chat threads, strength templates/sessions/sets, template archiving) + Jetpack DataStore | `v0` |
+| **Persistence** | Room Database (`version = 5` with explicit non-destructive migrations: run annotations, coach chat threads, strength templates/sessions/sets, template archiving, `targetRir` separation, and closed-loop `coaching_cues`) + Jetpack DataStore | `v0` |
 | **Timers & Alerts** | `VibrationEffect` + visual timers (**strictly zero Android audio focus**) | `v0` |
 | **Future Cloud / Export (`v1+`)** | Optional Firebase Auth/Firestore cloud backup, Strava/FIT export, Google Sheets sync | `v1+` (Locked) |
 
@@ -86,25 +86,31 @@ This is a single-module, local-first Android fitness coach (`:app`, `com.ravi.fi
   - [x] **Guided Auto-Advancing Circuit Player:** Dedicated player for `isTimedCircuit` templates with giant countdown, active station + `"Up Next"` preview, auto-advancing `Work → Jump Rope/Transition → Next Station → Round Rest` loop with `VibrationEffect` cues (zero audio focus), and bodyweight-friendly rows hiding `0 lb` steppers by default.
   - [x] **Visual, Iconography & AI Coach Polish:** Bespoke `24dp` XML vector icons (`Runs`, `Strength`, `Coach`, `NRC Launch`), Material 3 tonal surface hierarchy (`surfaceContainerLow` / `surfaceContainer` / `surfaceContainerHigh`), athlete-friendly copy & pluralization (eliminating engineering jargon like `"Room"`, `"noBackupFilesDir"`, `"Re-Analyze Splits"` on Strength, and `"1 sets"`), concise AI Coach user bubbles + bold markdown rendering, quick Run Tag strip + Coach jump chip on `RunDetailScreen`, and collapsible configured setup cards in `SettingsScreen`.
 
+- [x] **Phase 8 — `V0-08` (UX Priority 3): Semantic Multi-Accent Palette, Closed-Loop AI Coach & 1-Tap Workout Tailoring** *(Completed)*
+  - [x] **Neutral Zinc Canvas & `FitSemanticColors` Multi-Accent Theme:** Replace monochrome green-on-green surfaces with neutral charcoal/slate backgrounds and cards plus semantic focus colors (**Cobalt** = Primary CTAs, `🎯` Coach Focus & Target RIR; **Emerald** = Zone 2, `Done ✓` & What Went Well; **Amber** = Diagnosis, `11–20d Re-entry` & HR Recovery Cap; **Coral** = `RIR 0` & Peak Soreness Alert).
+  - [x] **Structured JSON Coach Debriefs, Follow-Up Deltas & Rich Markdown Scrubber:** Upgrade primary workout analysis and follow-up Q&A to structured JSON (`headline`, `whatWentWell`, `diagnosis`, `nextRunFocus` / `nextStrengthFocus`, plus interactive follow-up `proposedRunFocus` / `proposedStrengthSwap` / 7-day cross-modal `bodyNote` cards) rendered with `4dp` semantic accent bars, alongside an AST block+inline renderer & unmatched-delimiter scrubber (`CoachRichTextRenderer`) so historical and free-form Room messages never show raw `**`, `*`, or `###`.
+  - [x] **Closed-Loop Pre-Run Briefing & Compact Above-the-Fold `TodayScreen`:** Auto-generate a deterministic `NextRunFocusCue` on every qualifying Health Connect run sync (`>= 15m`) and upgrade it to a `Coach cue ✨` when analyzed; merge the Squat/Deadlift Fatigue Guardrail (`48h` after layoff re-entry, `36h` normal) and Run Focus into a single **"Before You Run"** card with one unambiguous whole-run BPM cap (`min(zone2Ceiling, guardrailCap, coachWholeRunCap)`) + opening pace chip, fitting both primary and secondary modalities above the `763dp` fold.
+  - [x] **Same-Template Strength Continuity, Layoff Tiers, `0ms` `"Customize / Tailor"` Sheet & Honest 1-Tap RIR (`Migration 4 → 5`):** Remember set-by-set Warm-up / Top / Back-off loads from the last session of the same template (with cross-template movement awareness and inverted assisted-machine load math), classify `1–10d Normal` vs. `11–20d Re-entry` vs. `21d+ Ramp-back` with safe default primary CTAs, open `TailorWorkoutSheet` in `0ms` offline with multi-variant background Gemini refinement (`Legs × Time` chips + circuit-native `Rounds/Seconds` units + inline `±2.5 lb` nudges, session-only without mutating master templates), and separate `targetRir` (`🎯` dashed marker) from `loggedRir` (`NULL` until tapped, with 1-tap RIR chip logging & set completion).
+
 ---
 
-## 4. Post-`v0` Roadmap (`v1.0 → v2.0` — Phases 8–11, Locked Until `v0` Complete)
+## 4. Post-`v0` Roadmap (`v1.0 → v2.0` — Phases 9–12, Locked Until `v0` Complete)
 
-### Phase 8 — `v1.0`: Visual Analytics & Hypertrophy Volume Landmarks
+### Phase 9 — `v1.0`: Visual Analytics & Hypertrophy Volume Landmarks
 - **Vico Compose Longitudinal Charts:** Multi-month trendlines for Zone 2 Pace / Efficiency Factor (`Speed ÷ HR`), Weekly Zone 2 Minutes, Epley 1RM curves per movement, and Cardiac Drift trends.
 - **Weekly Movement-Pattern Set Landmarks:** Tracks weekly hard working sets (`RIR 0–3`) per biomechanical pattern against sports-science hypertrophy bands (`MEV` / `MAV` ~`10–20 sets/wk`).
 
-### Phase 9 — `v1.1`: Pixel Watch Biometrics & Readiness Correlation
+### Phase 10 — `v1.1`: Pixel Watch Biometrics & Readiness Correlation
 - Reads passive recovery metrics already synced to **Android Health Connect** by Pixel Watch 3 / Fitbit:
   - **Resting Heart Rate (`RestingHeartRateRecord`)**
   - **Heart Rate Variability (`HeartRateVariabilityRmssdRecord`)**
   - **Sleep Duration & Stages (`SleepSessionRecord`)**
-- Integrates biometric recovery trends alongside the `24–36h` lower-body lifting load on the `Today` readiness banner.
+- Integrates biometric recovery trends alongside the `24–48h` lower-body lifting load on the `Today` readiness banner.
 
-### Phase 10 — `v1.2`: Cloud Backup & Data Portability
+### Phase 11 — `v1.2`: Cloud Backup & Data Portability
 - Encrypted cloud backup/sync (single-user Firebase Auth + offline Cloud Firestore or Google Drive backup) so phone upgrades never lose training history.
 - 1-tap CSV / Google Sheets mirroring and optional `.fit` / Strava API v3 workout sync.
 
-### Phase 11 — `v2.0`: Mesocycle & Race-Taper Periodization
+### Phase 12 — `v2.0`: Mesocycle & Race-Taper Periodization
 - 4–6 week strength accumulation → deload blocks (`RIR 3 → RIR 1 → Deload`) that automatically scale lower-body lifting volume down during NRC 10K / Half-Marathon peak and taper weeks.
 - Optional lightweight Wear OS companion tile/receiver if wrist gym rest-timer buzzes are ever desired.

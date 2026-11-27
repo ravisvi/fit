@@ -1,0 +1,682 @@
+package com.ravi.fit.ui.strength
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.ravi.fit.data.strength.StrengthSeedCatalog
+import com.ravi.fit.domain.strength.LayoffTier
+import com.ravi.fit.domain.strength.LegsReadiness
+import com.ravi.fit.domain.strength.MovementPattern
+import com.ravi.fit.domain.strength.PrescribedSetSpec
+import com.ravi.fit.domain.strength.SetType
+import com.ravi.fit.domain.strength.StrengthContinuityEngine
+import com.ravi.fit.domain.strength.TailorSheetUiState
+import com.ravi.fit.domain.strength.TailoredCircuitSpec
+import com.ravi.fit.domain.strength.TailoredExerciseDiff
+import com.ravi.fit.domain.strength.TailoredWorkoutPlan
+import com.ravi.fit.domain.strength.TimeBudget
+import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.theme.FitThemeTokens
+
+/** Horizontal padding inside [TailorWorkoutSheet]. */
+private val SheetHorizontalPadding = 16.dp
+
+/** Bottom padding inside [TailorWorkoutSheet]. */
+private val SheetBottomPadding = 24.dp
+
+/** Vertical gap between primary sections inside [TailorWorkoutSheet]. */
+private val SectionSpacing = 12.dp
+
+/** Compact vertical gap inside cards and rationale blocks. */
+private val InnerSpacing = 8.dp
+
+/** Tight horizontal gap between chips and `±2.5` nudge buttons. */
+private val TightSpacing = 6.dp
+
+/** Minimum touch-target height (`48.dp`) across chips and CTAs. */
+private val TouchTargetMinHeight = 48.dp
+
+/** Corner radius for pills inside the tailor sheet. */
+private val PillCornerRadius = 16.dp
+
+/** Corner radius for rationale and diff cards inside the tailor sheet. */
+private val CardCornerRadius = 12.dp
+
+/** Horizontal padding inside pills and badges. */
+private val PillHorizontalPadding = 10.dp
+
+/** Vertical padding inside pills and badges. */
+private val PillVerticalPadding = 4.dp
+
+/** Internal padding inside rationale and prescription diff cards. */
+private val CardInnerPadding = 12.dp
+
+/** Compact padding inside `−2.5` / `+2.5` micro-nudge buttons. */
+private val NudgeButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+
+private const val WEIGHT_NUDGE_LBS = 2.5
+private const val FLEX_WEIGHT = 1f
+private const val SINGLE_LINE = 1
+private const val PREVIEW_WIDTH_DP = 411
+
+/**
+ * `0ms` offline-first [ModalBottomSheet] allowing the athlete to tailor a strength workout or timed
+ * circuit for today's lower-body readiness and time budget without mutating the master template.
+ *
+ * @param sheetState Reactive [TailorSheetUiState] containing the active [TailoredWorkoutPlan].
+ * @param onDismiss Callback closing the sheet without starting or applying changes.
+ * @param onSelectLegs Callback invoked with [LegsReadiness] when a Legs chip is selected.
+ * @param onSelectTime Callback invoked with [TimeBudget] when a Time chip is selected.
+ * @param onNudgeWeight Callback invoked with `(slotIndex, deltaLbs)` for `±2.5 lb` micro-adjustments.
+ * @param onConfirmTailored Callback confirming and starting/applying the tailored workout.
+ * @param onStartRawTemplate Callback starting the raw template with previous loads instead.
+ * @param modifier Optional [Modifier] applied to the [ModalBottomSheet].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TailorWorkoutSheet(
+    sheetState: TailorSheetUiState,
+    onDismiss: () -> Unit,
+    onSelectLegs: (LegsReadiness) -> Unit,
+    onSelectTime: (TimeBudget) -> Unit,
+    onNudgeWeight: (Int, Double) -> Unit,
+    onConfirmTailored: () -> Unit,
+    onStartRawTemplate: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val plan = sheetState.activePlan ?: return
+    val modalState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = modalState,
+        modifier = modifier,
+    ) {
+        TailorWorkoutSheetBody(
+            sheetState = sheetState,
+            plan = plan,
+            onDismiss = onDismiss,
+            onSelectLegs = onSelectLegs,
+            onSelectTime = onSelectTime,
+            onNudgeWeight = onNudgeWeight,
+            onConfirmTailored = onConfirmTailored,
+            onStartRawTemplate = onStartRawTemplate,
+        )
+    }
+}
+
+/**
+ * Root column inside [ModalBottomSheet] separating the fixed readiness/rationale header,
+ * scrollable prescription diffs, and sticky bottom CTA row.
+ *
+ * @param sheetState Current [TailorSheetUiState].
+ * @param plan Active [TailoredWorkoutPlan] displayed in the sheet.
+ * @param onDismiss Callback closing the sheet.
+ * @param onSelectLegs Callback selecting [LegsReadiness].
+ * @param onSelectTime Callback selecting [TimeBudget].
+ * @param onNudgeWeight Callback nudging slot load by `±2.5 lb`.
+ * @param onConfirmTailored Callback confirming the tailored prescription.
+ * @param onStartRawTemplate Callback launching the raw template without tailoring.
+ */
+@Composable
+internal fun TailorWorkoutSheetBody(
+    sheetState: TailorSheetUiState,
+    plan: TailoredWorkoutPlan,
+    onDismiss: () -> Unit,
+    onSelectLegs: (LegsReadiness) -> Unit,
+    onSelectTime: (TimeBudget) -> Unit,
+    onNudgeWeight: (Int, Double) -> Unit,
+    onConfirmTailored: () -> Unit,
+    onStartRawTemplate: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .imePadding()
+            .padding(start = SheetHorizontalPadding, end = SheetHorizontalPadding, bottom = SheetBottomPadding)
+            .testTag("tailor_workout_sheet"),
+        verticalArrangement = Arrangement.spacedBy(SectionSpacing),
+    ) {
+        TailorSheetHeader(plan = plan, isApplyToActiveSession = sheetState.isApplyToActiveSession)
+        TailorFilterChipsSection(
+            legsReadiness = sheetState.legsReadiness,
+            timeBudget = sheetState.timeBudget,
+            onSelectLegs = onSelectLegs,
+            onSelectTime = onSelectTime,
+        )
+        TailorRationaleBox(
+            plan = plan,
+            isRefiningWithCoach = sheetState.isRefiningWithCoach,
+            coachAdjustedCount = sheetState.coachAdjustedCount,
+        )
+        Column(
+            modifier = Modifier
+                .weight(FLEX_WEIGHT, fill = false)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(InnerSpacing),
+        ) {
+            TailorPrescriptionBody(plan = plan, onNudgeWeight = onNudgeWeight)
+        }
+        HorizontalDivider()
+        TailorStickyBottomActions(
+            templateId = plan.templateId,
+            isApplyToActiveSession = sheetState.isApplyToActiveSession,
+            onConfirmTailored = onConfirmTailored,
+            onStartRawTemplate = {
+                onDismiss()
+                onStartRawTemplate(plan.templateId)
+            },
+        )
+    }
+}
+
+/**
+ * Header displaying the tailored routine title, continuity context pill, and non-destructive
+ * scope captions.
+ *
+ * @param plan Active [TailoredWorkoutPlan].
+ * @param isApplyToActiveSession `true` when editing uncompleted sets of an in-progress workout.
+ */
+@Composable
+private fun TailorSheetHeader(
+    plan: TailoredWorkoutPlan,
+    isApplyToActiveSession: Boolean,
+) {
+    val semantics = FitThemeTokens.semanticColors
+    val isLayoff = plan.layoffTier != LayoffTier.NORMAL_1_10D
+    val pillContainer = if (isLayoff) semantics.cautionContainer else semantics.coachContainer
+    val pillContent = if (isLayoff) semantics.onCautionContainer else semantics.onCoachContainer
+
+    Column(verticalArrangement = Arrangement.spacedBy(TightSpacing)) {
+        Text(
+            text = "Tailor ${plan.templateTitle}",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Surface(
+            shape = RoundedCornerShape(PillCornerRadius),
+            color = pillContainer,
+            contentColor = pillContent,
+        ) {
+            Text(
+                text = plan.contextPillText,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = PillHorizontalPadding, vertical = PillVerticalPadding),
+            )
+        }
+        Text(
+            text = "Today only · routine unchanged",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (isApplyToActiveSession) {
+            Text(
+                text = "Updates uncompleted sets only — completed sets stay untouched.",
+                style = MaterialTheme.typography.labelSmall,
+                color = semantics.coachAccent,
+            )
+        }
+    }
+}
+
+/**
+ * Two orthogonal `48.dp` [FilterChip] rows selecting [LegsReadiness] and [TimeBudget] in `0ms`.
+ *
+ * @param legsReadiness Currently selected [LegsReadiness].
+ * @param timeBudget Currently selected [TimeBudget].
+ * @param onSelectLegs Callback invoked when a Legs chip is clicked.
+ * @param onSelectTime Callback invoked when a Time chip is clicked.
+ */
+@Composable
+private fun TailorFilterChipsSection(
+    legsReadiness: LegsReadiness,
+    timeBudget: TimeBudget,
+    onSelectLegs: (LegsReadiness) -> Unit,
+    onSelectTime: (TimeBudget) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(TightSpacing)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(InnerSpacing),
+        ) {
+            Text(text = "Legs", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            ReadinessFilterChip("Fresh", legsReadiness == LegsReadiness.FRESH, "tailor_legs_FRESH") {
+                onSelectLegs(LegsReadiness.FRESH)
+            }
+            ReadinessFilterChip("Normal", legsReadiness == LegsReadiness.NORMAL, "tailor_legs_NORMAL") {
+                onSelectLegs(LegsReadiness.NORMAL)
+            }
+            ReadinessFilterChip("Sore — Protect Run", legsReadiness == LegsReadiness.SORE_PROTECT_RUN, "tailor_legs_SORE_PROTECT_RUN") {
+                onSelectLegs(LegsReadiness.SORE_PROTECT_RUN)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(InnerSpacing),
+        ) {
+            Text(text = "Time", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            ReadinessFilterChip("Full", timeBudget == TimeBudget.FULL, "tailor_time_FULL") {
+                onSelectTime(TimeBudget.FULL)
+            }
+            ReadinessFilterChip("30-Min Express", timeBudget == TimeBudget.EXPRESS_30M, "tailor_time_EXPRESS_30M") {
+                onSelectTime(TimeBudget.EXPRESS_30M)
+            }
+        }
+    }
+}
+
+/**
+ * Accessible `48.dp` [FilterChip] used for readiness and time-budget options.
+ *
+ * @param label Visible chip text.
+ * @param selected Whether this option is currently active.
+ * @param tag Deterministic Compose `testTag`.
+ * @param onClick Callback invoked when tapped.
+ */
+@Composable
+private fun ReadinessFilterChip(
+    label: String,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(text = label, style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) },
+        modifier = Modifier.defaultMinSize(minHeight = TouchTargetMinHeight).testTag(tag),
+    )
+}
+
+/**
+ * Cobalt rationale surface explaining why loads, sets, or circuit intervals were adjusted, plus
+ * subtle Gemini background refinement status.
+ *
+ * @param plan Active [TailoredWorkoutPlan].
+ * @param isRefiningWithCoach `true` while the background Gemini multi-variant request is in flight.
+ * @param coachAdjustedCount Number of exercise/circuit values adjusted by Gemini.
+ */
+@Composable
+private fun TailorRationaleBox(
+    plan: TailoredWorkoutPlan,
+    isRefiningWithCoach: Boolean,
+    coachAdjustedCount: Int,
+) {
+    val semantics = FitThemeTokens.semanticColors
+    Surface(
+        shape = RoundedCornerShape(CardCornerRadius),
+        color = semantics.coachContainer,
+        contentColor = semantics.onCoachContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(CardInnerPadding), verticalArrangement = Arrangement.spacedBy(TightSpacing)) {
+            Text(text = plan.rationale, style = MaterialTheme.typography.bodySmall)
+            val statusText = resolveCoachRefinementStatus(
+                isRefiningWithCoach = isRefiningWithCoach,
+                isCoachRefined = plan.isCoachRefined,
+                coachAdjustedCount = coachAdjustedCount,
+            )
+            if (statusText != null) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = semantics.coachAccent,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Renders either the interval-only circuit card (zero `lb` or `RIR` text) or the strength
+ * exercise before/after diff list with `🎯 RIR` badges and `±2.5` weight nudge buttons.
+ *
+ * @param plan Active [TailoredWorkoutPlan].
+ * @param onNudgeWeight Callback invoked with `(slotIndex, deltaLbs)`.
+ */
+@Composable
+private fun TailorPrescriptionBody(
+    plan: TailoredWorkoutPlan,
+    onNudgeWeight: (Int, Double) -> Unit,
+) {
+    val circuitSpec = plan.circuitSpec
+    if (plan.isTimedCircuit && circuitSpec != null) {
+        TailoredCircuitSpecCard(spec = circuitSpec, stations = plan.exerciseDiffs)
+        return
+    }
+    plan.exerciseDiffs.forEach { diff ->
+        TailoredStrengthDiffRow(diff = diff, onNudgeWeight = onNudgeWeight)
+    }
+}
+
+/**
+ * Interval-only prescription card for timed circuits showing rounds, work/transition/rest
+ * durations, estimated total minutes, and station names with zero `lb` or `RIR` text.
+ *
+ * @param spec [TailoredCircuitSpec] prescribing rounds and interval durations.
+ * @param stations Ordered [TailoredExerciseDiff] stations belonging to the circuit.
+ */
+@Composable
+private fun TailoredCircuitSpecCard(
+    spec: TailoredCircuitSpec,
+    stations: List<TailoredExerciseDiff>,
+) {
+    Surface(
+        shape = RoundedCornerShape(CardCornerRadius),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().testTag("tailor_circuit_spec_card"),
+    ) {
+        Column(modifier = Modifier.padding(CardInnerPadding), verticalArrangement = Arrangement.spacedBy(TightSpacing)) {
+            Text(
+                text = "Circuit Interval Prescription",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "Rounds: ${spec.previousRounds} → ${spec.prescribedRounds} · " +
+                    "Work: ${spec.previousWorkSeconds}s → ${spec.prescribedWorkSeconds}s",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "Transition: ${spec.prescribedTransitionSeconds}s · Rest: ${spec.prescribedRestSeconds}s",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = "Est. ${spec.estimatedTotalMinutes} min total",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            HorizontalDivider()
+            stations.forEach { station ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = station.exerciseName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(FLEX_WEIGHT),
+                    )
+                    Text(
+                        text = "${spec.prescribedWorkSeconds}s × ${spec.prescribedRounds}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Single exercise diff card showing exercise name, before/after summary, `🎯 RIR` Cobalt badge,
+ * and `48.dp` `−2.5` / `+2.5` buttons when untimed and weighted.
+ *
+ * @param diff [TailoredExerciseDiff] row to display.
+ * @param onNudgeWeight Callback invoked with `(slotIndex, deltaLbs)` on nudge clicks.
+ */
+@Composable
+private fun TailoredStrengthDiffRow(
+    diff: TailoredExerciseDiff,
+    onNudgeWeight: (Int, Double) -> Unit,
+) {
+    val targetRir = diff.prescribedSets.firstOrNull { it.targetRir != null }?.targetRir
+    val isUntimedWeighted = diff.prescribedSets.any { !it.isTimedSet && it.weightLbs > 0.0 }
+    val semantics = FitThemeTokens.semanticColors
+
+    Surface(
+        shape = RoundedCornerShape(CardCornerRadius),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().testTag("tailor_diff_${diff.slotIndex}"),
+    ) {
+        Column(modifier = Modifier.padding(CardInnerPadding), verticalArrangement = Arrangement.spacedBy(TightSpacing)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(InnerSpacing),
+            ) {
+                Text(
+                    text = diff.exerciseName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(FLEX_WEIGHT),
+                )
+                if (targetRir != null) {
+                    Surface(
+                        shape = RoundedCornerShape(PillCornerRadius),
+                        color = semantics.coachContainer,
+                        contentColor = semantics.onCoachContainer,
+                    ) {
+                        Text(
+                            text = "🎯 RIR $targetRir",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = PillHorizontalPadding, vertical = PillVerticalPadding),
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(TightSpacing),
+            ) {
+                Text(
+                    text = diff.summaryBeforeAfter,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(FLEX_WEIGHT),
+                )
+                if (isUntimedWeighted) {
+                    OutlinedButton(
+                        onClick = { onNudgeWeight(diff.slotIndex, -WEIGHT_NUDGE_LBS) },
+                        contentPadding = NudgeButtonPadding,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = TouchTargetMinHeight)
+                            .testTag("tailor_nudge_minus_${diff.slotIndex}"),
+                    ) { Text(text = "−2.5", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
+                    OutlinedButton(
+                        onClick = { onNudgeWeight(diff.slotIndex, WEIGHT_NUDGE_LBS) },
+                        contentPadding = NudgeButtonPadding,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = TouchTargetMinHeight)
+                            .testTag("tailor_nudge_plus_${diff.slotIndex}"),
+                    ) { Text(text = "+2.5", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Sticky bottom CTA bar presenting the primary Cobalt tailored launch/apply button and an optional
+ * `"Use last loads instead"` fallback action.
+ *
+ * @param templateId Target template slug.
+ * @param isApplyToActiveSession `true` when applying mid-session rather than starting fresh.
+ * @param onConfirmTailored Callback starting or applying the tailored workout.
+ * @param onStartRawTemplate Callback starting the raw template with previous loads.
+ */
+@Composable
+private fun TailorStickyBottomActions(
+    templateId: String,
+    isApplyToActiveSession: Boolean,
+    onConfirmTailored: () -> Unit,
+    onStartRawTemplate: () -> Unit,
+) {
+    val semantics = FitThemeTokens.semanticColors
+    Column(verticalArrangement = Arrangement.spacedBy(TightSpacing), horizontalAlignment = Alignment.CenterHorizontally) {
+        Button(
+            onClick = onConfirmTailored,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = semantics.coachAccent,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("start_tailored_workout_button"),
+        ) {
+            Text(
+                text = if (isApplyToActiveSession) "Apply Tailored Loads" else "Start Tailored Workout",
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+        if (!isApplyToActiveSession) {
+            TextButton(
+                onClick = onStartRawTemplate,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("tailor_start_raw_button"),
+            ) {
+                Text(text = "Use last loads instead", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+/**
+ * Resolves the subtle Gemini refinement status label inside the rationale box, or `null` when idle.
+ *
+ * @param isRefiningWithCoach `true` while Gemini tailoring is running in the background.
+ * @param isCoachRefined `true` when the displayed plan carries Gemini refinements.
+ * @param coachAdjustedCount Number of exercise or circuit values modified by Gemini.
+ */
+private fun resolveCoachRefinementStatus(
+    isRefiningWithCoach: Boolean,
+    isCoachRefined: Boolean,
+    coachAdjustedCount: Int,
+): String? = when {
+    isRefiningWithCoach -> "Refining with Coach..."
+    isCoachRefined && coachAdjustedCount > 0 -> "Coach adjusted $coachAdjustedCount values ✨"
+    isCoachRefined -> "Coach refined ✨"
+    else -> null
+}
+
+/**
+ * Builds a sample [TailorSheetUiState] for Compose Previews.
+ */
+private fun buildPreviewTailorSheetState(): TailorSheetUiState {
+    val template = StrengthSeedCatalog.defaultTemplates()
+        .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT }
+    val diff0 = TailoredExerciseDiff(
+        slotIndex = 0,
+        exerciseId = "barbell_back_squat",
+        exerciseName = "Barbell Back Squat",
+        movementPattern = MovementPattern.SQUAT,
+        isAssistedMovement = false,
+        previousTopWeightLbs = 185.0,
+        prescribedSets = listOf(
+            PrescribedSetSpec(1, SetType.WARMUP, 120.0, 5, false, null),
+            PrescribedSetSpec(2, SetType.TOP, 170.0, 5, false, 3),
+        ),
+        summaryBeforeAfter = StrengthContinuityEngine.formatExerciseDiffSummary(
+            185.0,
+            listOf(PrescribedSetSpec(2, SetType.TOP, 170.0, 5, false, 3)),
+            false,
+        ),
+    )
+    val plan = TailoredWorkoutPlan(
+        templateId = template.templateId,
+        templateTitle = template.title,
+        isTimedCircuit = false,
+        layoffTier = LayoffTier.RE_ENTRY_11_20D,
+        daysSinceSameTemplate = 14,
+        contextPillText = "14d gap · Re-entry",
+        rationale = "11–20d gap detected: trimmed ~7.5% at 🎯 RIR 3 to avoid delayed soreness spikes.",
+        focusBadge = "Re-entry",
+        legsReadiness = LegsReadiness.NORMAL,
+        timeBudget = TimeBudget.FULL,
+        exerciseDiffs = listOf(diff0),
+        isCoachRefined = true,
+    )
+    return TailorSheetUiState(
+        isOpen = true,
+        template = template,
+        activePlan = plan,
+        coachAdjustedCount = 2,
+    )
+}
+
+/**
+ * Light-mode Compose Preview of [TailorWorkoutSheetBody].
+ */
+@Preview(name = "Tailor Workout Sheet - Light", widthDp = PREVIEW_WIDTH_DP, showBackground = true)
+@Composable
+private fun TailorWorkoutSheetLightPreview() {
+    val state = buildPreviewTailorSheetState()
+    FitTheme(darkTheme = false) {
+        Surface {
+            TailorWorkoutSheetBody(
+                sheetState = state,
+                plan = state.activePlan!!,
+                onDismiss = {},
+                onSelectLegs = {},
+                onSelectTime = {},
+                onNudgeWeight = { _, _ -> },
+                onConfirmTailored = {},
+                onStartRawTemplate = {},
+            )
+        }
+    }
+}
+
+/**
+ * Dark-mode Compose Preview of [TailorWorkoutSheetBody].
+ */
+@Preview(name = "Tailor Workout Sheet - Dark", widthDp = PREVIEW_WIDTH_DP, showBackground = true)
+@Composable
+private fun TailorWorkoutSheetDarkPreview() {
+    val state = buildPreviewTailorSheetState()
+    FitTheme(darkTheme = true) {
+        Surface {
+            TailorWorkoutSheetBody(
+                sheetState = state,
+                plan = state.activePlan!!,
+                onDismiss = {},
+                onSelectLegs = {},
+                onSelectTime = {},
+                onNudgeWeight = { _, _ -> },
+                onConfirmTailored = {},
+                onStartRawTemplate = {},
+            )
+        }
+    }
+}

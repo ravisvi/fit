@@ -182,6 +182,17 @@ interface StrengthDao {
     suspend fun updateSetRepsOrSeconds(setId: Long, repsOrSeconds: Int)
 
     /**
+     * Atomically records logged [rir], marks the set completed (`isCompleted = 1`), and stamps
+     * [completedAtMillis] on [setId] in a single tap.
+     *
+     * @param setId Primary key of the set row.
+     * @param rir Athlete-rated Reps-in-Reserve (`0..4`).
+     * @param completedAtMillis Completion UTC epoch timestamp in milliseconds.
+     */
+    @Query("UPDATE session_sets SET rir = :rir, isCompleted = 1, completedAtEpochMillis = :completedAtMillis WHERE setId = :setId")
+    suspend fun completeSetWithRir(setId: Long, rir: Int, completedAtMillis: Long)
+
+    /**
      * Deletes a single [SessionSetEntity] by [setId].
      *
      * @param setId Primary key of the set to remove.

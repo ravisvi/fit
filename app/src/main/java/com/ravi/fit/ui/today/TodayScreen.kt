@@ -4,6 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -16,24 +19,36 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ravi.fit.R
@@ -45,61 +60,84 @@ import com.ravi.fit.domain.aerobic.CardiacDriftResult
 import com.ravi.fit.domain.aerobic.RunFormatters
 import com.ravi.fit.domain.aerobic.RunTag
 import com.ravi.fit.domain.aerobic.ZoneBreakdown
+import com.ravi.fit.domain.coach.NextRunFocusEngine
+import com.ravi.fit.domain.coach.PreRunBriefing
 import com.ravi.fit.domain.hybrid.HybridTodaySummary
 import com.ravi.fit.domain.hybrid.LowerBodyFatigueWarning
+import com.ravi.fit.domain.strength.LayoffTier
+import com.ravi.fit.domain.strength.TemplateContinuityStatus
 import com.ravi.fit.domain.strength.WorkoutTemplate
 import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.theme.FitThemeTokens
 
-/** Outer screen padding for the Today hub. */
-private val ScreenPadding = 16.dp
+/** Horizontal screen margin for the compact Today hub. */
+private val ScreenHorizontalPadding = 16.dp
+
+/** Vertical screen margin keeping Today hero cards inside the `411×891dp` fold. */
+private val ScreenVerticalPadding = 10.dp
 
 /** Vertical gap between top-level cards on Today. */
-private val SectionSpacing = 14.dp
+private val SectionSpacing = 10.dp
 
-/** Internal padding inside Today summary and quick-launch cards. */
-private val CardPadding = 16.dp
+/** Compact internal padding (`12.dp`) inside Today summary and launch cards. */
+private val CompactCardPadding = 12.dp
 
-/** Vertical spacing between elements inside a card. */
-private val CardItemSpacing = 10.dp
+/** Vertical spacing between elements inside a Today card. */
+private val CardItemSpacing = 8.dp
 
 /** Horizontal spacing inside the Weekly Adherence Ring + metrics row. */
-private val AdherenceRowSpacing = 16.dp
+private val AdherenceRowSpacing = 12.dp
 
-/** Compact vertical gap between paired titles and subtitles. */
-private val TextPairSpacing = 4.dp
+/** Compact vertical gap between paired labels and subtitles. */
+private val TextPairSpacing = 2.dp
 
-/** Horizontal spacing between inline pill icons and labels. */
+/** Horizontal spacing between inline pill icons, chips, and action buttons. */
 private val InlineSpacing = 8.dp
 
-/** Corner radius for the Active Zone 2 summary pill and badges. */
-private val PillCornerRadius = 24.dp
+/** Compact horizontal/vertical gap between focus strip chips. */
+private val ChipSpacing = 6.dp
+
+/** Corner radius for pills, cap boxes, and focus chips. */
+private val PillCornerRadius = 18.dp
+
+/** Corner radius for the single whole-run BPM cap callout box. */
+private val CapBoxCornerRadius = 10.dp
 
 /** Horizontal padding inside the Active Zone 2 summary pill. */
-private val PillHorizontalPadding = 14.dp
+private val PillHorizontalPadding = 10.dp
 
 /** Vertical padding inside the Active Zone 2 summary pill. */
-private val PillVerticalPadding = 8.dp
+private val PillVerticalPadding = 4.dp
 
-/** Compact horizontal padding inside status and tag pills. */
-private val TagPillHorizontalPadding = 10.dp
+/** Compact horizontal padding inside status, cap, and focus chips. */
+private val TagPillHorizontalPadding = 8.dp
 
-/** Compact vertical padding inside status and tag pills. */
-private val TagPillVerticalPadding = 4.dp
+/** Compact vertical padding inside status, cap, and focus chips. */
+private val TagPillVerticalPadding = 3.dp
 
-/** Diameter of the circular Weekly Hybrid Adherence Ring. */
-private val AdherenceRingSize = 68.dp
+/** Internal padding inside the whole-run cap callout box. */
+private val CapBoxHorizontalPadding = 10.dp
+
+/** Vertical padding inside the whole-run cap callout box. */
+private val CapBoxVerticalPadding = 6.dp
+
+/** Diameter (`44.dp`) of the compact circular Weekly Hybrid Adherence Ring. */
+private val AdherenceRingSize = 44.dp
 
 /** Stroke thickness of the circular Weekly Hybrid Adherence Ring. */
-private val AdherenceRingStrokeWidth = 7.dp
+private val AdherenceRingStrokeWidth = 5.dp
 
-/** Minimum accessible touch target height for primary CTA buttons. */
+/** Compact touch size (`36.dp` icon inside `48.dp` hit target) for optional cue overflow menu. */
+private val CueMenuButtonSize = 36.dp
+
+/** Minimum accessible touch target height (`48.dp`) for primary CTA buttons. */
 private val TouchTargetMinHeight = 48.dp
 
 /** Default zero workout count when no sessions are logged in the current week. */
 private const val DEFAULT_COMPLETED_WORKOUTS = 0
 
-/** Singular count constant used for workout breakdown pluralization. */
-private const val SINGLE_ITEM_COUNT = 1
+/** Singular item count used for single-line text truncation and pluralization. */
+private const val SINGLE_LINE_LIMIT = 1
 
 /** Minimum adherence progress threshold above which the active ring arc is drawn. */
 private const val MIN_ADHERENCE_PROGRESS = 0f
@@ -116,7 +154,7 @@ private const val RING_FULL_SWEEP_DEGREES = 360f
 /** Alpha applied to the circular adherence background track. */
 private const val RING_TRACK_ALPHA = 0.2f
 
-/** Full layout weight for flexible header titles in horizontal rows. */
+/** Full layout weight for flexible header titles and equal-width action rows. */
 private const val TITLE_FILL_WEIGHT = 1f
 
 /** Pixel phone viewport width in dp used by Compose Previews. */
@@ -189,10 +227,10 @@ private const val PREVIEW_RUN_SECOND_EF = 1.04
 private const val PREVIEW_RUN_DRIFT_PERCENT = 3.7
 
 /**
- * Decluttered Today Hybrid Command Center displaying the active Zone 2 heart-rate pill,
- * circular Weekly Adherence Ring + consistency streak, optional `24–36h` Heavy Squat/Deadlift
- * lower-body fatigue guardrail, 1-tap Nike Run Club launchpad, 1-tap Next Recommended Lift card,
- * and latest synced run summary card inside a pull-to-refresh container.
+ * Compact above-the-fold Today Hybrid Command Center displaying a single-row header with active
+ * Zone 2 BPM pill and hero swap toggle, compact Weekly Adherence Ring + streak, unified `"Before You Run"`
+ * pre-run briefing + whole-run cap + Nike Run Club CTA, compact `"Next Lift"` continuity card with
+ * `"✨ Customize"`, and latest synced run summary card inside a pull-to-refresh container.
  *
  * @param settings Current [UserSettings] providing Zone 2 BPM bounds and weekly workout target.
  * @param onNavigateToRuns Callback retained for legacy callers when navigating to Runs.
@@ -203,9 +241,13 @@ private const val PREVIEW_RUN_DRIFT_PERCENT = 3.7
  * @param onOpenRunDetail Callback invoked with `sessionId` when [latestRun] is tapped.
  * @param hybridSummary Optional [HybridTodaySummary] combining runs, strength, streak, and fatigue.
  * @param nextRecommendedTemplate Optional next [WorkoutTemplate] queued in the Strength rotation.
- * @param onStartNextLift Callback invoked with `templateId` when `"Start Next Lift"` is tapped.
+ * @param onStartNextLift Callback invoked with `templateId` when the primary Next Lift CTA is tapped.
  * @param isSyncingRuns Whether Health Connect run ingestion is currently refreshing.
  * @param onSyncRuns Callback invoked when the user pulls to refresh Today.
+ * @param preRunBriefing Optional reconciled [PreRunBriefing] uniting auto cues, Coach upgrades, fatigue, and body notes.
+ * @param nextLiftStatus Optional [TemplateContinuityStatus] supplying layoff tier badge and last-session summary.
+ * @param onCustomizeNextLift Callback invoked with `templateId` when `"✨ Customize"` is tapped.
+ * @param onDismissRunCue Callback invoked with `sourceSessionId` when `"Dismiss cue"` is chosen.
  * @param modifier Optional [Modifier] applied to the pull-to-refresh root container.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -224,12 +266,22 @@ fun TodayScreen(
     onStartNextLift: (String) -> Unit = {},
     isSyncingRuns: Boolean = false,
     onSyncRuns: () -> Unit = {},
+    preRunBriefing: PreRunBriefing? = null,
+    nextLiftStatus: TemplateContinuityStatus? = null,
+    onCustomizeNextLift: (String) -> Unit = {},
+    onDismissRunCue: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val effectiveSummary = resolveEffectiveSummary(
         hybridSummary = hybridSummary,
         completedWorkoutsThisWeek = completedWorkoutsThisWeek,
         weeklyGoalSessions = settings.weeklyGoalSessions,
+    )
+    val effectiveBriefing = resolveEffectivePreRunBriefing(
+        providedBriefing = preRunBriefing,
+        latestRun = latestRun,
+        fatigueWarning = effectiveSummary.fatigueWarning,
+        settings = settings,
     )
     PullToRefreshBox(
         isRefreshing = isSyncingRuns,
@@ -241,10 +293,14 @@ fun TodayScreen(
         TodayContentColumn(
             settings = settings,
             effectiveSummary = effectiveSummary,
+            effectiveBriefing = effectiveBriefing,
             latestRun = latestRun,
             nextRecommendedTemplate = nextRecommendedTemplate,
+            nextLiftStatus = nextLiftStatus,
             onLaunchNrc = onLaunchNrc,
             onStartNextLift = onStartNextLift,
+            onCustomizeNextLift = onCustomizeNextLift,
+            onDismissRunCue = onDismissRunCue,
             onNavigateToStrength = onNavigateToStrength,
             onOpenRunDetail = onOpenRunDetail,
         )
@@ -252,14 +308,18 @@ fun TodayScreen(
 }
 
 /**
- * Scrollable vertical stack of Today command-center cards.
+ * Scrollable vertical stack of compact Today command-center cards fitting above the `891dp` fold.
  *
  * @param settings Current [UserSettings] snapshot.
- * @param effectiveSummary Resolved [HybridTodaySummary] powering adherence, streak, and guardrail.
+ * @param effectiveSummary Resolved [HybridTodaySummary] powering adherence, streak, and fatigue cap.
+ * @param effectiveBriefing Reconciled [PreRunBriefing] powering `"Before You Run"`.
  * @param latestRun Most recent synced [AnalyzedRun], or `null` if none.
  * @param nextRecommendedTemplate Next queued [WorkoutTemplate] for 1-tap launch, or `null`.
+ * @param nextLiftStatus Optional [TemplateContinuityStatus] for the queued template.
  * @param onLaunchNrc Callback invoked when `"Open Nike Run Club"` is tapped.
- * @param onStartNextLift Callback invoked with `templateId` when `"Start Next Lift"` is tapped.
+ * @param onStartNextLift Callback invoked with `templateId` when the primary Next Lift CTA is tapped.
+ * @param onCustomizeNextLift Callback invoked with `templateId` when `"✨ Customize"` is tapped.
+ * @param onDismissRunCue Callback invoked with `sourceSessionId` when `"Dismiss cue"` is chosen.
  * @param onNavigateToStrength Callback invoked when `"Open Strength Hub"` is tapped.
  * @param onOpenRunDetail Callback invoked with `sessionId` when [latestRun] is tapped.
  */
@@ -267,32 +327,44 @@ fun TodayScreen(
 private fun TodayContentColumn(
     settings: UserSettings,
     effectiveSummary: HybridTodaySummary,
+    effectiveBriefing: PreRunBriefing,
     latestRun: AnalyzedRun?,
     nextRecommendedTemplate: WorkoutTemplate?,
+    nextLiftStatus: TemplateContinuityStatus?,
     onLaunchNrc: () -> Unit,
     onStartNextLift: (String) -> Unit,
+    onCustomizeNextLift: (String) -> Unit,
+    onDismissRunCue: (String) -> Unit,
     onNavigateToStrength: () -> Unit,
     onOpenRunDetail: (String) -> Unit,
 ) {
+    var liftHeroFirst by rememberSaveable { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(ScreenPadding),
+            .padding(horizontal = ScreenHorizontalPadding, vertical = ScreenVerticalPadding),
         verticalArrangement = Arrangement.spacedBy(SectionSpacing),
     ) {
-        TodayHeaderSection(settings = settings)
+        TodayHeaderSection(
+            settings = settings,
+            onSwapHeroOrder = { liftHeroFirst = !liftHeroFirst },
+        )
         WeeklyHybridTargetCard(
             settings = settings,
             summary = effectiveSummary,
         )
-        effectiveSummary.fatigueWarning?.let { warning ->
-            LowerBodyFatigueGuardrailCard(warning = warning)
-        }
-        TodayNrcLaunchCard(onLaunchNrc = onLaunchNrc)
-        TodayNextLiftCard(
+        TodayHeroPairSection(
+            liftHeroFirst = liftHeroFirst,
+            settings = settings,
+            effectiveSummary = effectiveSummary,
+            effectiveBriefing = effectiveBriefing,
             nextRecommendedTemplate = nextRecommendedTemplate,
+            nextLiftStatus = nextLiftStatus,
+            onLaunchNrc = onLaunchNrc,
             onStartNextLift = onStartNextLift,
+            onCustomizeNextLift = onCustomizeNextLift,
+            onDismissRunCue = onDismissRunCue,
             onNavigateToStrength = onNavigateToStrength,
         )
         if (latestRun != null) {
@@ -305,67 +377,134 @@ private fun TodayContentColumn(
 }
 
 /**
- * Top greeting header paired with the single glanceable Active Zone 2 Band summary pill.
+ * Renders the Run and Lift hero cards in either Run-first (default) or Lift-first order.
  *
- * @param settings Current [UserSettings] used to render the active BPM window.
+ * @param liftHeroFirst When `true`, renders [TodayNextLiftCard] above [TodayBeforeYouRunCard].
+ * @param settings Current [UserSettings] supplying Zone 2 ceiling BPM.
+ * @param effectiveSummary Resolved [HybridTodaySummary] carrying any active fatigue guardrail.
+ * @param effectiveBriefing Reconciled [PreRunBriefing] rendered inside `"Before You Run"`.
+ * @param nextRecommendedTemplate Next queued [WorkoutTemplate], or `null`.
+ * @param nextLiftStatus Optional [TemplateContinuityStatus] for [nextRecommendedTemplate].
+ * @param onLaunchNrc Callback invoked when `"Open Nike Run Club"` is pressed.
+ * @param onStartNextLift Callback invoked with `templateId` when `"Start ..."` is pressed.
+ * @param onCustomizeNextLift Callback invoked with `templateId` when `"✨ Customize"` is pressed.
+ * @param onDismissRunCue Callback invoked with `sourceSessionId` when `"Dismiss cue"` is chosen.
+ * @param onNavigateToStrength Callback invoked when `"Open Strength Hub"` is pressed.
  */
 @Composable
-private fun TodayHeaderSection(settings: UserSettings) {
-    Column(verticalArrangement = Arrangement.spacedBy(CardItemSpacing)) {
-        Column(verticalArrangement = Arrangement.spacedBy(TextPairSpacing)) {
-            Text(
-                text = "Today",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Text(
-                text = "Personal Hybrid Fitness Coach • Pixel Watch 3 + Phone",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        ActiveZoneBandPill(
-            floorBpm = settings.zone2FloorBpm,
-            ceilingBpm = settings.zone2CeilingBpm,
+private fun TodayHeroPairSection(
+    liftHeroFirst: Boolean,
+    settings: UserSettings,
+    effectiveSummary: HybridTodaySummary,
+    effectiveBriefing: PreRunBriefing,
+    nextRecommendedTemplate: WorkoutTemplate?,
+    nextLiftStatus: TemplateContinuityStatus?,
+    onLaunchNrc: () -> Unit,
+    onStartNextLift: (String) -> Unit,
+    onCustomizeNextLift: (String) -> Unit,
+    onDismissRunCue: (String) -> Unit,
+    onNavigateToStrength: () -> Unit,
+) {
+    val renderRunCard: @Composable () -> Unit = {
+        TodayBeforeYouRunCard(
+            briefing = effectiveBriefing,
+            hasFatigueWarning = effectiveSummary.fatigueWarning != null,
+            zone2CeilingBpm = settings.zone2CeilingBpm,
+            onLaunchNrc = onLaunchNrc,
+            onDismissRunCue = onDismissRunCue,
         )
+    }
+    val renderLiftCard: @Composable () -> Unit = {
+        TodayNextLiftCard(
+            nextRecommendedTemplate = nextRecommendedTemplate,
+            nextLiftStatus = nextLiftStatus,
+            onStartNextLift = onStartNextLift,
+            onCustomizeNextLift = onCustomizeNextLift,
+            onNavigateToStrength = onNavigateToStrength,
+        )
+    }
+    if (liftHeroFirst) {
+        renderLiftCard()
+        renderRunCard()
+    } else {
+        renderRunCard()
+        renderLiftCard()
     }
 }
 
 /**
- * Rounded emerald pill highlighting the user's active Zone 2 BPM window.
+ * Single-row Today header pairing `"Today"`, Emerald Active Zone 2 pill, and compact `"Swap ⇅"` toggle.
+ *
+ * @param settings Current [UserSettings] used to render the active BPM window.
+ * @param onSwapHeroOrder Callback toggling Run-first vs. Lift-first hero card order.
+ */
+@Composable
+private fun TodayHeaderSection(
+    settings: UserSettings,
+    onSwapHeroOrder: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+    ) {
+        Text(
+            text = "Today",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        ActiveZoneBandPill(
+            floorBpm = settings.zone2FloorBpm,
+            ceilingBpm = settings.zone2CeilingBpm,
+            modifier = Modifier.weight(TITLE_FILL_WEIGHT),
+        )
+        TextButton(
+            onClick = onSwapHeroOrder,
+            contentPadding = PaddingValues(horizontal = PillHorizontalPadding, vertical = PillVerticalPadding),
+            modifier = Modifier.testTag("today_swap_hero_button"),
+        ) {
+            Text(text = "Swap ⇅", style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+/**
+ * Compact Emerald pill highlighting the athlete's active Zone 2 BPM window.
  *
  * @param floorBpm Lower Zone 2 heart-rate bound in beats per minute.
  * @param ceilingBpm Upper Zone 2 heart-rate bound in beats per minute.
+ * @param modifier Optional [Modifier] controlling horizontal weight inside the header row.
  */
 @Composable
 private fun ActiveZoneBandPill(
     floorBpm: Int,
     ceilingBpm: Int,
+    modifier: Modifier = Modifier,
 ) {
-    Surface(
-        shape = RoundedCornerShape(PillCornerRadius),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-    ) {
-        Row(
-            modifier = Modifier.padding(
-                horizontal = PillHorizontalPadding,
-                vertical = PillVerticalPadding,
-            ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+    val semantic = FitThemeTokens.semanticColors
+    Box(modifier = modifier) {
+        Surface(
+            shape = RoundedCornerShape(PillCornerRadius),
+            color = semantic.zoneContainer,
+            contentColor = semantic.onZoneContainer,
         ) {
             Text(
-                text = "Active Zone 2 Band: $floorBpm–$ceilingBpm BPM",
-                style = MaterialTheme.typography.labelLarge,
+                text = "Zone 2: $floorBpm–$ceilingBpm BPM",
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = SINGLE_LINE_LIMIT,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(
+                    horizontal = PillHorizontalPadding,
+                    vertical = PillVerticalPadding,
+                ),
             )
         }
     }
 }
 
 /**
- * Card displaying the Circular Weekly Adherence Ring, exact `M / N Workouts This Week` count,
- * athlete-friendly Fitbit + Strength breakdown, and multi-week consistency streak badge.
+ * Compact weekly adherence card displaying a `44.dp` Emerald `Canvas` ring, exact
+ * `M / N Workouts This Week` title, Fitbit + Strength breakdown, and Emerald streak badge.
  *
  * @param settings Current [UserSettings] supplying [UserSettings.weeklyGoalSessions].
  * @param summary Unified [HybridTodaySummary] supplying adherence, breakdown, and streak state.
@@ -380,53 +519,45 @@ private fun WeeklyHybridTargetCard(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
-        Column(
-            modifier = Modifier.padding(CardPadding),
-            verticalArrangement = Arrangement.spacedBy(CardItemSpacing),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(CompactCardPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AdherenceRowSpacing),
         ) {
-            Text(
-                text = "Weekly Hybrid Target",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
+            WeeklyAdherenceRing(
+                progress = summary.adherenceProgress,
+                percent = summary.adherencePercent,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AdherenceRowSpacing),
+            Column(
+                modifier = Modifier.weight(TITLE_FILL_WEIGHT),
+                verticalArrangement = Arrangement.spacedBy(TextPairSpacing),
             ) {
-                WeeklyAdherenceRing(
-                    progress = summary.adherenceProgress,
-                    percent = summary.adherencePercent,
+                Text(
+                    text = "$safeCompleted / ${settings.weeklyGoalSessions} Workouts This Week",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
-                Column(
-                    modifier = Modifier.weight(TITLE_FILL_WEIGHT),
-                    verticalArrangement = Arrangement.spacedBy(TextPairSpacing),
-                ) {
-                    Text(
-                        text = "$safeCompleted / ${settings.weeklyGoalSessions} Workouts This Week",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = formatWeeklyBreakdownSubtitle(
-                            runCount = summary.currentWeekRuns,
-                            strengthCount = summary.currentWeekStrengthSessions,
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = formatWeeklyBreakdownSubtitle(
+                        runCount = summary.currentWeekRuns,
+                        strengthCount = summary.currentWeekStrengthSessions,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                WeeklyStreakBadge(
+                    consecutiveGoalWeeks = summary.consecutiveGoalWeeks,
+                    gateTargetWeeks = summary.gateTargetWeeks,
+                )
             }
-            WeeklyStreakBadge(
-                consecutiveGoalWeeks = summary.consecutiveGoalWeeks,
-                gateTargetWeeks = summary.gateTargetWeeks,
-            )
         }
     }
 }
 
 /**
- * Crisp Material 3 `Canvas` circular progress ring displaying weekly adherence percentage inside.
+ * Crisp `44.dp` Material 3 `Canvas` circular progress ring displaying weekly adherence percentage inside.
  *
  * @param progress Clamped `0f..1f` adherence fraction.
  * @param percent Whole-number adherence percentage rendered in the center of the ring.
@@ -436,7 +567,7 @@ private fun WeeklyAdherenceRing(
     progress: Float,
     percent: Int,
 ) {
-    val activeColor = MaterialTheme.colorScheme.primary
+    val activeColor = FitThemeTokens.semanticColors.zoneAccent
     val trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = RING_TRACK_ALPHA)
     Box(
         contentAlignment = Alignment.Center,
@@ -468,14 +599,14 @@ private fun WeeklyAdherenceRing(
         }
         Text(
             text = "$percent%",
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }
 
 /**
- * Multi-week consistency streak pill rendered inside [WeeklyHybridTargetCard].
+ * Compact Emerald multi-week consistency streak badge rendered inside [WeeklyHybridTargetCard].
  *
  * @param consecutiveGoalWeeks Number of contiguous qualifying ISO weeks.
  * @param gateTargetWeeks Milestone target (`3` weeks) for the consistency gate.
@@ -485,15 +616,18 @@ private fun WeeklyStreakBadge(
     consecutiveGoalWeeks: Int,
     gateTargetWeeks: Int,
 ) {
+    val semantic = FitThemeTokens.semanticColors
     Surface(
         shape = RoundedCornerShape(PillCornerRadius),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        modifier = Modifier.testTag("today_streak_badge"),
+        color = semantic.zoneContainer,
+        contentColor = semantic.onZoneContainer,
+        modifier = Modifier
+            .padding(top = TextPairSpacing)
+            .testTag("today_streak_badge"),
     ) {
         Text(
             text = "Streak: $consecutiveGoalWeeks wks • Gate $consecutiveGoalWeeks/$gateTargetWeeks",
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(
                 horizontal = TagPillHorizontalPadding,
                 vertical = TagPillVerticalPadding,
@@ -503,103 +637,47 @@ private fun WeeklyStreakBadge(
 }
 
 /**
- * Sports-science lower-body interference guardrail card rendered directly above [TodayNrcLaunchCard]
- * whenever a Heavy Squat or Heavy Deadlift session occurred within `36` hours.
+ * Unified `"Before You Run"` card merging provenance badge, single reconciled whole-run HR cap
+ * callout (`today_fatigue_guardrail_card` when leg fatigue is active), opening pace / durability
+ * focus chips, optional body note badge, and 1-tap Cobalt `"Open Nike Run Club"` CTA.
  *
- * @param warning Active [LowerBodyFatigueWarning] containing recovery cap and coaching guidance.
+ * @param briefing Reconciled [PreRunBriefing] for the upcoming easy run.
+ * @param hasFatigueWarning `true` when an active Heavy Squat/Deadlift recovery guardrail exists.
+ * @param zone2CeilingBpm Configured Zone 2 ceiling BPM used to color buffered caps in Amber.
+ * @param onLaunchNrc Callback invoked when `"Open Nike Run Club"` is tapped.
+ * @param onDismissRunCue Callback invoked with `sourceSessionId` when `"Dismiss cue"` is chosen.
  */
 @Composable
-private fun LowerBodyFatigueGuardrailCard(warning: LowerBodyFatigueWarning) {
-    val containerColor = if (warning.isPeakSorenessWindow) {
-        MaterialTheme.colorScheme.errorContainer
-    } else {
-        MaterialTheme.colorScheme.tertiaryContainer
-    }
-    val contentColor = if (warning.isPeakSorenessWindow) {
-        MaterialTheme.colorScheme.onErrorContainer
-    } else {
-        MaterialTheme.colorScheme.onTertiaryContainer
-    }
+private fun TodayBeforeYouRunCard(
+    briefing: PreRunBriefing,
+    hasFatigueWarning: Boolean,
+    zone2CeilingBpm: Int,
+    onLaunchNrc: () -> Unit,
+    onDismissRunCue: (String) -> Unit,
+) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("today_fatigue_guardrail_card"),
-        colors = CardDefaults.cardColors(containerColor = containerColor, contentColor = contentColor),
+            .testTag("today_before_you_run_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Column(
-            modifier = Modifier.padding(CardPadding),
+            modifier = Modifier.padding(CompactCardPadding),
             verticalArrangement = Arrangement.spacedBy(CardItemSpacing),
         ) {
-            LowerBodyFatigueHeaderRow(suggestedCapBpm = warning.suggestedRecoveryCeilingBpm)
-            Text(
-                text = warning.guidanceMessage,
-                style = MaterialTheme.typography.bodySmall,
+            BeforeYouRunHeaderRow(
+                sourceBadge = briefing.sourceBadge,
+                sourceSessionId = briefing.sourceSessionId,
+                isCoachUpgraded = briefing.isCoachUpgraded,
+                onDismissRunCue = onDismissRunCue,
             )
-        }
-    }
-}
-
-/**
- * Header row inside [LowerBodyFatigueGuardrailCard] pairing the guardrail title with its HR cap badge.
- *
- * @param suggestedCapBpm Conservative Zone 2 recovery ceiling in BPM.
- */
-@Composable
-private fun LowerBodyFatigueHeaderRow(suggestedCapBpm: Int) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-    ) {
-        Icon(imageVector = Icons.Default.Warning, contentDescription = null)
-        Text(
-            text = "Lower-Body Recovery Guardrail",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.weight(TITLE_FILL_WEIGHT),
-        )
-        Surface(
-            shape = RoundedCornerShape(PillCornerRadius),
-            color = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ) {
-            Text(
-                text = "Cap ≤ $suggestedCapBpm BPM",
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(
-                    horizontal = TagPillHorizontalPadding,
-                    vertical = TagPillVerticalPadding,
-                ),
+            WholeRunCapCalloutBox(
+                briefing = briefing,
+                hasFatigueWarning = hasFatigueWarning,
+                zone2CeilingBpm = zone2CeilingBpm,
             )
-        }
-    }
-}
-
-/**
- * Pre-run Nike Run Club launch card reminding the athlete to verify their Pixel Watch 3 setup.
- *
- * @param onLaunchNrc Callback invoked when `"Open Nike Run Club"` is pressed.
- */
-@Composable
-private fun TodayNrcLaunchCard(onLaunchNrc: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-    ) {
-        Column(
-            modifier = Modifier.padding(CardPadding),
-            verticalArrangement = Arrangement.spacedBy(CardItemSpacing),
-        ) {
-            Text(
-                text = "1-Tap Nike Run Club Launchpad",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-            Text(
-                text = "Watch check: Fitbit Run • Heart-Rate Zone 2 • Voice Cues OFF",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-            OutlinedButton(
+            RunFocusChipStrip(briefing = briefing)
+            Button(
                 onClick = onLaunchNrc,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -618,17 +696,236 @@ private fun TodayNrcLaunchCard(onLaunchNrc: () -> Unit) {
 }
 
 /**
- * 1-tap Strength launch card recommending the next [WorkoutTemplate] in the athlete's rotation,
- * or offering an `"Open Strength Hub"` fallback when no active templates exist.
+ * Header row inside [TodayBeforeYouRunCard] showing `"Before You Run"`, provenance badge, and
+ * an optional overflow menu allowing the athlete to dismiss a run-backed cue.
+ *
+ * @param sourceBadge Provenance string (`"Coach cue ✨"`, `"Auto cue · ..."`, or `"Zone 2 target"`).
+ * @param sourceSessionId Health Connect session ID backing the cue, or `null` when default.
+ * @param isCoachUpgraded `true` when produced or refined by the Cloud Gemini Coach.
+ * @param onDismissRunCue Callback invoked when `"Dismiss cue"` is selected.
+ */
+@Composable
+private fun BeforeYouRunHeaderRow(
+    sourceBadge: String,
+    sourceSessionId: String?,
+    isCoachUpgraded: Boolean,
+    onDismissRunCue: (String) -> Unit,
+) {
+    val semantic = FitThemeTokens.semanticColors
+    val badgeContainer = if (isCoachUpgraded) semantic.coachContainer else semantic.zoneContainer
+    val badgeContent = if (isCoachUpgraded) semantic.onCoachContainer else semantic.onZoneContainer
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+    ) {
+        Text(
+            text = "Before You Run",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(TITLE_FILL_WEIGHT),
+        )
+        Surface(
+            shape = RoundedCornerShape(PillCornerRadius),
+            color = badgeContainer,
+            contentColor = badgeContent,
+        ) {
+            Text(
+                text = sourceBadge,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = SINGLE_LINE_LIMIT,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(
+                    horizontal = TagPillHorizontalPadding,
+                    vertical = TagPillVerticalPadding,
+                ),
+            )
+        }
+        if (sourceSessionId != null) {
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier
+                        .size(CueMenuButtonSize)
+                        .testTag("today_run_cue_menu_button"),
+                ) {
+                    Icon(imageVector = Icons.Default.MoreVert, contentDescription = "Cue options")
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(text = "Dismiss cue") },
+                        onClick = {
+                            menuExpanded = false
+                            onDismissRunCue(sourceSessionId)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Single authoritative whole-run HR cap callout colored Coral (peak DOMS), Amber (buffered cap or
+ * fatigue guardrail), or Emerald (standard Zone 2 ceiling).
+ *
+ * @param briefing Reconciled [PreRunBriefing] supplying [PreRunBriefing.wholeRunCapBpm] and reason.
+ * @param hasFatigueWarning `true` when lower-body fatigue warning is active (`today_fatigue_guardrail_card`).
+ * @param zone2CeilingBpm Configured Zone 2 ceiling BPM from settings.
+ */
+@Composable
+private fun WholeRunCapCalloutBox(
+    briefing: PreRunBriefing,
+    hasFatigueWarning: Boolean,
+    zone2CeilingBpm: Int,
+) {
+    val (containerColor, contentColor) = resolveCapBoxColors(
+        isPeakSoreness = briefing.isPeakSoreness,
+        hasFatigueWarning = hasFatigueWarning,
+        wholeRunCapBpm = briefing.wholeRunCapBpm,
+        zone2CeilingBpm = zone2CeilingBpm,
+    )
+    val boxTag = if (hasFatigueWarning) "today_fatigue_guardrail_card" else "today_run_cap_box"
+    Surface(
+        shape = RoundedCornerShape(CapBoxCornerRadius),
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(boxTag),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = CapBoxHorizontalPadding, vertical = CapBoxVerticalPadding),
+            verticalArrangement = Arrangement.spacedBy(TextPairSpacing),
+        ) {
+            Text(
+                text = "Cap ≤ ${briefing.wholeRunCapBpm} BPM",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Why: ${briefing.capReasonLine}",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = SINGLE_LINE_LIMIT,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Selects semantic container/foreground colors for [WholeRunCapCalloutBox].
+ *
+ * @param isPeakSoreness `true` when soreness falls in the peak `24–48h` DOMS window.
+ * @param hasFatigueWarning `true` when an active lower-body fatigue guardrail exists.
+ * @param wholeRunCapBpm Reconciled BPM cap.
+ * @param zone2CeilingBpm Baseline configured Zone 2 ceiling BPM.
+ */
+@Composable
+private fun resolveCapBoxColors(
+    isPeakSoreness: Boolean,
+    hasFatigueWarning: Boolean,
+    wholeRunCapBpm: Int,
+    zone2CeilingBpm: Int,
+): Pair<Color, Color> {
+    val semantic = FitThemeTokens.semanticColors
+    return when {
+        isPeakSoreness -> semantic.alertContainer to semantic.onAlertContainer
+        hasFatigueWarning || wholeRunCapBpm < zone2CeilingBpm ->
+            semantic.cautionContainer to semantic.onCautionContainer
+        else -> semantic.zoneContainer to semantic.onZoneContainer
+    }
+}
+
+/**
+ * Compact wrap-friendly focus chip strip showing Km 1–2 opening pace (Cobalt), continuous running
+ * durability goal (Emerald), and optional 7-day cross-modal body note (Amber).
+ *
+ * @param briefing Reconciled [PreRunBriefing] supplying chips and optional body note label.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RunFocusChipStrip(briefing: PreRunBriefing) {
+    val semantic = FitThemeTokens.semanticColors
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("today_run_focus_strip"),
+        horizontalArrangement = Arrangement.spacedBy(ChipSpacing),
+        verticalArrangement = Arrangement.spacedBy(ChipSpacing),
+    ) {
+        FocusStripPill(
+            text = briefing.openingPaceChip,
+            containerColor = semantic.coachContainer,
+            contentColor = semantic.onCoachContainer,
+        )
+        FocusStripPill(
+            text = briefing.durabilityGoalChip,
+            containerColor = semantic.zoneContainer,
+            contentColor = semantic.onZoneContainer,
+        )
+        briefing.bodyNoteLabel?.takeIf { it.isNotBlank() }?.let { note ->
+            FocusStripPill(
+                text = note,
+                containerColor = semantic.cautionContainer,
+                contentColor = semantic.onCautionContainer,
+            )
+        }
+    }
+}
+
+/**
+ * Compact pill chip used inside [RunFocusChipStrip].
+ *
+ * @param text Short guidance text rendered inside the chip.
+ * @param containerColor Semantic container background [Color].
+ * @param contentColor Semantic foreground ink [Color].
+ */
+@Composable
+private fun FocusStripPill(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+) {
+    Surface(
+        shape = RoundedCornerShape(PillCornerRadius),
+        color = containerColor,
+        contentColor = contentColor,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = SINGLE_LINE_LIMIT,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(
+                horizontal = TagPillHorizontalPadding,
+                vertical = TagPillVerticalPadding,
+            ),
+        )
+    }
+}
+
+/**
+ * Compact 1-tap Strength launch card displaying continuity badge, queued routine title, optional
+ * 1-line summary, layoff-aware start button, and `"✨ Customize"` action.
  *
  * @param nextRecommendedTemplate Next [WorkoutTemplate] in rotation, or `null` if unavailable.
- * @param onStartNextLift Callback invoked with `templateId` when `"Start Next Lift"` is tapped.
+ * @param nextLiftStatus Optional [TemplateContinuityStatus] supplying layoff tier and summary.
+ * @param onStartNextLift Callback invoked with `templateId` when the primary CTA is tapped.
+ * @param onCustomizeNextLift Callback invoked with `templateId` when `"✨ Customize"` is tapped.
  * @param onNavigateToStrength Callback invoked when `"Open Strength Hub"` is tapped.
  */
 @Composable
 private fun TodayNextLiftCard(
     nextRecommendedTemplate: WorkoutTemplate?,
+    nextLiftStatus: TemplateContinuityStatus?,
     onStartNextLift: (String) -> Unit,
+    onCustomizeNextLift: (String) -> Unit,
     onNavigateToStrength: () -> Unit,
 ) {
     Card(
@@ -638,30 +935,21 @@ private fun TodayNextLiftCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Column(
-            modifier = Modifier.padding(CardPadding),
+            modifier = Modifier.padding(CompactCardPadding),
             verticalArrangement = Arrangement.spacedBy(CardItemSpacing),
         ) {
-            NextLiftHeaderRow(focusBadge = nextRecommendedTemplate?.focusBadge)
+            NextLiftHeaderRow(
+                badgeLabel = nextLiftStatus?.badgeLabel ?: nextRecommendedTemplate?.focusBadge,
+                layoffTier = nextLiftStatus?.layoffTier,
+            )
             if (nextRecommendedTemplate != null) {
-                Text(
-                    text = nextRecommendedTemplate.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+                NextLiftTemplateBody(
+                    template = nextRecommendedTemplate,
+                    lastSummaryLine = nextLiftStatus?.lastSummaryLine,
+                    layoffTier = nextLiftStatus?.layoffTier,
+                    onStartNextLift = onStartNextLift,
+                    onCustomizeNextLift = onCustomizeNextLift,
                 )
-                Button(
-                    onClick = { onStartNextLift(nextRecommendedTemplate.templateId) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = TouchTargetMinHeight)
-                        .testTag("today_start_next_lift_button"),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_dumbbell_24),
-                        contentDescription = null,
-                    )
-                    Spacer(modifier = Modifier.width(InlineSpacing))
-                    Text(text = "Start Next Lift")
-                }
             } else {
                 Text(
                     text = "Build or restore a personal lifting routine in Strength.",
@@ -683,12 +971,98 @@ private fun TodayNextLiftCard(
 }
 
 /**
- * Header row inside [TodayNextLiftCard] showing `"Next Lift"` and optional focus pill.
+ * Inner body of [TodayNextLiftCard] when a recommended [WorkoutTemplate] is available.
  *
- * @param focusBadge Optional biomechanical or circuit format badge from the queued template.
+ * @param template Recommended [WorkoutTemplate] queued for today.
+ * @param lastSummaryLine Optional 1-line summary of the previous session or Coach hint.
+ * @param layoffTier Optional [LayoffTier] adapting the primary CTA label.
+ * @param onStartNextLift Callback invoked with `templateId` when the primary CTA is tapped.
+ * @param onCustomizeNextLift Callback invoked with `templateId` when `"✨ Customize"` is tapped.
  */
 @Composable
-private fun NextLiftHeaderRow(focusBadge: String?) {
+private fun NextLiftTemplateBody(
+    template: WorkoutTemplate,
+    lastSummaryLine: String?,
+    layoffTier: LayoffTier?,
+    onStartNextLift: (String) -> Unit,
+    onCustomizeNextLift: (String) -> Unit,
+) {
+    Text(
+        text = template.title,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = SINGLE_LINE_LIMIT,
+        overflow = TextOverflow.Ellipsis,
+    )
+    if (!lastSummaryLine.isNullOrBlank()) {
+        Text(
+            text = lastSummaryLine,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = SINGLE_LINE_LIMIT,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Button(
+            onClick = { onStartNextLift(template.templateId) },
+            modifier = Modifier
+                .weight(TITLE_FILL_WEIGHT)
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("today_start_next_lift_button"),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_dumbbell_24),
+                contentDescription = null,
+            )
+            Spacer(modifier = Modifier.width(InlineSpacing))
+            Text(
+                text = resolveNextLiftButtonLabel(layoffTier),
+                maxLines = SINGLE_LINE_LIMIT,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        OutlinedButton(
+            onClick = { onCustomizeNextLift(template.templateId) },
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("today_customize_next_lift_button"),
+        ) {
+            Text(text = "✨ Customize")
+        }
+    }
+}
+
+/**
+ * Maps [layoffTier] to the athlete-facing Next Lift primary action label.
+ *
+ * @param layoffTier Evaluated [LayoffTier], or `null` when unavailable.
+ */
+private fun resolveNextLiftButtonLabel(layoffTier: LayoffTier?): String = when (layoffTier) {
+    LayoffTier.RE_ENTRY_11_20D -> "Start Re-Entry"
+    LayoffTier.RAMP_BACK_21D_PLUS -> "Start Ramp-Back"
+    LayoffTier.NORMAL_1_10D, null -> "Start Next Lift"
+}
+
+/**
+ * Header row inside [TodayNextLiftCard] showing `"Next Lift"` and semantic continuity badge.
+ *
+ * @param badgeLabel Continuity status or routine focus pill label.
+ * @param layoffTier Evaluated [LayoffTier] choosing Amber vs. Emerald pill coloring.
+ */
+@Composable
+private fun NextLiftHeaderRow(
+    badgeLabel: String?,
+    layoffTier: LayoffTier?,
+) {
+    val semantic = FitThemeTokens.semanticColors
+    val isCautionTier = layoffTier == LayoffTier.RE_ENTRY_11_20D || layoffTier == LayoffTier.RAMP_BACK_21D_PLUS
+    val pillContainer = if (isCautionTier) semantic.cautionContainer else semantic.zoneContainer
+    val pillContent = if (isCautionTier) semantic.onCautionContainer else semantic.onZoneContainer
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -698,18 +1072,20 @@ private fun NextLiftHeaderRow(focusBadge: String?) {
             text = "Next Lift",
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
-            maxLines = SINGLE_ITEM_COUNT,
+            maxLines = SINGLE_LINE_LIMIT,
             modifier = Modifier.weight(TITLE_FILL_WEIGHT),
         )
-        if (!focusBadge.isNullOrBlank()) {
+        if (!badgeLabel.isNullOrBlank()) {
             Surface(
                 shape = RoundedCornerShape(PillCornerRadius),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                color = pillContainer,
+                contentColor = pillContent,
             ) {
                 Text(
-                    text = focusBadge,
-                    style = MaterialTheme.typography.labelMedium,
+                    text = badgeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = SINGLE_LINE_LIMIT,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(
                         horizontal = TagPillHorizontalPadding,
                         vertical = TagPillVerticalPadding,
@@ -731,8 +1107,8 @@ private fun formatWeeklyBreakdownSubtitle(
     runCount: Int,
     strengthCount: Int,
 ): String {
-    val runLabel = if (runCount == SINGLE_ITEM_COUNT) "1 Fitbit run" else "$runCount Fitbit runs"
-    val strengthLabel = if (strengthCount == SINGLE_ITEM_COUNT) {
+    val runLabel = if (runCount == SINGLE_LINE_LIMIT) "1 Fitbit run" else "$runCount Fitbit runs"
+    val strengthLabel = if (strengthCount == SINGLE_LINE_LIMIT) {
         "1 strength session"
     } else {
         "$strengthCount strength sessions"
@@ -759,18 +1135,18 @@ private fun LatestSyncedRunCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
-            modifier = Modifier.padding(CardPadding),
+            modifier = Modifier.padding(CompactCardPadding),
             verticalArrangement = Arrangement.spacedBy(CardItemSpacing),
         ) {
             LatestRunHeaderRow(tagLabel = run.runTag.displayLabel)
             Text(
                 text = run.displayTitle,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
                 text = formatLatestRunMetrics(run),
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -784,6 +1160,7 @@ private fun LatestSyncedRunCard(
  */
 @Composable
 private fun LatestRunHeaderRow(tagLabel: String) {
+    val semantic = FitThemeTokens.semanticColors
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -797,12 +1174,12 @@ private fun LatestRunHeaderRow(tagLabel: String) {
         )
         Surface(
             shape = RoundedCornerShape(PillCornerRadius),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            color = semantic.zoneContainer,
+            contentColor = semantic.onZoneContainer,
         ) {
             Text(
                 text = tagLabel,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(
                     horizontal = TagPillHorizontalPadding,
                     vertical = TagPillVerticalPadding,
@@ -810,6 +1187,41 @@ private fun LatestRunHeaderRow(tagLabel: String) {
             )
         }
     }
+}
+
+/**
+ * Resolves [providedBriefing] when supplied, or builds a deterministic fallback [PreRunBriefing]
+ * via [NextRunFocusEngine].
+ *
+ * @param providedBriefing Optional pre-resolved [PreRunBriefing] from the navigation shell.
+ * @param latestRun Latest synced [AnalyzedRun], if any.
+ * @param fatigueWarning Active post-lift [LowerBodyFatigueWarning], if any.
+ * @param settings Current [UserSettings] supplying Zone 2 BPM bounds and stage.
+ */
+private fun resolveEffectivePreRunBriefing(
+    providedBriefing: PreRunBriefing?,
+    latestRun: AnalyzedRun?,
+    fatigueWarning: LowerBodyFatigueWarning?,
+    settings: UserSettings,
+): PreRunBriefing {
+    if (providedBriefing != null) return providedBriefing
+    val autoCue = latestRun?.let { run ->
+        NextRunFocusEngine.buildAutoCue(
+            runs = listOf(run),
+            zone2FloorBpm = settings.zone2FloorBpm,
+            zone2CeilingBpm = settings.zone2CeilingBpm,
+            runningStage = settings.runningStage,
+        )
+    }
+    return NextRunFocusEngine.resolvePreRunBriefing(
+        autoCue = autoCue,
+        coachCue = null,
+        latestQualifyingRun = latestRun,
+        fatigueWarning = fatigueWarning,
+        bodyNote = null,
+        zone2FloorBpm = settings.zone2FloorBpm,
+        zone2CeilingBpm = settings.zone2CeilingBpm,
+    )
 }
 
 /**

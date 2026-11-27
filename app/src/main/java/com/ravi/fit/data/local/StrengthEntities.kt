@@ -66,6 +66,7 @@ data class WorkoutTemplateEntity(
  * @property hasStructuralChanges `true` when mid-workout swaps, reorders, or set count edits occurred.
  * @property healthConnectSessionId Optional Health Connect client/record ID written on Finish.
  * @property notes Athlete workout notes.
+ * @property isSessionOnlyTailoring `true` when cloned or adjusted for today only without altering master template prompts.
  */
 @Entity(
     tableName = "workout_sessions",
@@ -85,6 +86,7 @@ data class WorkoutSessionEntity(
     val hasStructuralChanges: Boolean,
     val healthConnectSessionId: String?,
     val notes: String,
+    val isSessionOnlyTailoring: Boolean = false,
 )
 
 /**
@@ -101,9 +103,10 @@ data class WorkoutSessionEntity(
  * @property weightLbs Load in pounds (`0.0` for bodyweight).
  * @property repsOrSeconds Target/completed reps or duration in seconds.
  * @property isTimedSet `true` when [repsOrSeconds] represents seconds.
- * @property rir Optional Reps-in-Reserve (`0..4`).
+ * @property rir Logged Reps-in-Reserve (`0..4`), or `null` until rated by the athlete.
  * @property isCompleted `true` when checked off by the athlete.
  * @property completedAtEpochMillis UTC epoch timestamp in milliseconds when checked off, or `null`.
+ * @property targetRir Optional prescribed target Reps-in-Reserve (`0..4`) shown as a coaching marker.
  */
 @Entity(
     tableName = "session_sets",
@@ -127,4 +130,5 @@ data class SessionSetEntity(
     val rir: Int?,
     val isCompleted: Boolean,
     val completedAtEpochMillis: Long?,
+    val targetRir: Int? = null,
 )

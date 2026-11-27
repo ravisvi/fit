@@ -8,13 +8,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -37,6 +41,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -47,12 +58,15 @@ import com.ravi.fit.domain.strength.ActiveExerciseGroup
 import com.ravi.fit.domain.strength.ActiveWorkoutSession
 import com.ravi.fit.domain.strength.CircuitPlayerState
 import com.ravi.fit.domain.strength.ExerciseDefinition
+import com.ravi.fit.domain.strength.LegsReadiness
 import com.ravi.fit.domain.strength.LoggedStrengthSet
 import com.ravi.fit.domain.strength.MovementPattern
 import com.ravi.fit.domain.strength.RestTimerState
 import com.ravi.fit.domain.strength.SetType
 import com.ravi.fit.domain.strength.StrengthMetrics
+import com.ravi.fit.domain.strength.TimeBudget
 import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.theme.FitThemeTokens
 import kotlin.math.roundToInt
 
 /** Outer padding inside the root active strength workout card. */
@@ -111,6 +125,21 @@ private val CompactButtonVerticalPadding = 4.dp
 
 /** Minimum width keeping load and repetition labels centered between steppers. */
 private val StepperValueMinWidth = 48.dp
+
+/** Maximum height for the scrollable `"🎯 Today's Focus"` banner before Set 1 completes. */
+private val FocusCardMaxHeight = 140.dp
+
+/** Corner radius for `RIR` target dashed outlines matching M3 FilterChip corners. */
+private val RirChipCornerRadius = 8.dp
+
+/** Stroke width for the Cobalt dashed outline on the target `RIR` chip. */
+private val RirDashedStrokeWidth = 2.dp
+
+/** Dash and gap segment length for the Cobalt dashed outline on the target `RIR` chip. */
+private val RirDashLength = 6.dp
+
+/** Inset padding keeping the dashed outline cleanly inside chip bounds. */
+private val RirDashInset = 1.dp
 
 private const val FLEX_WEIGHT = 1f
 private const val HALF_ROW_WEIGHT = 1f
@@ -192,6 +221,13 @@ private const val PREVIEW_BACKOFF_ONE_RM_LBS = 209.0
  * @property onDismissFinishPrompt Dismisses the end-of-workout template update choice prompt.
  * @property onDiscardSession Discards the in-progress workout session without saving to history.
  * @property onSelectCompletedSessionForCoach Focuses a completed `sessionId` inside the Strength AI Coach.
+ * @property onStartSafeDefaultTemplate Starts a protective re-entry/ramp-back session or normal template.
+ * @property onOpenTailorSheet Opens `TailorWorkoutSheet` for `(templateId, applyToActiveSession)`.
+ * @property onCloseTailorSheet Closes `TailorWorkoutSheet` without modifying template or session.
+ * @property onSelectTailorLegs Selects [LegsReadiness] inside `TailorWorkoutSheet`.
+ * @property onSelectTailorTime Selects [TimeBudget] inside `TailorWorkoutSheet`.
+ * @property onNudgeTailorWeight Nudges weight by `±2.5 lb` on `(slotIndex, deltaLbs)` in `TailorWorkoutSheet`.
+ * @property onConfirmTailoredWorkout Confirms and starts or applies the active tailored workout plan.
  * @property studioCallbacks [TemplateStudioCallbacks] dispatching Program & Template Studio actions.
  */
 data class StrengthLoggerCallbacks(
@@ -223,6 +259,13 @@ data class StrengthLoggerCallbacks(
     val onDismissFinishPrompt: () -> Unit = {},
     val onDiscardSession: () -> Unit = {},
     val onSelectCompletedSessionForCoach: (String) -> Unit = {},
+    val onStartSafeDefaultTemplate: (String) -> Unit = {},
+    val onOpenTailorSheet: (String, Boolean) -> Unit = { _, _ -> },
+    val onCloseTailorSheet: () -> Unit = {},
+    val onSelectTailorLegs: (LegsReadiness) -> Unit = {},
+    val onSelectTailorTime: (TimeBudget) -> Unit = {},
+    val onNudgeTailorWeight: (Int, Double) -> Unit = { _, _ -> },
+    val onConfirmTailoredWorkout: () -> Unit = {},
     val studioCallbacks: TemplateStudioCallbacks = TemplateStudioCallbacks(),
 )
 
@@ -351,7 +394,16 @@ private fun ActiveWorkoutHeaderSection(
     showInlineRestBanner: Boolean,
     callbacks: StrengthLoggerCallbacks,
 ) {
+    val anySetCompleted = session.exerciseGroups.any { group ->
+        group.sets.any { set -> set.isCompleted }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(InlineGap)) {
+        if (session.sessionFocusCue != null && !anySetCompleted) {
+            ActiveSessionFocusBanner(
+                focusCue = session.sessionFocusCue,
+                focusBadge = session.sessionFocusBadge,
+            )
+        }
         Column(verticalArrangement = Arrangement.spacedBy(CompactGap)) {
             if (showInlineRestBanner) {
                 Text(text = session.title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
@@ -382,6 +434,57 @@ private fun ActiveWorkoutHeaderSection(
                 onAddTimerSeconds = callbacks.onAddTimerSeconds,
                 onSkipTimer = callbacks.onSkipTimer,
             )
+        }
+    }
+}
+
+/**
+ * Scrollable Cobalt `"🎯 Today's Focus"` card displayed at the top of the active workout until
+ * Set 1 is completed, when it automatically collapses into the sticky top bar chip.
+ *
+ * @param focusCue Coaching focus rationale text for this workout.
+ * @param focusBadge Optional short badge tag (e.g., `"Re-entry"` or `"Express 30m"`).
+ */
+@Composable
+private fun ActiveSessionFocusBanner(
+    focusCue: String,
+    focusBadge: String?,
+) {
+    val semantics = FitThemeTokens.semanticColors
+    Surface(
+        shape = RoundedCornerShape(NestedCornerRadius),
+        color = semantics.coachContainer,
+        contentColor = semantics.onCoachContainer,
+        modifier = Modifier.fillMaxWidth().testTag("active_session_focus_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(ExerciseCardPadding)
+                .heightIn(max = FocusCardMaxHeight)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(CompactGap),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "🎯 Today's Focus",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = semantics.coachAccent,
+                )
+                if (!focusBadge.isNullOrBlank()) {
+                    Text(
+                        text = focusBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = semantics.onCoachContainer,
+                    )
+                }
+            }
+            Text(text = focusCue, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -846,7 +949,12 @@ private fun StrengthSetRow(
             )
         }
         if (!set.isTimedSet && set.setType != SetType.WARMUP) {
-            SetRirSelectorRow(setId = set.setId, selectedRir = set.rir, onSelectRir = callbacks.onSelectRir)
+            SetRirSelectorRow(
+                setId = set.setId,
+                selectedRir = set.rir,
+                targetRir = set.targetRir,
+                onSelectRir = callbacks.onSelectRir,
+            )
         }
     }
 }
@@ -926,10 +1034,15 @@ private fun SetCompletionAndRemoveButtons(
     onRemoveSet: (Long) -> Unit,
 ) {
     val compactPadding = PaddingValues(horizontal = InlineGap, vertical = CompactButtonVerticalPadding)
+    val semantics = FitThemeTokens.semanticColors
     if (set.isCompleted) {
         Button(
             onClick = { onToggleCompleted(set.setId) },
             contentPadding = compactPadding,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = semantics.zoneAccent,
+                contentColor = MaterialTheme.colorScheme.onTertiary,
+            ),
             modifier = Modifier.defaultMinSize(minHeight = TouchTargetMinSize).testTag("complete_set_${set.setId}"),
         ) { Text(text = "Done ✓", style = MaterialTheme.typography.labelMedium) }
     } else {
@@ -1207,18 +1320,23 @@ private fun InlineExactSetEditorRow(
 }
 
 /**
- * Compact high-contrast `RIR 0..4` chip selector rendered for non-timed working and top sets.
+ * Compact high-contrast `RIR 0..4` chip selector rendered for non-timed working and top sets,
+ * showing an honest `🎯` Cobalt dashed outline on [targetRir] while [selectedRir] is `null`,
+ * Coral on logged `RIR 0`, and Emerald on logged `RIR 1..4`.
  *
  * @param setId Unique identifier of the set row.
  * @param selectedRir Currently logged RIR (`0..4`), or `null` if unset.
+ * @param targetRir Optional prescribed target RIR (`0..4`) rendered as a dashed `🎯` hint before logging.
  * @param onSelectRir Callback invoked with `(setId, rir)` when an RIR chip is tapped.
  */
 @Composable
 private fun SetRirSelectorRow(
     setId: Long,
     selectedRir: Int?,
+    targetRir: Int?,
     onSelectRir: (Long, Int) -> Unit,
 ) {
+    val semantics = FitThemeTokens.semanticColors
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1226,25 +1344,64 @@ private fun SetRirSelectorRow(
     ) {
         Text(text = "RIR", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         (StrengthMetrics.MIN_RIR..StrengthMetrics.MAX_RIR).forEach { rir ->
+            val isTargetHighlight = targetRir == rir && selectedRir == null
             val chipColors = if (rir == StrengthMetrics.MIN_RIR) {
                 FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
+                    selectedContainerColor = semantics.alertContainer,
+                    selectedLabelColor = semantics.onAlertContainer,
                 )
             } else {
                 FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedContainerColor = semantics.zoneContainer,
+                    selectedLabelColor = semantics.onZoneContainer,
                 )
+            }
+            val dashedBorderModifier = if (isTargetHighlight) {
+                Modifier.drawBehind {
+                    val strokePx = RirDashedStrokeWidth.toPx()
+                    val dashPx = RirDashLength.toPx()
+                    val insetPx = RirDashInset.toPx()
+                    val radiusPx = RirChipCornerRadius.toPx()
+                    drawRoundRect(
+                        color = semantics.coachAccent,
+                        topLeft = Offset(insetPx, insetPx),
+                        size = Size(size.width - insetPx * 2f, size.height - insetPx * 2f),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        style = Stroke(
+                            width = strokePx,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashPx, dashPx), 0f),
+                        ),
+                    )
+                }
+            } else {
+                Modifier
+            }
+            val chipBorder = if (isTargetHighlight) {
+                FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = false,
+                    borderColor = Color.Transparent,
+                )
+            } else {
+                FilterChipDefaults.filterChipBorder(enabled = true, selected = selectedRir == rir)
             }
             FilterChip(
                 selected = selectedRir == rir,
                 onClick = { onSelectRir(setId, rir) },
                 colors = chipColors,
-                label = { Text(text = rir.toString(), style = MaterialTheme.typography.labelSmall) },
+                border = chipBorder,
+                label = {
+                    Text(
+                        text = if (isTargetHighlight) "🎯$rir" else rir.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = SINGLE_LINE,
+                        softWrap = false,
+                    )
+                },
                 modifier = Modifier
                     .weight(FLEX_WEIGHT)
                     .defaultMinSize(minHeight = TouchTargetMinSize)
+                    .then(dashedBorderModifier)
                     .testTag("rir_${setId}_$rir"),
             )
         }

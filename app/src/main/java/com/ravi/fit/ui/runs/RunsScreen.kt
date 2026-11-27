@@ -29,8 +29,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ravi.fit.R
@@ -47,7 +49,9 @@ import com.ravi.fit.domain.aerobic.RunFormatters
 import com.ravi.fit.domain.aerobic.RunTag
 import com.ravi.fit.domain.aerobic.RunWalkDurability
 import com.ravi.fit.domain.aerobic.ZoneBreakdown
+import com.ravi.fit.domain.coach.PreRunBriefing
 import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.theme.FitThemeTokens
 
 /** Outer padding around the scrollable Runs screen. */
 private val ScreenPadding = 16.dp
@@ -246,6 +250,7 @@ private const val PREVIEW_WEEK_RUN_COUNT = 2
  * @param onLaunchNrc Callback invoked when the user taps `"Open NRC"`.
  * @param onSyncRuns Callback invoked when the user pulls to refresh or taps `"Sync"`.
  * @param onOpenRunDetail Callback invoked with a `sessionId` when a synced run card is tapped.
+ * @param preRunBriefing Optional reconciled [PreRunBriefing] displayed inside the compact NRC launchpad.
  * @param modifier Optional [Modifier] applied to the pull-to-refresh root container.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -259,6 +264,7 @@ fun RunsScreen(
     onLaunchNrc: () -> Unit = {},
     onSyncRuns: () -> Unit = {},
     onOpenRunDetail: (String) -> Unit = {},
+    preRunBriefing: PreRunBriefing? = null,
     modifier: Modifier = Modifier,
 ) {
     PullToRefreshBox(
@@ -291,7 +297,10 @@ fun RunsScreen(
                     onHealthConnectAction = onHealthConnectAction,
                 )
             }
-            NrcLaunchpadCard(onLaunchNrc = onLaunchNrc)
+            NrcLaunchpadCard(
+                onLaunchNrc = onLaunchNrc,
+                preRunBriefing = preRunBriefing,
+            )
             SyncedFitbitRunsSection(
                 runsUiState = runsUiState,
                 onSyncRuns = onSyncRuns,
@@ -405,16 +414,17 @@ private fun StageToggleOptionButton(
 }
 
 /**
- * Compact single-row pill highlighting the athlete's active Zone 2 heart-rate window.
+ * Compact single-row Emerald pill highlighting the athlete's active Zone 2 heart-rate window.
  *
  * @param settings Current [UserSettings] containing Zone 2 floor and ceiling BPM.
  */
 @Composable
 private fun Zone2TargetPill(settings: UserSettings) {
+    val semantic = FitThemeTokens.semanticColors
     Surface(
         shape = RoundedCornerShape(PillCornerRadius),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        color = semantic.zoneContainer,
+        contentColor = semantic.onZoneContainer,
         modifier = Modifier.testTag("runs_zone2_target_pill"),
     ) {
         Text(
@@ -472,6 +482,7 @@ private fun BaseBuilderMilestoneCard(progress: BaseBuilderProgress) {
             )
             LinearProgressIndicator(
                 progress = { computeMilestoneProgress(progress) },
+                color = FitThemeTokens.semanticColors.zoneAccent,
                 modifier = Modifier.fillMaxWidth(),
             )
             BaseBuilderGuidanceFooter(progress = progress)
@@ -486,6 +497,7 @@ private fun BaseBuilderMilestoneCard(progress: BaseBuilderProgress) {
  */
 @Composable
 private fun BaseBuilderHeaderRow(progress: BaseBuilderProgress) {
+    val semantic = FitThemeTokens.semanticColors
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -498,9 +510,17 @@ private fun BaseBuilderHeaderRow(progress: BaseBuilderProgress) {
             modifier = Modifier.weight(TITLE_FILL_WEIGHT),
         )
         if (progress.isMilestoneUnlocked) {
-            StatusPill(label = "Unlocked")
+            StatusPill(
+                label = "Unlocked",
+                containerColor = semantic.zoneContainer,
+                contentColor = semantic.onZoneContainer,
+            )
         } else if (progress.isDeloadWeek) {
-            StatusPill(label = "Deload Week")
+            StatusPill(
+                label = "Deload Week",
+                containerColor = semantic.cautionContainer,
+                contentColor = semantic.onCautionContainer,
+            )
         }
     }
 }
@@ -522,7 +542,7 @@ private fun BaseBuilderGuidanceFooter(progress: BaseBuilderProgress) {
             Text(
                 text = "Deload week active: -20% long-run volume to shed cumulative fatigue.",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.tertiary,
+                color = FitThemeTokens.semanticColors.cautionAccent,
             )
         }
         Text(
@@ -773,9 +793,13 @@ private fun formatFitbitSyncDetail(healthPermissions: HealthPermissionState): St
  * Compact single-row 1-tap Nike Run Club audio companion launchpad keeping Synced Runs above the fold.
  *
  * @param onLaunchNrc Callback invoked when `"Open NRC"` is pressed.
+ * @param preRunBriefing Optional reconciled [PreRunBriefing] surfaced as a compact 1-line cap & cue strip.
  */
 @Composable
-private fun NrcLaunchpadCard(onLaunchNrc: () -> Unit) {
+private fun NrcLaunchpadCard(
+    onLaunchNrc: () -> Unit,
+    preRunBriefing: PreRunBriefing? = null,
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
@@ -801,6 +825,16 @@ private fun NrcLaunchpadCard(onLaunchNrc: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
+                if (preRunBriefing != null) {
+                    Text(
+                        text = "Cap ≤ ${preRunBriefing.wholeRunCapBpm} BPM • ${preRunBriefing.openingPaceChip}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FitThemeTokens.semanticColors.coachAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("runs_pre_run_briefing_strip"),
+                    )
+                }
             }
             Button(
                 onClick = onLaunchNrc,
@@ -896,10 +930,11 @@ private fun SyncedRunsHeaderRow(
  */
 @Composable
 private fun SyncErrorNoteCard(errorMessage: String) {
+    val semantic = FitThemeTokens.semanticColors
     Surface(
         shape = RoundedCornerShape(PillCornerRadius),
-        color = MaterialTheme.colorScheme.errorContainer,
-        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        color = semantic.alertContainer,
+        contentColor = semantic.onAlertContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -984,6 +1019,12 @@ private fun SyncedRunSummaryCard(
  */
 @Composable
 private fun SyncedRunTitleRow(run: AnalyzedRun) {
+    val semantic = FitThemeTokens.semanticColors
+    val (pillContainer, pillContent) = when (run.runTag) {
+        RunTag.EASY_Z2, RunTag.NRC_LONG -> semantic.zoneContainer to semantic.onZoneContainer
+        RunTag.RECOVERY -> semantic.coachContainer to semantic.onCoachContainer
+        RunTag.NRC_SPEED -> semantic.cautionContainer to semantic.onCautionContainer
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1004,7 +1045,11 @@ private fun SyncedRunTitleRow(run: AnalyzedRun) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        StatusPill(label = run.runTag.displayLabel)
+        StatusPill(
+            label = run.runTag.displayLabel,
+            containerColor = pillContainer,
+            contentColor = pillContent,
+        )
     }
 }
 
@@ -1012,13 +1057,19 @@ private fun SyncedRunTitleRow(run: AnalyzedRun) {
  * Compact rounded pill used for [RunTag] labels and milestone/deload badges.
  *
  * @param label Short text rendered inside the pill.
+ * @param containerColor Semantic container background [Color].
+ * @param contentColor Semantic foreground ink [Color].
  */
 @Composable
-private fun StatusPill(label: String) {
+private fun StatusPill(
+    label: String,
+    containerColor: Color = FitThemeTokens.semanticColors.zoneContainer,
+    contentColor: Color = FitThemeTokens.semanticColors.onZoneContainer,
+) {
     Surface(
         shape = RoundedCornerShape(PillCornerRadius),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        color = containerColor,
+        contentColor = contentColor,
     ) {
         Text(
             text = label,

@@ -4,6 +4,9 @@ import com.ravi.fit.domain.aerobic.AnalyzedRun
 import com.ravi.fit.domain.aerobic.KilometerSplit
 import com.ravi.fit.domain.aerobic.RunFormatters
 import com.ravi.fit.domain.aerobic.RunWalkDurability
+import com.ravi.fit.domain.strength.SetType
+import com.ravi.fit.domain.strength.TailoredWorkoutPlan
+import com.ravi.fit.domain.strength.WorkoutTemplate
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -62,8 +65,45 @@ object CoachPromptBuilder {
     }
 
     /**
-     * Constructs the system prompt for running sessions, emphasizing continuous Zone 2 running
-     * progression (shrinking late-run walk breaks while keeping HR inside Zone 2 and drift `< 5%`).
+     * Builds a single-call multi-variant JSON prompt asking Gemini to refine all 4 readiness and
+     * time-budget variants (`fresh`, `normal`, `sore`, `express30`) on top of [baselinePlan].
+     *
+     * @param template Target master [WorkoutTemplate].
+     * @param baselinePlan Deterministic offline baseline prescription.
+     * @param activeBodyNote Optional active 7-day cross-modal body note.
+     * @param athleteProfileSummary Persisted athlete profile summary.
+     */
+    fun buildStrengthTailoringPrompt(
+        template: WorkoutTemplate,
+        baselinePlan: TailoredWorkoutPlan,
+        activeBodyNote: CrossModalBodyNote? = null,
+        athleteProfileSummary: String = RunCoachContext.DEFAULT_ATHLETE_PROFILE,
+    ): String = buildString {
+        appendLine("You are an elite strength & hybrid running coach.")
+        appendLine("Athlete Profile: $athleteProfileSummary")
+        appendLine("Template: ${template.title} (${template.templateId}) | TimedCircuit: ${template.isTimedCircuit}")
+        appendLine("LayoffTier: ${baselinePlan.layoffTier.name} | DaysSinceSameTemplate: ${baselinePlan.daysSinceSameTemplate ?: "first"}")
+        activeBodyNote?.let { note ->
+            appendLine("Active 7-Day Body Note: ${note.note}")
+        }
+        appendLine("Baseline Exercises:")
+        baselinePlan.exerciseDiffs.forEach { diff ->
+            val top = diff.prescribedSets.firstOrNull { it.setType == SetType.TOP }
+                ?: diff.prescribedSets.firstOrNull { it.setType != SetType.WARMUP }
+            appendLine("- ${diff.exerciseId} (${diff.exerciseName}, assisted=${diff.isAssistedMovement}): baselineTop=${top?.weightLbs ?: 0.0} lb, targetRir=${top?.targetRir}")
+        }
+        baselinePlan.circuitSpec?.let { spec ->
+            appendLine("Baseline Circuit: rounds=${spec.prescribedRounds}, workSeconds=${spec.prescribedWorkSeconds}, transition=${spec.prescribedTransitionSeconds}, rest=${spec.prescribedRestSeconds}")
+        }
+        appendLine()
+        appendLine("Return ONLY valid JSON with no markdown symbols using this exact schema:")
+        appendLine("""{"rationale":"1-2 sentences","variants":{"fresh":{"focusBadge":"Fresh","exercises":[{"exerciseId":"...","topWeightLbs":170.0,"targetRir":2}],"circuit":{"rounds":3,"workSeconds":45}},"normal":{...},"sore":{...},"express30":{...}}}""")
+    }.trim()
+
+    /**
+     * Constructs the system prompt for running sessions, requesting structured JSON output
+     * (`StructuredCoachDebrief` on initial analysis, `CoachFollowUpEnvelope` on follow-ups)
+     * while emphasizing continuous Zone 2 running progression.
      *
      * @param athleteProfileSummary Persisted athlete profile and goal summary.
      */
@@ -75,13 +115,15 @@ object CoachPromptBuilder {
         Coaching Rules:
         1. Ground every observation in the exact per-km splits, Zone 2 adherence, Pa:HR cardiac drift, cadence, and Run-vs-Walk durability numbers provided.
         2. Primary Goal: Help the athlete transition from walking late in runs (to cap HR in Zone 2) to running the ENTIRE distance continuously in Zone 2 with < 5% cardiac drift, progressing safely toward 60 continuous Zone 2 minutes.
-        3. Explain WHY HR drifted or walking was needed (e.g., opening Km 1–2 pace slightly too fast, cadence drop, heat/elevation, or cumulative fatigue) and prescribe a concrete, quantified next-run target (opening pace ceiling, BPM cap for the first 10 minutes, or extending continuous run before first walk by +3–5 minutes).
-        4. Keep formatting crisp with 3 short sections (**What Went Well**, **Split & Drift Diagnosis**, **Next Run Gameplan**) under 240 words unless the athlete asks a specific follow-up question.
+        3. Explain WHY HR drifted or walking was needed (e.g., opening Km 1–2 pace slightly too fast, cadence drop, heat/elevation, or cumulative fatigue) and prescribe a concrete, quantified next-run target (opening pace ceiling, BPM cap, or extending continuous run before first walk by +3–5 minutes).
+        4. Output STRICTLY valid JSON (no raw ** or ### markdown inside strings):
+           - Initial workout analysis schema: {"headline":"...","whatWentWell":["..."],"diagnosis":["..."],"nextRunFocus":{"wholeRunCapBpm":140,"openingPaceChip":"Open Km 1–2 ~7:55/km","durabilityGoalChip":"Goal: 22m continuous","summaryLine":"..."}}
+           - Follow-up conversation schema: {"replyMarkdown":"clean plain answer","proposedRunFocus":{...optional...},"proposedStrengthSwap":{...optional...},"bodyNote":{"note":"...","suggestedRunCapDeltaBpm":-4}}
         """.trimIndent()
 
     /**
-     * Constructs the system prompt for strength and timed-circuit sessions, emphasizing RIR
-     * autoregulation, Epley 1RM progression, and hybrid leg-fatigue management alongside running.
+     * Constructs the system prompt for strength and timed-circuit sessions, requesting structured
+     * JSON output while emphasizing RIR autoregulation and hybrid leg-fatigue management.
      *
      * @param athleteProfileSummary Persisted athlete profile and goal summary.
      */
@@ -93,8 +135,10 @@ object CoachPromptBuilder {
         Coaching Rules:
         1. Ground every observation in the logged exercises, Weight × Reps @ RIR, Epley estimated 1RM, and previous-session comparisons.
         2. Evaluate RIR autoregulation (ideal working sets at RIR 1–3; flag early RIR 0 grinder sets that spike CNS/joint fatigue).
-        3. Account for hybrid interference: if Heavy Squat or Heavy Deadlift volume was high, advise how to pace Zone 2 runs over the next 24–36 hours (-5 BPM recovery ceiling).
-        4. Keep formatting crisp with 3 short sections (**What Went Well**, **Set & RIR Diagnosis**, **Next Lift Targets**) under 240 words unless answering a specific follow-up question.
+        3. Account for hybrid interference: if Heavy Squat or Heavy Deadlift volume was high, advise how to pace Zone 2 runs over the next 24–36 hours (-5 BPM recovery ceiling, or 48h after a 11d+ layoff).
+        4. Output STRICTLY valid JSON (no raw ** or ### markdown inside strings):
+           - Initial workout analysis schema: {"headline":"...","whatWentWell":["..."],"diagnosis":["..."],"nextStrengthFocus":{"headline":"...","loadAdjustmentHint":"..."}}
+           - Follow-up conversation schema: {"replyMarkdown":"clean plain answer","proposedRunFocus":{...optional...},"proposedStrengthSwap":{"templateId":"...","fromExerciseId":"...","toExerciseId":"...","reason":"..."},"bodyNote":{"note":"...","suggestedRunCapDeltaBpm":-4}}
         """.trimIndent()
 
     /**

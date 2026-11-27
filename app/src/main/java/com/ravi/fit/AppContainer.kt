@@ -191,9 +191,10 @@ class AppContainer(context: Context) {
         }
 
         /**
-         * Returns the shared [CoachRepository] wired to [FitDatabase.coachMessageDao] and [GeminiCoachClient].
+         * Returns the shared [CoachRepository] wired to [FitDatabase.coachMessageDao],
+         * [FitDatabase.coachingCueDao], and [GeminiCoachClient].
          *
-         * @param database Shared [FitDatabase] persisting coach threads.
+         * @param database Shared [FitDatabase] persisting coach threads and coaching cues.
          * @param apiKeyVault Shared [ApiKeyVault] supplying the active Gemini API key.
          */
         private fun obtainCoachRepository(
@@ -204,6 +205,7 @@ class AppContainer(context: Context) {
                 cachedCoachRepository ?: OfflineFirstCoachRepository(
                     coachMessageDao = database.coachMessageDao(),
                     geminiCoachClient = GeminiCoachClient(apiKeyVault = apiKeyVault),
+                    coachingCueDao = database.coachingCueDao(),
                 ).also { created ->
                     cachedCoachRepository = created
                 }

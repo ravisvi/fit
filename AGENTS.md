@@ -6,7 +6,7 @@ These rules apply to **every** task, plan, code change, and refactor in this rep
 
 ## 1. Single-Module Phone Architecture & Active `v0` Scope
 
-Development is **strictly single-module (`:app`, `applicationId = "com.ravi.fit"` on Pixel phone)** and locked to the 7-phase `v0` specification in [`docs/PRD.md`](docs/PRD.md).
+Development is **strictly single-module (`:app`, `applicationId = "com.ravi.fit"` on Pixel phone)** and locked to the 8-phase `v0` specification in [`docs/PRD.md`](docs/PRD.md).
 
 - **No Watch Module:** Do **NOT** maintain or add a Wear OS module (`:wear`), Wear Health Services `ExerciseClient`, or Wear Data Layer (`MessageClient`/`ChannelClient`). **Fitbit Exercise** on the Pixel Watch 3 records live runs and syncs them to **Android Health Connect**.
 - **Allowed `v0` Scope (`:app` Pixel Phone):**
@@ -17,6 +17,7 @@ Development is **strictly single-module (`:app`, `applicationId = "com.ravi.fit"
   - `V0-05` (Phase 5 — Shipped): Room-backed Strength & Timed-Circuit logger separating `WorkoutTemplate` from mutable `WorkoutSession` (pre-seeded 4 templates + movement-pattern exercise library, `+ Add Set` / `Remove Set`, `RIR` autoregulation hints, live Epley 1RM, mid-workout reorder & movement-pattern swap, *"Keep Original vs. Update Template"* finish prompt, haptics-only timers, Health Connect `EXERCISE_TYPE_STRENGTH_TRAINING` writes, and Strength AI Coach integration).
   - `V0-06` (Phase 6 — Shipped): Full-screen `TemplateStudioScreen` + shared searchable `ExercisePickerSheet` (`ModalBottomSheet` + Room `Migration(3, 4)` `isArchived`) + Decluttered Hybrid `TodayScreen` (Circular Weekly Adherence Ring, multi-week streak, `24–36h` Heavy Squat/Deadlift lower-body fatigue guardrail right above NRC, 1-tap `"Start Next Lift"`, `PullToRefreshBox` on `Today` & `Runs`, and hiding granted sync clutter on `Runs`).
   - `V0-07` (Phase 7 — Shipped): UX & Gym-Floor Polish Sprint (Full-screen Active Strength route hiding Bottom Nav + sticky Rest Timer bar, compact tabular set rows + direct decimal keypad with `2.5 lb` micro-loading, `48 dp` touch targets + `Discard` dialog, Guided Auto-Advancing Circuit Player hiding `0 lb` on bodyweight moves, warm-up 1RM suppression, bespoke `24dp` XML vector icons, M3 tonal hierarchy, athlete-facing copy fixes, clean AI Coach user bubbles + bold markdown rendering, and collapsible Settings setup cards).
+  - `V0-08` (Phase 8 — Shipped): Semantic Multi-Accent Palette (`FitSemanticColors` neutral zinc surfaces + Cobalt/Emerald/Amber/Coral), Structured JSON AI Coach Debriefs + Follow-Up Deltas + AST Markdown Scrubber (`CoachMarkdownFormatter`), Closed-Loop Pre-Run Briefing (`NextRunFocusEngine` auto-cue + single reconciled BPM cap on compact above-the-fold `TodayScreen` & `RunsScreen`), Same-Template Strength Continuity + Layoff Tiers (`1–10d` / `11–20d` / `21d+` + `48h` re-entry guardrail + inverted assisted-machine loads), `0ms` Offline-First `TailorWorkoutSheet` with multi-variant background Gemini upgrade, and Room `Migration(4, 5)` (`targetRir` vs. `loggedRir` + 1-tap RIR completion + `coaching_cues`).
 - **Strictly Forbidden in `v0`:**
   - Firebase (Auth, Firestore, Cloud Functions, Storage, Crashlytics)
   - Strava / Ktor / Retrofit / Garmin FIT SDK
