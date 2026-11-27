@@ -8,9 +8,11 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ravi.fit.data.ai.CoachRepository
 import com.ravi.fit.data.local.CoachingCueEntity
 import com.ravi.fit.data.strength.StrengthRepository
+import com.ravi.fit.data.strength.StrengthSeedCatalog
 import com.ravi.fit.domain.coach.CoachingCueKeys
 import com.ravi.fit.domain.coach.CrossModalBodyNote
 import com.ravi.fit.domain.coach.NextStrengthFocusCue
+import com.ravi.fit.domain.coach.ProposedStrengthSwap
 import com.ravi.fit.domain.coach.StructuredCoachJsonCodec
 import com.ravi.fit.domain.strength.ActiveWorkoutSession
 import com.ravi.fit.domain.strength.CircuitPhase
@@ -119,14 +121,39 @@ class StrengthViewModel(
 
     /**
      * Clones [templateId] into a mutable live workout session and closes any open studio draft.
+     * When an accepted Coach exercise swap exists for [templateId], launches the continuity
+     * session-only plan so the accepted swap is honored on normal `"Start Workout"` too.
      *
      * @param templateId Master [WorkoutTemplate] identifier to start.
      */
     fun startWorkout(templateId: String) {
         studioDraftFlow.value = null
         sessionFocusFlow.value = null
+        val status = uiState.value.continuityByTemplateId[templateId]
+        val template = (uiState.value.templates + uiState.value.archivedTemplates)
+            .firstOrNull { candidate -> candidate.templateId == templateId }
+        val hasAcceptedSwap = template != null &&
+            matchAcceptedStrengthSwap(template, decodeAcceptedStrengthSwaps(latestCoachingCues)) != null
+        if (hasAcceptedSwap && status != null) {
+            launchTailoredSession(status.defaultSafePlan)
+            return
+        }
         viewModelScope.launch {
             repository.startSessionFromTemplate(templateId)
+        }
+    }
+
+    /**
+     * Clones [templateId] using exact prior loads without RIR-gated `+2.5 lb` progression or
+     * layoff/swap tailoring.
+     *
+     * @param templateId Master [WorkoutTemplate] identifier to start with raw prior loads.
+     */
+    fun startRawLastLoadsWorkout(templateId: String) {
+        studioDraftFlow.value = null
+        sessionFocusFlow.value = null
+        viewModelScope.launch {
+            repository.startSessionFromTemplate(templateId, useRawLastLoads = true)
         }
     }
 
@@ -165,13 +192,16 @@ class StrengthViewModel(
         tailorRefineJob?.cancel()
         manualNudgeDeltas.clear()
         val nowMillis = System.currentTimeMillis()
-        val (focusCue, bodyNote) = resolveTemplateCueContext(template, latestCoachingCues, nowMillis)
+        val cueContext = resolveTemplateCueContext(template, latestCoachingCues, nowMillis)
+        val exerciseLibrary = snapshot.exercises.ifEmpty { StrengthSeedCatalog.defaultExercises() }
         val baselineVariants = StrengthContinuityEngine.buildAllTailoredVariants(
             template = template,
             completedSessions = snapshot.completedSessions,
             nowEpochMillis = nowMillis,
-            nextStrengthFocus = focusCue,
-            bodyNote = bodyNote,
+            nextStrengthFocus = cueContext.focusCue,
+            bodyNote = cueContext.bodyNote,
+            acceptedSwap = cueContext.acceptedSwap,
+            exerciseLibrary = exerciseLibrary,
         )
         tailorSheetFlow.value = TailorSheetUiState(
             isOpen = true,
@@ -1008,15 +1038,18 @@ class StrengthViewModel(
         val cached = exactKey?.let(variants::get)
         if (cached != null) return cached
         val nowMillis = System.currentTimeMillis()
-        val (focusCue, bodyNote) = resolveTemplateCueContext(template, latestCoachingCues, nowMillis)
+        val cueContext = resolveTemplateCueContext(template, latestCoachingCues, nowMillis)
+        val exerciseLibrary = uiState.value.exercises.ifEmpty { StrengthSeedCatalog.defaultExercises() }
         return StrengthContinuityEngine.buildTailoredPlan(
             template = template,
             completedSessions = uiState.value.completedSessions,
             legsReadiness = readiness,
             timeBudget = budget,
             nowEpochMillis = nowMillis,
-            nextStrengthFocus = focusCue,
-            bodyNote = bodyNote,
+            nextStrengthFocus = cueContext.focusCue,
+            bodyNote = cueContext.bodyNote,
+            acceptedSwap = cueContext.acceptedSwap,
+            exerciseLibrary = exerciseLibrary,
         )
     }
 
@@ -1110,14 +1143,19 @@ class StrengthViewModel(
         val nowMillis = System.currentTimeMillis()
         val bodyNote = decodeActiveBodyNote(tailoring.coachingCues, nowMillis)
         val focusCues = decodeStrengthFocusCues(tailoring.coachingCues)
+        val acceptedSwaps = decodeAcceptedStrengthSwaps(tailoring.coachingCues)
+        val exerciseLibrary = snapshot.exercises.ifEmpty { StrengthSeedCatalog.defaultExercises() }
         val continuityMap = snapshot.templates.associate { template ->
             val templateCue = matchStrengthFocusCue(template, focusCues)
+            val acceptedSwap = matchAcceptedStrengthSwap(template, acceptedSwaps)
             template.templateId to StrengthContinuityEngine.evaluateTemplateStatus(
                 template = template,
                 completedSessions = snapshot.completedSessions,
                 nowEpochMillis = nowMillis,
                 nextStrengthFocus = templateCue,
                 bodyNote = bodyNote,
+                acceptedSwap = acceptedSwap,
+                exerciseLibrary = exerciseLibrary,
             )
         }
         val decoratedSession = snapshot.activeSession?.let { session ->
@@ -1145,7 +1183,8 @@ class StrengthViewModel(
     }
 
     /**
-     * Extracts the template's matching [NextStrengthFocusCue] and active [CrossModalBodyNote].
+     * Extracts the template's matching [NextStrengthFocusCue], active [CrossModalBodyNote], and
+     * accepted [ProposedStrengthSwap].
      *
      * @param template Target master [WorkoutTemplate].
      * @param cues Persisted Room [CoachingCueEntity] list.
@@ -1155,10 +1194,11 @@ class StrengthViewModel(
         template: WorkoutTemplate,
         cues: List<CoachingCueEntity>,
         nowMillis: Long,
-    ): Pair<NextStrengthFocusCue?, CrossModalBodyNote?> {
+    ): TemplateCueContext {
         val bodyNote = decodeActiveBodyNote(cues, nowMillis)
         val focusCue = matchStrengthFocusCue(template, decodeStrengthFocusCues(cues))
-        return focusCue to bodyNote
+        val acceptedSwap = matchAcceptedStrengthSwap(template, decodeAcceptedStrengthSwaps(cues))
+        return TemplateCueContext(focusCue = focusCue, bodyNote = bodyNote, acceptedSwap = acceptedSwap)
     }
 
     /**
@@ -1171,6 +1211,56 @@ class StrengthViewModel(
             .filter { entity -> !entity.isDismissed && entity.category == CoachingCueKeys.CATEGORY_STRENGTH_FOCUS }
             .mapNotNull { entity -> StructuredCoachJsonCodec.decodeNextStrengthFocus(entity.payloadJson) }
             .toList()
+
+    /**
+     * Decodes all active, non-dismissed accepted [ProposedStrengthSwap] cues from [cues] with
+     * canonical normalized `templateId` slugs.
+     *
+     * @param cues Persisted Room [CoachingCueEntity] list.
+     */
+    private fun decodeAcceptedStrengthSwaps(cues: List<CoachingCueEntity>): List<ProposedStrengthSwap> =
+        cues.asSequence()
+            .filter { entity -> !entity.isDismissed && entity.category == CoachingCueKeys.CATEGORY_STRENGTH_SWAP }
+            .mapNotNull { entity ->
+                StructuredCoachJsonCodec.decodeProposedStrengthSwap(entity.payloadJson)?.let { swap ->
+                    val rawTemplateId = swap.templateId.ifBlank {
+                        entity.cueKey.removePrefix(STRENGTH_SWAP_KEY_PREFIX)
+                    }
+                    val normalizedTemplateId = CoachingCueKeys.normalizeTemplateId(rawTemplateId)
+                    if (normalizedTemplateId.isEmpty()) null else swap.copy(templateId = normalizedTemplateId)
+                }
+            }
+            .toList()
+
+    /**
+     * Finds the newest accepted [ProposedStrengthSwap] matching [template] by normalized ID or title.
+     *
+     * @param template Target master [WorkoutTemplate].
+     * @param swaps Decoded accepted [ProposedStrengthSwap] cues.
+     */
+    private fun matchAcceptedStrengthSwap(
+        template: WorkoutTemplate,
+        swaps: List<ProposedStrengthSwap>,
+    ): ProposedStrengthSwap? {
+        val normalizedId = CoachingCueKeys.normalizeTemplateId(template.templateId)
+        val normalizedTitle = CoachingCueKeys.normalizeTemplateId(template.title)
+        return swaps.firstOrNull { swap ->
+            swap.templateId == normalizedId || swap.templateId == normalizedTitle
+        }
+    }
+
+    /**
+     * Bundled coaching context resolved for a single [WorkoutTemplate].
+     *
+     * @property focusCue Optional next-lift coaching cue for the template.
+     * @property bodyNote Optional active 7-day cross-modal athlete body note.
+     * @property acceptedSwap Optional Coach-proposed exercise swap accepted for this template.
+     */
+    private data class TemplateCueContext(
+        val focusCue: NextStrengthFocusCue?,
+        val bodyNote: CrossModalBodyNote?,
+        val acceptedSwap: ProposedStrengthSwap?,
+    )
 
     /**
      * Finds the newest [NextStrengthFocusCue] matching [template] by ID or title slug.
@@ -1278,6 +1368,7 @@ class StrengthViewModel(
         private const val MIN_TIMER_SECONDS: Int = 1
         private const val REST_TIMER_LABEL: String = "Rest Timer"
         private const val NO_PRIOR_SESSION_ID: String = "none"
+        private const val STRENGTH_SWAP_KEY_PREFIX: String = "strength_swap:"
         private const val WEIGHT_EPSILON: Double = 0.01
 
         /**

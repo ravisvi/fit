@@ -74,6 +74,24 @@ internal val NeutralSurfaceContainerLowLight = Color(0xFFF1F5F9)
 /** High-elevation container fill for light theme modals and sticky bars. */
 internal val NeutralSurfaceContainerHighLight = Color(0xFFE2E8F0)
 
+/** Lowest-elevation container fill for light theme recessed cards. */
+internal val NeutralSurfaceContainerLowestLight = Color(0xFFFFFFFF)
+
+/** Highest-elevation container fill for light theme popovers and emphasized surfaces. */
+internal val NeutralSurfaceContainerHighestLight = Color(0xFFCBD5E1)
+
+/** Brightest neutral surface token for light theme. */
+internal val NeutralSurfaceBrightLight = Color(0xFFFFFFFF)
+
+/** Dimmed neutral surface token for light theme. */
+internal val NeutralSurfaceDimLight = Color(0xFFE2E8F0)
+
+/** Neutral dark inverse surface for light-mode M3 Snackbars. */
+internal val NeutralInverseSurfaceLight = Color(0xFF0F172A)
+
+/** Crisp light foreground ink rendered atop light-mode M3 Snackbars. */
+internal val NeutralInverseOnSurfaceLight = Color(0xFFF8FAFC)
+
 /** Secondary slate ink color atop light theme surface variants. */
 internal val OnNeutralSurfaceVariantLight = Color(0xFF475569)
 
@@ -126,7 +144,7 @@ internal val CoralErrorDark = Color(0xFFF87171)
 internal val OnCoralErrorDark = Color(0xFF450A0A)
 
 /** Deep Coral-crimson container fill for alert banners in dark theme. */
-internal val CoralErrorContainerDark = Color(0xFF450A0A)
+internal val CoralErrorContainerDark = Color(0xFF4C1414)
 
 /** Foreground content color atop dark theme Coral error containers. */
 internal val OnCoralErrorContainerDark = Color(0xFFFEE2E2)
@@ -155,6 +173,24 @@ internal val NeutralSurfaceContainerLowDark = Color(0xFF10141D)
 /** High-elevation charcoal container fill for dark theme modals and sticky bars. */
 internal val NeutralSurfaceContainerHighDark = Color(0xFF1E2636)
 
+/** Lowest-elevation charcoal container fill for dark theme recessed surfaces. */
+internal val NeutralSurfaceContainerLowestDark = Color(0xFF07090E)
+
+/** Highest-elevation charcoal container fill for dark theme popovers and elevated sheets. */
+internal val NeutralSurfaceContainerHighestDark = Color(0xFF283246)
+
+/** Brightest neutral charcoal surface token for dark theme. */
+internal val NeutralSurfaceBrightDark = Color(0xFF283246)
+
+/** Dimmed neutral charcoal surface token for dark theme. */
+internal val NeutralSurfaceDimDark = Color(0xFF0B0E14)
+
+/** Neutral slate-white inverse surface for dark-mode M3 Snackbars. */
+internal val NeutralInverseSurfaceDark = Color(0xFFF1F5F9)
+
+/** High-contrast dark ink rendered atop dark-mode M3 Snackbars. */
+internal val NeutralInverseOnSurfaceDark = Color(0xFF0F172A)
+
 /** Secondary cool-slate ink color atop dark theme surface variants. */
 internal val OnNeutralSurfaceVariantDark = Color(0xFF94A3B8)
 
@@ -176,8 +212,8 @@ internal val OnAmberCautionContainerLight = Color(0xFF451A03)
 /** Luminous Amber caution accent for dark theme diagnosis, layoff re-entry, and HR caps. */
 internal val AmberCautionDark = Color(0xFFFBBF24)
 
-/** Deep Amber container fill for dark theme caution banners. */
-internal val AmberCautionContainerDark = Color(0xFF451A03)
+/** Deep Amber container fill for dark theme caution banners (`hue 43°` separated from Coral). */
+internal val AmberCautionContainerDark = Color(0xFF3F300A)
 
 /** High-contrast foreground ink atop dark Amber containers. */
 internal val OnAmberCautionContainerDark = Color(0xFFFEF3C7)

@@ -18,13 +18,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,7 +90,9 @@ import com.ravi.fit.ui.strength.StrengthViewModel
 import com.ravi.fit.ui.strength.TemplateStudioCallbacks
 import com.ravi.fit.ui.strength.TemplateStudioScreen
 import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.theme.FitThemeTokens
 import com.ravi.fit.ui.today.TodayScreen
+import kotlinx.coroutines.launch
 
 /** Horizontal outer margin around the compact top Health Connect banner. */
 private val BannerHorizontalMargin = 16.dp
@@ -163,6 +172,7 @@ private const val NEXT_TEMPLATE_STEP = 1
  * @property onAcceptProposedStrengthSwap Callback invoked when the athlete confirms a proposed exercise swap.
  * @property onSaveBodyNote Callback invoked when the athlete confirms saving a 7-day cross-modal body note.
  * @property onDismissRunCue Callback invoked with `sourceSessionId` when dismissing the active pre-run cue.
+ * @property onUndoDismissRunCue Callback invoked with `sourceSessionId` when undoing a dismissed pre-run cue.
  */
 data class ShellCoachCallbacks(
     val coachUiState: CoachUiState = CoachUiState(),
@@ -179,6 +189,7 @@ data class ShellCoachCallbacks(
     val onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit = {},
     val onSaveBodyNote: (CrossModalBodyNote) -> Unit = {},
     val onDismissRunCue: (String) -> Unit = {},
+    val onUndoDismissRunCue: (String) -> Unit = {},
 )
 
 /**
@@ -264,6 +275,7 @@ private fun buildShellCoachCallbacks(
     onAcceptProposedStrengthSwap = { swap -> coachViewModel?.acceptProposedStrengthSwap(swap) },
     onSaveBodyNote = { note -> coachViewModel?.saveBodyNote(note) },
     onDismissRunCue = { sessionId -> coachViewModel?.dismissRunCue(sessionId) },
+    onUndoDismissRunCue = { sessionId -> coachViewModel?.undoDismissRunCue(sessionId) },
 )
 
 /**
@@ -303,6 +315,7 @@ private fun buildStrengthLoggerCallbacks(vm: StrengthViewModel?): StrengthLogger
         onDiscardSession = vm::discardActiveWorkout,
         onSelectCompletedSessionForCoach = vm::selectCompletedSessionForCoach,
         onStartSafeDefaultTemplate = vm::startSafeDefaultWorkout,
+        onStartRawTemplate = vm::startRawLastLoadsWorkout,
         onOpenTailorSheet = vm::openTailorSheet,
         onCloseTailorSheet = vm::closeTailorSheet,
         onSelectTailorLegs = vm::selectTailorLegsReadiness,
@@ -435,9 +448,27 @@ fun FitAppShell(
     val isFullScreenRoute = currentRoute == AppRoutes.RUN_DETAIL_PATTERN ||
         currentRoute == AppRoutes.TEMPLATE_STUDIO ||
         currentRoute == AppRoutes.ACTIVE_WORKOUT
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val shellCoachCallbacks = coachCallbacks.copy(
+        onDismissRunCue = { sessionId ->
+            coachCallbacks.onDismissRunCue(sessionId)
+            coroutineScope.launch {
+                val result = snackbarHostState.showSnackbar(
+                    message = "Pre-run cue dismissed",
+                    actionLabel = "Undo",
+                    duration = SnackbarDuration.Short,
+                )
+                if (result == SnackbarResult.ActionPerformed) {
+                    coachCallbacks.onUndoDismissRunCue(sessionId)
+                }
+            }
+        },
+    )
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             if (!isFullScreenRoute) {
                 FitBottomNavigationBar(
@@ -462,7 +493,7 @@ fun FitAppShell(
             onLaunchNrc = onLaunchNrc,
             onSyncRuns = onSyncRuns,
             onSaveRunAnnotation = onSaveRunAnnotation,
-            coachCallbacks = coachCallbacks,
+            coachCallbacks = shellCoachCallbacks,
         )
     }
 }
@@ -545,6 +576,12 @@ private fun FitBottomNavigationBar(
     currentRoute: String,
     onSelectTab: (TopLevelTab) -> Unit,
 ) {
+    val semantics = FitThemeTokens.semanticColors
+    val navItemColors = NavigationBarItemDefaults.colors(
+        indicatorColor = semantics.coachContainer,
+        selectedIconColor = semantics.coachAccent,
+        selectedTextColor = semantics.coachAccent,
+    )
     NavigationBar {
         TopLevelTab.entries.forEach { tab ->
             NavigationBarItem(
@@ -552,6 +589,7 @@ private fun FitBottomNavigationBar(
                 onClick = { onSelectTab(tab) },
                 icon = { TopLevelTabIcon(tab = tab) },
                 label = { Text(text = tab.label) },
+                colors = navItemColors,
                 modifier = Modifier.testTag("nav_${tab.route}"),
             )
         }
@@ -750,12 +788,27 @@ private fun StrengthDestination(
     val coachState = coachCallbacks.coachUiState
     val baseCallbacks = coachCallbacks.strengthCallbacks
     val baseStudioCallbacks = baseCallbacks.studioCallbacks
+    val navigateIfActive: () -> Unit = {
+        if (strengthState.activeSession != null) {
+            navigateToActiveWorkout(navController)
+        }
+    }
     val navAwareCallbacks = baseCallbacks.copy(
         onStartTemplate = { templateId ->
             baseCallbacks.onStartTemplate(templateId)
-            if (strengthState.activeSession != null) {
-                navigateToActiveWorkout(navController)
-            }
+            navigateIfActive()
+        },
+        onStartSafeDefaultTemplate = { templateId ->
+            baseCallbacks.onStartSafeDefaultTemplate(templateId)
+            navigateIfActive()
+        },
+        onStartRawTemplate = { templateId ->
+            baseCallbacks.onStartRawTemplate(templateId)
+            navigateIfActive()
+        },
+        onConfirmTailoredWorkout = {
+            baseCallbacks.onConfirmTailoredWorkout()
+            navigateIfActive()
         },
         studioCallbacks = baseStudioCallbacks.copy(
             onOpenNewTemplate = {
@@ -787,6 +840,9 @@ private fun StrengthDestination(
                 onAcceptProposedRunFocus = coachCallbacks.onAcceptProposedRunFocus,
                 onAcceptProposedStrengthSwap = coachCallbacks.onAcceptProposedStrengthSwap,
                 onSaveBodyNote = coachCallbacks.onSaveBodyNote,
+                activeRunFocusCue = coachState.activeRunFocusCue,
+                strengthFocusByTemplateId = coachState.strengthFocusByTemplateId,
+                acceptedSwapsByTemplateId = coachState.acceptedSwapsByTemplateId,
             )
         },
     )
@@ -1006,6 +1062,8 @@ private fun TodayDestination(
             coachCallbacks.strengthCallbacks.onOpenTailorSheet(templateId, false)
         },
         onDismissRunCue = coachCallbacks.onDismissRunCue,
+        activeWorkoutTitle = strengthState.activeSession?.title,
+        onResumeActiveWorkout = { navigateToActiveWorkout(navController) },
     )
 }
 
@@ -1214,6 +1272,9 @@ private fun RunDetailDestination(
                 onAcceptProposedRunFocus = coachCallbacks.onAcceptProposedRunFocus,
                 onAcceptProposedStrengthSwap = coachCallbacks.onAcceptProposedStrengthSwap,
                 onSaveBodyNote = coachCallbacks.onSaveBodyNote,
+                activeRunFocusCue = coachState.activeRunFocusCue,
+                strengthFocusByTemplateId = coachState.strengthFocusByTemplateId,
+                acceptedSwapsByTemplateId = coachState.acceptedSwapsByTemplateId,
             )
         },
     )

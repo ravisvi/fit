@@ -180,6 +180,26 @@ object CoachingCueKeys {
     const val BODY_NOTE_TTL_MILLIS: Long = 7L * 24L * 60L * 60L * 1_000L
 
     /**
+     * Normalizes raw template IDs or human-readable routine titles into canonical template slugs
+     * so Coach debrief cues and exercise swaps match seeded templates reliably.
+     *
+     * @param rawIdOrTitle Raw template identifier or display title (e.g., `"Heavy Squat Based"`).
+     */
+    fun normalizeTemplateId(rawIdOrTitle: String): String {
+        val slug = rawIdOrTitle.trim()
+            .lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+        return when (slug) {
+            "heavy_squat_based", "heavy_squat" -> "heavy_squat"
+            "heavy_benchpress_based", "heavy_bench_based", "heavy_bench" -> "heavy_bench"
+            "heavy_deadlift_based", "heavy_deadlift" -> "heavy_deadlift"
+            "home_full_body_timed_circuit", "home_full_body", "home_full_body_circuit" -> "home_full_body_circuit"
+            else -> slug
+        }
+    }
+
+    /**
      * Builds the Room `cueKey` for a template's next-lift strength focus cue.
      *
      * @param templateId Target template slug.

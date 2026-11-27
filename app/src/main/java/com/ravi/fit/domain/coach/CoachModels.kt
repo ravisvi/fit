@@ -256,6 +256,7 @@ data class RunCoachContext(
  * @property athleteNotes Optional post-workout notes entered by the athlete.
  * @property hoursUntilNextRunHint Optional hybrid scheduling note (e.g., `"Zone 2 run planned tomorrow"`).
  * @property athleteProfileSummary Personal goal & background context persisted in Settings.
+ * @property sourceTemplateId Canonical master workout template identifier, when known.
  */
 data class StrengthCoachContext(
     val sessionId: String,
@@ -266,6 +267,7 @@ data class StrengthCoachContext(
     val athleteNotes: String = "",
     val hoursUntilNextRunHint: String? = null,
     val athleteProfileSummary: String = RunCoachContext.DEFAULT_ATHLETE_PROFILE,
+    val sourceTemplateId: String = "",
 ) : WorkoutCoachContext {
     /** Canonical coach thread key (`"strength:<sessionId>"`). */
     override val workoutKey: String

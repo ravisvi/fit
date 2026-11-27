@@ -29,6 +29,8 @@ import com.ravi.fit.domain.strength.CircuitPhase
 import com.ravi.fit.domain.strength.CircuitPlayerState
 import com.ravi.fit.domain.strength.MovementPattern
 import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.theme.FitThemeTokens
+import com.ravi.fit.ui.theme.OnAmberCautionContainerLight
 import java.util.Locale
 
 /** Outer corner radius for the guided circuit player surface. */
@@ -172,17 +174,18 @@ private fun CircuitPhasePill(
     phase: CircuitPhase,
     isActive: Boolean,
 ) {
+    val semantics = FitThemeTokens.semanticColors
     val pillColor = when {
         !isActive -> MaterialTheme.colorScheme.secondaryContainer
         phase == CircuitPhase.WORK -> MaterialTheme.colorScheme.primary
-        phase == CircuitPhase.TRANSITION -> MaterialTheme.colorScheme.tertiary
+        phase == CircuitPhase.TRANSITION -> semantics.cautionAccent
         phase == CircuitPhase.ROUND_REST -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.primaryContainer
     }
     val pillTextColor = when {
         !isActive -> MaterialTheme.colorScheme.onSecondaryContainer
         phase == CircuitPhase.WORK -> MaterialTheme.colorScheme.onPrimary
-        phase == CircuitPhase.TRANSITION -> MaterialTheme.colorScheme.onTertiary
+        phase == CircuitPhase.TRANSITION -> OnAmberCautionContainerLight
         phase == CircuitPhase.ROUND_REST -> MaterialTheme.colorScheme.onSecondary
         else -> MaterialTheme.colorScheme.onPrimaryContainer
     }
@@ -346,7 +349,7 @@ private fun CircuitPlayerControlsRow(
 private fun resolvePlayerContainerColor(circuitState: CircuitPlayerState) = when {
     !circuitState.isActive -> MaterialTheme.colorScheme.surfaceContainerHigh
     circuitState.phase == CircuitPhase.WORK -> MaterialTheme.colorScheme.primaryContainer
-    circuitState.phase == CircuitPhase.TRANSITION -> MaterialTheme.colorScheme.tertiaryContainer
+    circuitState.phase == CircuitPhase.TRANSITION -> FitThemeTokens.semanticColors.cautionContainer
     circuitState.phase == CircuitPhase.ROUND_REST -> MaterialTheme.colorScheme.secondaryContainer
     else -> MaterialTheme.colorScheme.surfaceContainerHighest
 }
@@ -361,7 +364,7 @@ private fun resolvePlayerContainerColor(circuitState: CircuitPlayerState) = when
 private fun resolvePlayerContentColor(circuitState: CircuitPlayerState) = when {
     !circuitState.isActive -> MaterialTheme.colorScheme.onSurface
     circuitState.phase == CircuitPhase.WORK -> MaterialTheme.colorScheme.onPrimaryContainer
-    circuitState.phase == CircuitPhase.TRANSITION -> MaterialTheme.colorScheme.onTertiaryContainer
+    circuitState.phase == CircuitPhase.TRANSITION -> FitThemeTokens.semanticColors.onCautionContainer
     circuitState.phase == CircuitPhase.ROUND_REST -> MaterialTheme.colorScheme.onSecondaryContainer
     else -> MaterialTheme.colorScheme.onSurface
 }

@@ -137,7 +137,8 @@ object NextRunFocusEngine {
         .maxByOrNull(AnalyzedRun::startTimeEpochMillis)
 
     /**
-     * Preserves [coachCue] only when it matches the newest qualifying run (or no newer run exists).
+     * Preserves [coachCue] when it matches the newest qualifying run or was authored/accepted at or
+     * after [latestQualifyingRun] started (e.g., accepted from a post-lift Strength Coach turn).
      */
     private fun resolveFreshCoachCue(
         coachCue: NextRunFocusCue?,
@@ -145,7 +146,9 @@ object NextRunFocusEngine {
     ): NextRunFocusCue? {
         if (coachCue == null) return null
         if (latestQualifyingRun == null) return coachCue
-        return if (coachCue.sourceSessionId == latestQualifyingRun.sessionId) coachCue else null
+        val matchesLatestRun = coachCue.sourceSessionId == latestQualifyingRun.sessionId
+        val createdAtOrAfterLatestRun = coachCue.createdAtEpochMillis >= latestQualifyingRun.startTimeEpochMillis
+        return if (matchesLatestRun || createdAtOrAfterLatestRun) coachCue else null
     }
 
     /**
@@ -236,15 +239,23 @@ object NextRunFocusEngine {
         activeBodyNote: CrossModalBodyNote?,
         activeCue: NextRunFocusCue?,
     ): String {
-        if (fatigueWarning != null && fatigueWarning.suggestedRecoveryCeilingBpm <= effectiveCap) {
+        if (fatigueWarning != null &&
+            (fatigueWarning.isPeakSorenessWindow || fatigueWarning.suggestedRecoveryCeilingBpm <= effectiveCap)
+        ) {
             val reEntryNote = if (fatigueWarning.isExtendedReEntryWindow) " (re-entry peak)" else ""
-            return "${fatigueWarning.triggerWorkoutTitle} ${fatigueWarning.hoursSinceLift}h ago$reEntryNote"
+            val coachCapNote = if (effectiveCap < fatigueWarning.suggestedRecoveryCeilingBpm) {
+                " · Coach ≤ $effectiveCap BPM"
+            } else {
+                ""
+            }
+            return "${fatigueWarning.triggerWorkoutTitle} ${fatigueWarning.hoursSinceLift}h ago$reEntryNote$coachCapNote"
         }
         if (activeBodyNote != null && activeBodyNote.suggestedRunCapDeltaBpm < 0) {
             return activeBodyNote.note
         }
         if (activeCue?.wholeRunCapBpm != null && activeCue.wholeRunCapBpm < zone2CeilingBpm) {
-            return "Pacing buffer from ${activeCue.sourceLabel}"
+            val cleanSourceLabel = activeCue.sourceLabel.replace("✨", "").trim()
+            return "Pacing buffer from $cleanSourceLabel"
         }
         return "Zone 2 window ($zone2FloorBpm–$zone2CeilingBpm BPM)"
     }

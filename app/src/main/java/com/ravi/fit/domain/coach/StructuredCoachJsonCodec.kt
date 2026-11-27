@@ -381,6 +381,7 @@ object StructuredCoachJsonCodec {
         refinedTopWeight: Double?,
         refinedRir: Int?,
     ): List<PrescribedSetSpec> {
+        val hasExplicitTopSet = sets.any { it.setType == SetType.TOP }
         val currentTopWeight = sets.firstOrNull { it.setType == SetType.TOP }?.weightLbs
             ?: sets.firstOrNull { it.setType != SetType.WARMUP }?.weightLbs
         val ratio = if (refinedTopWeight != null && currentTopWeight != null && currentTopWeight > 0.0) {
@@ -393,7 +394,7 @@ object StructuredCoachJsonCodec {
             val nextWeight = when {
                 refinedTopWeight == null -> spec.weightLbs
                 spec.setType == SetType.WARMUP -> StrengthContinuityEngine.roundToTwoPointFive(refinedTopWeight * WARMUP_RATIO)
-                spec.setType == SetType.TOP -> refinedTopWeight
+                spec.setType == SetType.TOP || !hasExplicitTopSet -> refinedTopWeight
                 else -> StrengthContinuityEngine.roundToTwoPointFive(spec.weightLbs * ratio)
             }
             val nextRir = if (spec.setType == SetType.WARMUP) null else (refinedRir ?: spec.targetRir)

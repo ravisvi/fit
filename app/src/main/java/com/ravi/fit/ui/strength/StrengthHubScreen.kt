@@ -208,7 +208,7 @@ fun StrengthHubScreen(
             onSelectTime = callbacks.onSelectTailorTime,
             onNudgeWeight = callbacks.onNudgeTailorWeight,
             onConfirmTailored = callbacks.onConfirmTailoredWorkout,
-            onStartRawTemplate = callbacks.onStartTemplate,
+            onStartRawTemplate = callbacks.onStartRawTemplate,
         )
     }
 }
@@ -426,7 +426,7 @@ private fun ContinuityStatusBadge(status: TemplateContinuityStatus) {
     val (containerColor, contentColor) = when {
         status.layoffTier != LayoffTier.NORMAL_1_10D -> semantics.cautionContainer to semantics.onCautionContainer
         status.daysSinceSameTemplate != null -> semantics.zoneContainer to semantics.onZoneContainer
-        else -> semantics.coachContainer to semantics.onCoachContainer
+        else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
     }
     Surface(
         shape = RoundedCornerShape(BadgeCornerRadius),
@@ -495,7 +495,7 @@ private fun TemplatePrimaryActionRow(
         }
         if (continuityStatus != null && tier != LayoffTier.NORMAL_1_10D) {
             TextButton(
-                onClick = { callbacks.onStartTemplate(templateId) },
+                onClick = { callbacks.onStartRawTemplate(templateId) },
                 modifier = Modifier
                     .align(Alignment.End)
                     .defaultMinSize(minHeight = TouchTargetMinHeight)

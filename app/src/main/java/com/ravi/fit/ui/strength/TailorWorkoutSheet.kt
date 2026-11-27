@@ -10,14 +10,19 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -28,8 +33,14 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ravi.fit.data.strength.StrengthSeedCatalog
@@ -83,9 +94,16 @@ private val CardInnerPadding = 12.dp
 /** Compact padding inside `−2.5` / `+2.5` micro-nudge buttons. */
 private val NudgeButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
 
+/** Leading check icon size inside selected readiness and time [FilterChip] pills. */
+private val ChipCheckIconSize = 16.dp
+
+/** Border width applied to selected readiness and time [FilterChip] pills. */
+private val SelectedChipBorderWidth = 1.dp
+
 private const val WEIGHT_NUDGE_LBS = 2.5
 private const val FLEX_WEIGHT = 1f
 private const val SINGLE_LINE = 1
+private const val DIFF_ARROW_TOKEN = " → "
 private const val PREVIEW_WIDTH_DP = 411
 
 /**
@@ -311,9 +329,32 @@ private fun ReadinessFilterChip(
     tag: String,
     onClick: () -> Unit,
 ) {
+    val semantics = FitThemeTokens.semanticColors
     FilterChip(
         selected = selected,
         onClick = onClick,
+        leadingIcon = if (selected) {
+            {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(ChipCheckIconSize),
+                )
+            }
+        } else {
+            null
+        },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = semantics.coachContainer,
+            selectedLabelColor = semantics.onCoachContainer,
+            selectedLeadingIconColor = semantics.coachAccent,
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            selectedBorderColor = semantics.coachAccent,
+            selectedBorderWidth = SelectedChipBorderWidth,
+        ),
         label = { Text(text = label, style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) },
         modifier = Modifier.defaultMinSize(minHeight = TouchTargetMinHeight).testTag(tag),
     )
@@ -423,6 +464,8 @@ private fun TailoredCircuitSpecCard(
             )
             HorizontalDivider()
             stations.forEach { station ->
+                val stationSeconds = station.prescribedSets.firstOrNull()?.repsOrSeconds ?: spec.prescribedWorkSeconds
+                val stationSets = station.prescribedSets.size
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -435,7 +478,7 @@ private fun TailoredCircuitSpecCard(
                         modifier = Modifier.weight(FLEX_WEIGHT),
                     )
                     Text(
-                        text = "${spec.prescribedWorkSeconds}s × ${spec.prescribedRounds}",
+                        text = "${stationSeconds}s × $stationSets",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -446,8 +489,9 @@ private fun TailoredCircuitSpecCard(
 }
 
 /**
- * Single exercise diff card showing exercise name, before/after summary, `🎯 RIR` Cobalt badge,
- * and `48.dp` `−2.5` / `+2.5` buttons when untimed and weighted.
+ * Single exercise diff card showing exercise name, optional Cobalt Coach swap provenance caption,
+ * styled before/after summary (strikethrough old load, bold new load, and set-count delta),
+ * `🎯 RIR` Cobalt badge, and `48.dp` `−2.5` / `+2.5` buttons when untimed and weighted or assisted.
  *
  * @param diff [TailoredExerciseDiff] row to display.
  * @param onNudgeWeight Callback invoked with `(slotIndex, deltaLbs)` on nudge clicks.
@@ -458,8 +502,14 @@ private fun TailoredStrengthDiffRow(
     onNudgeWeight: (Int, Double) -> Unit,
 ) {
     val targetRir = diff.prescribedSets.firstOrNull { it.targetRir != null }?.targetRir
-    val isUntimedWeighted = diff.prescribedSets.any { !it.isTimedSet && it.weightLbs > 0.0 }
+    val canNudgeWeight = !diff.prescribedSets.firstOrNull().let { it == null || it.isTimedSet } &&
+        (diff.isAssistedMovement || diff.prescribedSets.any { it.weightLbs > 0.0 })
     val semantics = FitThemeTokens.semanticColors
+    val styledSummary = buildStyledDiffSummary(
+        diff = diff,
+        strikeColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        emphasisColor = MaterialTheme.colorScheme.onSurface,
+    )
 
     Surface(
         shape = RoundedCornerShape(CardCornerRadius),
@@ -493,18 +543,26 @@ private fun TailoredStrengthDiffRow(
                     }
                 }
             }
+            if (!diff.swappedFromExerciseName.isNullOrBlank()) {
+                Text(
+                    text = "🎯 Swapped from ${diff.swappedFromExerciseName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = semantics.coachAccent,
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(TightSpacing),
             ) {
                 Text(
-                    text = diff.summaryBeforeAfter,
+                    text = styledSummary,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(FLEX_WEIGHT),
                 )
-                if (isUntimedWeighted) {
+                if (canNudgeWeight) {
                     OutlinedButton(
                         onClick = { onNudgeWeight(diff.slotIndex, -WEIGHT_NUDGE_LBS) },
                         contentPadding = NudgeButtonPadding,
@@ -521,6 +579,45 @@ private fun TailoredStrengthDiffRow(
                     ) { Text(text = "+2.5", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Formats [TailoredExerciseDiff.summaryBeforeAfter] with strikethrough styling on the prior load
+ * before `" → "`, bold emphasis on the new prescribed load, and an optional `" · X→Y sets"` delta.
+ *
+ * @param diff Source [TailoredExerciseDiff] entry.
+ * @param strikeColor Muted color applied to struck-through prior loads and set-count metadata.
+ * @param emphasisColor High-contrast foreground color applied to the prescribed load.
+ */
+private fun buildStyledDiffSummary(
+    diff: TailoredExerciseDiff,
+    strikeColor: Color,
+    emphasisColor: Color,
+): AnnotatedString = buildAnnotatedString {
+    val summary = diff.summaryBeforeAfter
+    val arrowIndex = summary.indexOf(DIFF_ARROW_TOKEN)
+    if (arrowIndex >= 0) {
+        val oldPart = summary.substring(0, arrowIndex)
+        val newPart = summary.substring(arrowIndex + DIFF_ARROW_TOKEN.length)
+        withStyle(SpanStyle(color = strikeColor, textDecoration = TextDecoration.LineThrough)) {
+            append(oldPart)
+        }
+        withStyle(SpanStyle(color = strikeColor)) {
+            append(DIFF_ARROW_TOKEN)
+        }
+        withStyle(SpanStyle(color = emphasisColor, fontWeight = FontWeight.SemiBold)) {
+            append(newPart)
+        }
+    } else {
+        withStyle(SpanStyle(color = emphasisColor, fontWeight = FontWeight.SemiBold)) {
+            append(summary)
+        }
+    }
+    if (diff.previousSetCount != diff.prescribedSets.size) {
+        withStyle(SpanStyle(color = strikeColor)) {
+            append(" · ${diff.previousSetCount}→${diff.prescribedSets.size} sets")
         }
     }
 }

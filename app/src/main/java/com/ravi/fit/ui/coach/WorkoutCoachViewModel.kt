@@ -240,6 +240,17 @@ class CoachViewModel(
     }
 
     /**
+     * Restores a previously dismissed pre-run focus cue associated with [sessionId].
+     *
+     * @param sessionId Run session identifier backing the cue.
+     */
+    fun undoDismissRunCue(sessionId: String) {
+        viewModelScope.launch {
+            coachRepository.undoDismissRunCue(sessionId)
+        }
+    }
+
+    /**
      * Requests or loads same-day cached multi-variant Gemini workout tailoring refinements.
      *
      * @param template Target master [WorkoutTemplate].
@@ -337,18 +348,20 @@ class CoachViewModel(
                 }
                 entity.category == CoachingCueKeys.CATEGORY_STRENGTH_FOCUS && !entity.isDismissed -> {
                     StructuredCoachJsonCodec.decodeNextStrengthFocus(entity.payloadJson)?.let { cue ->
-                        val key = cue.templateId.ifBlank {
+                        val rawKey = cue.templateId.ifBlank {
                             entity.cueKey.removePrefix(STRENGTH_FOCUS_KEY_PREFIX)
                         }
-                        if (key.isNotBlank()) strengthFocus.putIfAbsent(key, cue)
+                        val normalizedKey = CoachingCueKeys.normalizeTemplateId(rawKey)
+                        if (normalizedKey.isNotBlank()) strengthFocus.putIfAbsent(normalizedKey, cue)
                     }
                 }
                 entity.category == CoachingCueKeys.CATEGORY_STRENGTH_SWAP && !entity.isDismissed -> {
                     StructuredCoachJsonCodec.decodeProposedStrengthSwap(entity.payloadJson)?.let { swap ->
-                        val key = swap.templateId.ifBlank {
+                        val rawKey = swap.templateId.ifBlank {
                             entity.cueKey.removePrefix(STRENGTH_SWAP_KEY_PREFIX)
                         }
-                        if (key.isNotBlank()) acceptedSwaps.putIfAbsent(key, swap)
+                        val normalizedKey = CoachingCueKeys.normalizeTemplateId(rawKey)
+                        if (normalizedKey.isNotBlank()) acceptedSwaps.putIfAbsent(normalizedKey, swap)
                     }
                 }
                 entity.category == CoachingCueKeys.CATEGORY_BODY_NOTE && !entity.isDismissed -> {

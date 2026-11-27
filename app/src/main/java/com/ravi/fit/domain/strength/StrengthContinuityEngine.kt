@@ -1,7 +1,10 @@
 package com.ravi.fit.domain.strength
 
+import com.ravi.fit.data.strength.StrengthSeedCatalog
+import com.ravi.fit.domain.coach.CoachingCueKeys
 import com.ravi.fit.domain.coach.CrossModalBodyNote
 import com.ravi.fit.domain.coach.NextStrengthFocusCue
+import com.ravi.fit.domain.coach.ProposedStrengthSwap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -40,6 +43,10 @@ object StrengthContinuityEngine {
     private const val SECONDS_PER_MINUTE: Double = 60.0
     private const val CORE_FINISHER_SECONDS_PER_STATION: Int = 20
     private const val CORE_FINISHER_MAX_STATIONS: Int = 4
+    private const val DEFAULT_SWAPPED_REPS: Int = 8
+    private const val DEFAULT_SWAPPED_TIMED_SECONDS: Int = 45
+    private const val COMBINED_REENTRY_SORE_TRIM_PERCENT: Int = 17
+    private const val COMBINED_RAMP_BACK_SORE_TRIM_PERCENT: Int = 21
 
     /**
      * Lightweight completed-set snapshot used for both Room-backed and domain-summary history lookups.
@@ -109,11 +116,16 @@ object StrengthContinuityEngine {
                     exerciseName = ex.exerciseName,
                     movementPattern = parseMovementPatternLabel(ex.movementPattern),
                     sets = ex.sets.map { set ->
+                        val inferredTimed = summary.isTimedCircuit ||
+                            ex.exerciseName.contains("Hold", ignoreCase = true) ||
+                            ex.exerciseName.contains("Carry", ignoreCase = true) ||
+                            ex.exerciseName.contains("Carries", ignoreCase = true) ||
+                            ex.exerciseName.contains("Plank", ignoreCase = true)
                         PriorLoggedSet(
                             setType = parseSetTypeLabel(set.setTypeLabel),
                             weightLbs = set.weightLbs,
                             repsOrSeconds = set.repsOrSeconds,
-                            isTimedSet = summary.isTimedCircuit,
+                            isTimedSet = inferredTimed,
                             loggedRir = set.rir,
                         )
                     },
@@ -181,6 +193,8 @@ object StrengthContinuityEngine {
      * @param nowEpochMillis Current UTC epoch timestamp in milliseconds.
      * @param nextStrengthFocus Optional persisted Coach next-lift cue for [template].
      * @param bodyNote Optional active 7-day cross-modal body note.
+     * @param acceptedSwap Optional Coach-proposed exercise swap accepted for this template.
+     * @param exerciseLibrary Exercise library used to resolve [acceptedSwap] targets.
      */
     fun evaluateTemplateStatus(
         template: WorkoutTemplate,
@@ -188,6 +202,8 @@ object StrengthContinuityEngine {
         nowEpochMillis: Long = System.currentTimeMillis(),
         nextStrengthFocus: NextStrengthFocusCue? = null,
         bodyNote: CrossModalBodyNote? = null,
+        acceptedSwap: ProposedStrengthSwap? = null,
+        exerciseLibrary: List<ExerciseDefinition> = StrengthSeedCatalog.defaultExercises(),
     ): TemplateContinuityStatus {
         val records = fromCompletedSummaries(completedSessions)
         val sameTemplate = records
@@ -206,6 +222,8 @@ object StrengthContinuityEngine {
             nowEpochMillis = nowEpochMillis,
             nextStrengthFocus = nextStrengthFocus,
             bodyNote = bodyNote,
+            acceptedSwap = acceptedSwap,
+            exerciseLibrary = exerciseLibrary,
         )
         val badgeLabel = buildStatusBadgeLabel(tier, daysSinceSame)
         val lastSummaryLine = buildStatusSummaryLine(template, sameTemplate, nextStrengthFocus)
@@ -229,6 +247,8 @@ object StrengthContinuityEngine {
      * @param nowEpochMillis Current UTC epoch timestamp in milliseconds.
      * @param nextStrengthFocus Optional persisted Coach cue for this template.
      * @param bodyNote Optional active 7-day cross-modal body note.
+     * @param acceptedSwap Optional Coach-proposed exercise swap accepted for this template.
+     * @param exerciseLibrary Exercise library used to resolve [acceptedSwap] targets.
      */
     fun buildTailoredPlan(
         template: WorkoutTemplate,
@@ -238,6 +258,8 @@ object StrengthContinuityEngine {
         nowEpochMillis: Long = System.currentTimeMillis(),
         nextStrengthFocus: NextStrengthFocusCue? = null,
         bodyNote: CrossModalBodyNote? = null,
+        acceptedSwap: ProposedStrengthSwap? = null,
+        exerciseLibrary: List<ExerciseDefinition> = StrengthSeedCatalog.defaultExercises(),
     ): TailoredWorkoutPlan = buildTailoredPlanFromRecords(
         template = template,
         records = fromCompletedSummaries(completedSessions),
@@ -246,11 +268,21 @@ object StrengthContinuityEngine {
         nowEpochMillis = nowEpochMillis,
         nextStrengthFocus = nextStrengthFocus,
         bodyNote = bodyNote,
+        acceptedSwap = acceptedSwap,
+        exerciseLibrary = exerciseLibrary,
     )
 
     /**
      * Generates all 4 readiness/time variants (`fresh`, `normal`, `sore`, `express30`) synchronously
      * for instant UI switching and optional single-call Gemini enhancement.
+     *
+     * @param template Source [WorkoutTemplate].
+     * @param completedSessions Completed workout summaries providing continuity history.
+     * @param nowEpochMillis Current UTC epoch timestamp in milliseconds.
+     * @param nextStrengthFocus Optional persisted Coach cue for this template.
+     * @param bodyNote Optional active 7-day cross-modal body note.
+     * @param acceptedSwap Optional Coach-proposed exercise swap accepted for this template.
+     * @param exerciseLibrary Exercise library used to resolve [acceptedSwap] targets.
      */
     fun buildAllTailoredVariants(
         template: WorkoutTemplate,
@@ -258,18 +290,24 @@ object StrengthContinuityEngine {
         nowEpochMillis: Long = System.currentTimeMillis(),
         nextStrengthFocus: NextStrengthFocusCue? = null,
         bodyNote: CrossModalBodyNote? = null,
+        acceptedSwap: ProposedStrengthSwap? = null,
+        exerciseLibrary: List<ExerciseDefinition> = StrengthSeedCatalog.defaultExercises(),
     ): Map<String, TailoredWorkoutPlan> = mapOf(
         TailoredVariantsBundle.KEY_FRESH to buildTailoredPlan(
-            template, completedSessions, LegsReadiness.FRESH, TimeBudget.FULL, nowEpochMillis, nextStrengthFocus, bodyNote,
+            template, completedSessions, LegsReadiness.FRESH, TimeBudget.FULL, nowEpochMillis,
+            nextStrengthFocus, bodyNote, acceptedSwap, exerciseLibrary,
         ),
         TailoredVariantsBundle.KEY_NORMAL to buildTailoredPlan(
-            template, completedSessions, LegsReadiness.NORMAL, TimeBudget.FULL, nowEpochMillis, nextStrengthFocus, bodyNote,
+            template, completedSessions, LegsReadiness.NORMAL, TimeBudget.FULL, nowEpochMillis,
+            nextStrengthFocus, bodyNote, acceptedSwap, exerciseLibrary,
         ),
         TailoredVariantsBundle.KEY_SORE to buildTailoredPlan(
-            template, completedSessions, LegsReadiness.SORE_PROTECT_RUN, TimeBudget.FULL, nowEpochMillis, nextStrengthFocus, bodyNote,
+            template, completedSessions, LegsReadiness.SORE_PROTECT_RUN, TimeBudget.FULL, nowEpochMillis,
+            nextStrengthFocus, bodyNote, acceptedSwap, exerciseLibrary,
         ),
         TailoredVariantsBundle.KEY_EXPRESS_30M to buildTailoredPlan(
-            template, completedSessions, LegsReadiness.NORMAL, TimeBudget.EXPRESS_30M, nowEpochMillis, nextStrengthFocus, bodyNote,
+            template, completedSessions, LegsReadiness.NORMAL, TimeBudget.EXPRESS_30M, nowEpochMillis,
+            nextStrengthFocus, bodyNote, acceptedSwap, exerciseLibrary,
         ),
     )
 
@@ -280,16 +318,23 @@ object StrengthContinuityEngine {
      *
      * @param template Target master [WorkoutTemplate].
      * @param priorSameTemplateRecord Latest completed [PriorSessionRecord] for `template.templateId`, or `null`.
+     * @param allowProgression `true` to apply RIR-gated `+2.5 lb` progression; `false` to clone raw last loads.
      */
     fun buildInitialPrescribedSetsForTemplate(
         template: WorkoutTemplate,
         priorSameTemplateRecord: PriorSessionRecord?,
+        allowProgression: Boolean = true,
     ): List<List<PrescribedSetSpec>> {
         if (priorSameTemplateRecord == null) {
             return template.slots.map { slot -> buildFreshTemplateDefaultSets(slot) }
         }
         return template.slots.map { slot ->
             val priorExercise = findMatchingPriorExercise(slot, priorSameTemplateRecord)
+            val effectiveWorkSeconds = if (template.isTimedCircuit && slot.targetRepsOrSeconds == template.workSeconds) {
+                template.workSeconds
+            } else {
+                templateDefaultSeconds(slot)
+            }
             prescribeSlotSets(
                 slot = slot,
                 slotIndex = 0,
@@ -297,7 +342,8 @@ object StrengthContinuityEngine {
                 layoffTier = LayoffTier.NORMAL_1_10D,
                 legsReadiness = LegsReadiness.NORMAL,
                 timeBudget = TimeBudget.FULL,
-                workSecondsOverride = template.workSeconds,
+                workSecondsOverride = effectiveWorkSeconds,
+                allowProgression = allowProgression,
             )
         }
     }
@@ -326,7 +372,11 @@ object StrengthContinuityEngine {
             ?: prescribedSets.firstOrNull { it.setType != SetType.WARMUP }
             ?: firstSet
         if (focusSet.weightLbs <= 0.0) {
-            return "BW × ${focusSet.repsOrSeconds} (${prescribedSets.size} sets)"
+            return if (isAssistedMovement) {
+                "0 lb assist × ${focusSet.repsOrSeconds}"
+            } else {
+                "BW × ${focusSet.repsOrSeconds} (${prescribedSets.size} sets)"
+            }
         }
         val targetLabel = "${StrengthMetrics.formatWeightLabel(focusSet.weightLbs)} lb × ${focusSet.repsOrSeconds}"
         if (previousTopWeightLbs == null || previousTopWeightLbs <= 0.0 ||
@@ -352,6 +402,8 @@ object StrengthContinuityEngine {
         nowEpochMillis: Long,
         nextStrengthFocus: NextStrengthFocusCue?,
         bodyNote: CrossModalBodyNote?,
+        acceptedSwap: ProposedStrengthSwap?,
+        exerciseLibrary: List<ExerciseDefinition>,
     ): TailoredWorkoutPlan {
         val sameTemplate = records
             .filter { it.sourceTemplateId == template.templateId }
@@ -366,11 +418,25 @@ object StrengthContinuityEngine {
         } else {
             null
         }
-        val exerciseDiffs = template.slots.mapIndexed { slotIndex, slot ->
-            val priorExercise = sameTemplate?.let { rec -> findMatchingPriorExercise(slot, rec) }
+        var appliedSwapSummary: String? = null
+        val exerciseDiffs = template.slots.mapIndexed { slotIndex, rawSlot ->
+            val swapResult = resolveSlotSwap(rawSlot, template, acceptedSwap, exerciseLibrary)
+            val effectiveSlot = swapResult.effectiveSlot
+            val swappedFrom = swapResult.swappedFromName
+            if (swappedFrom != null) {
+                appliedSwapSummary = "$swappedFrom → ${effectiveSlot.exerciseName}"
+            }
+            val priorExercise = when {
+                swappedFrom != null -> sameTemplate?.let { rec -> findMatchingPriorExercise(effectiveSlot, rec) }
+                    ?: findLatestPriorExerciseAcrossRecords(effectiveSlot, records)
+                else -> sameTemplate?.let { rec -> findMatchingPriorExercise(effectiveSlot, rec) }
+            }
             buildExerciseDiff(
                 slotIndex = slotIndex,
-                slot = slot,
+                slot = effectiveSlot,
+                baselineSetCount = rawSlot.targetSets.coerceAtLeast(1),
+                templateWorkSeconds = template.workSeconds,
+                swappedFromExerciseName = swappedFrom,
                 priorExercise = priorExercise,
                 layoffTier = layoffTier,
                 legsReadiness = legsReadiness,
@@ -386,7 +452,7 @@ object StrengthContinuityEngine {
             layoffTier = layoffTier,
             daysSinceSameTemplate = daysSinceSame,
             contextPillText = buildContextPillText(template, layoffTier, daysSinceSame, timeBudget),
-            rationale = buildRationale(layoffTier, legsReadiness, timeBudget, nextStrengthFocus, activeNote),
+            rationale = buildRationale(layoffTier, legsReadiness, timeBudget, nextStrengthFocus, activeNote, appliedSwapSummary),
             focusBadge = buildFocusBadge(layoffTier, legsReadiness, timeBudget),
             legsReadiness = legsReadiness,
             timeBudget = timeBudget,
@@ -402,6 +468,9 @@ object StrengthContinuityEngine {
     private fun buildExerciseDiff(
         slotIndex: Int,
         slot: TemplateExerciseSlot,
+        baselineSetCount: Int,
+        templateWorkSeconds: Int,
+        swappedFromExerciseName: String?,
         priorExercise: PriorSessionExercise?,
         layoffTier: LayoffTier,
         legsReadiness: LegsReadiness,
@@ -410,6 +479,12 @@ object StrengthContinuityEngine {
     ): TailoredExerciseDiff {
         val assisted = isAssistedMovement(slot.exerciseId, slot.exerciseName)
         val priorTop = resolvePriorTopWeight(priorExercise)
+        val isMainCircuitStation = circuitSpec != null && slot.targetRepsOrSeconds == templateWorkSeconds
+        val effectiveWorkSeconds = if (isMainCircuitStation) {
+            circuitSpec!!.prescribedWorkSeconds
+        } else {
+            templateDefaultSeconds(slot)
+        }
         val prescribedSets = prescribeSlotSets(
             slot = slot,
             slotIndex = slotIndex,
@@ -417,10 +492,11 @@ object StrengthContinuityEngine {
             layoffTier = layoffTier,
             legsReadiness = legsReadiness,
             timeBudget = timeBudget,
-            workSecondsOverride = circuitSpec?.prescribedWorkSeconds ?: templateDefaultSeconds(slot),
+            workSecondsOverride = effectiveWorkSeconds,
+            allowProgression = true,
         )
-        val summary = if (circuitSpec != null && slot.isTimed && prescribedSets.firstOrNull()?.weightLbs == 0.0) {
-            "${circuitSpec.prescribedWorkSeconds}s × ${circuitSpec.prescribedRounds} rounds"
+        val summary = if (isMainCircuitStation && slot.isTimed && prescribedSets.firstOrNull()?.weightLbs == 0.0) {
+            "${effectiveWorkSeconds}s × ${prescribedSets.size} rounds"
         } else {
             formatExerciseDiffSummary(priorTop, prescribedSets, assisted)
         }
@@ -433,6 +509,8 @@ object StrengthContinuityEngine {
             previousTopWeightLbs = priorTop,
             prescribedSets = prescribedSets,
             summaryBeforeAfter = summary,
+            previousSetCount = baselineSetCount,
+            swappedFromExerciseName = swappedFromExerciseName,
         )
     }
 
@@ -447,14 +525,22 @@ object StrengthContinuityEngine {
         legsReadiness: LegsReadiness,
         timeBudget: TimeBudget,
         workSecondsOverride: Int,
+        allowProgression: Boolean,
     ): List<PrescribedSetSpec> {
         if (slot.isTimed) {
-            return buildTimedSlotSets(slot, priorExercise, timeBudget, workSecondsOverride)
+            return buildTimedSlotSets(slot, priorExercise, layoffTier, timeBudget, workSecondsOverride)
         }
         val baseCount = resolvePrescribedSetCount(slot, slotIndex, layoffTier, legsReadiness, timeBudget)
         val assisted = isAssistedMovement(slot.exerciseId, slot.exerciseName)
         val priorTopSet = findPriorTopSet(priorExercise)
-        val topWeight = computePrescribedTopWeight(slot, priorTopSet, layoffTier, legsReadiness, assisted)
+        val topWeight = computePrescribedTopWeight(
+            slot = slot,
+            priorTopSet = priorTopSet,
+            layoffTier = layoffTier,
+            legsReadiness = legsReadiness,
+            assisted = assisted,
+            allowProgression = allowProgression,
+        )
         val warmupWeight = if (topWeight > 0.0) roundToTwoPointFive(topWeight * WARMUP_LOAD_RATIO) else 0.0
         val workingBackoffWeight = computeWorkingBackoffWeight(
             slot = slot,
@@ -463,6 +549,7 @@ object StrengthContinuityEngine {
             layoffTier = layoffTier,
             legsReadiness = legsReadiness,
             assisted = assisted,
+            allowProgression = allowProgression,
         )
         val targetRir = resolveTargetRir(layoffTier, legsReadiness, slot.movementPattern)
         val reps = slot.targetRepsOrSeconds.coerceAtLeast(1)
@@ -510,11 +597,13 @@ object StrengthContinuityEngine {
     private fun buildTimedSlotSets(
         slot: TemplateExerciseSlot,
         priorExercise: PriorSessionExercise?,
+        layoffTier: LayoffTier,
         timeBudget: TimeBudget,
         workSecondsOverride: Int,
     ): List<PrescribedSetSpec> {
         val baseCount = slot.targetSets.coerceAtLeast(1)
-        val count = if (timeBudget == TimeBudget.EXPRESS_30M) (baseCount - 1).coerceAtLeast(1) else baseCount
+        val shouldReduceSet = timeBudget == TimeBudget.EXPRESS_30M || layoffTier == LayoffTier.RAMP_BACK_21D_PLUS
+        val count = if (shouldReduceSet) (baseCount - 1).coerceAtLeast(1) else baseCount
         val weight = priorExercise?.sets?.firstOrNull()?.weightLbs ?: slot.defaultWeightLbs
         val seconds = if (workSecondsOverride > 0) workSecondsOverride else slot.targetRepsOrSeconds.coerceAtLeast(1)
         return (1..count).map { setNum ->
@@ -539,12 +628,19 @@ object StrengthContinuityEngine {
         layoffTier: LayoffTier,
         legsReadiness: LegsReadiness,
         assisted: Boolean,
+        allowProgression: Boolean,
     ): Double {
         val baseWeight = priorTopSet?.weightLbs ?: slot.defaultWeightLbs
-        if (baseWeight <= 0.0) return 0.0
         if (assisted) {
-            return computeAssistedWeight(baseWeight, priorTopSet?.loggedRir, layoffTier, legsReadiness)
+            return computeAssistedWeight(
+                baseCounterweight = baseWeight,
+                priorRir = priorTopSet?.loggedRir,
+                layoffTier = layoffTier,
+                legsReadiness = legsReadiness,
+                allowProgression = allowProgression,
+            )
         }
+        if (baseWeight <= 0.0) return 0.0
         val layoffFactor = when (layoffTier) {
             LayoffTier.NORMAL_1_10D -> 1.0
             LayoffTier.RE_ENTRY_11_20D -> RE_ENTRY_LOAD_FACTOR
@@ -558,7 +654,8 @@ object StrengthContinuityEngine {
         if (layoffFactor < 1.0 || sorenessFactor < 1.0) {
             return roundToTwoPointFive(baseWeight * layoffFactor * sorenessFactor)
         }
-        val earnedProgression = priorTopSet?.loggedRir != null &&
+        val earnedProgression = allowProgression &&
+            priorTopSet?.loggedRir != null &&
             priorTopSet.loggedRir >= MIN_PROGRESSION_RIR &&
             (legsReadiness == LegsReadiness.FRESH || legsReadiness == LegsReadiness.NORMAL)
         val raw = if (earnedProgression) baseWeight + PROGRESSION_STEP_LBS else baseWeight
@@ -573,6 +670,7 @@ object StrengthContinuityEngine {
         priorRir: Int?,
         layoffTier: LayoffTier,
         legsReadiness: LegsReadiness,
+        allowProgression: Boolean,
     ): Double {
         val deloadBonus = when (layoffTier) {
             LayoffTier.NORMAL_1_10D -> 0.0
@@ -580,7 +678,10 @@ object StrengthContinuityEngine {
             LayoffTier.RAMP_BACK_21D_PLUS -> ASSISTED_RAMP_BACK_COUNTERWEIGHT_LBS
         }
         if (deloadBonus > 0.0) return roundToTwoPointFive(baseCounterweight + deloadBonus)
-        val earnedProgression = priorRir != null && priorRir >= MIN_PROGRESSION_RIR &&
+        if (baseCounterweight <= 0.0) return 0.0
+        val earnedProgression = allowProgression &&
+            priorRir != null &&
+            priorRir >= MIN_PROGRESSION_RIR &&
             legsReadiness != LegsReadiness.SORE_PROTECT_RUN
         val next = if (earnedProgression) (baseCounterweight - PROGRESSION_STEP_LBS).coerceAtLeast(0.0) else baseCounterweight
         return roundToTwoPointFive(next)
@@ -596,14 +697,19 @@ object StrengthContinuityEngine {
         layoffTier: LayoffTier,
         legsReadiness: LegsReadiness,
         assisted: Boolean,
+        allowProgression: Boolean,
     ): Double {
+        if (!slot.includeTopSet) return topWeight
         val priorWorking = priorExercise?.sets?.firstOrNull { it.setType == SetType.WORKING }
-        if (priorWorking == null) {
-            if (!slot.includeTopSet) return topWeight
-            return if (assisted) topWeight else roundToTwoPointFive(topWeight * BACKOFF_DEFAULT_RATIO)
-        }
+            ?: return if (assisted) topWeight else roundToTwoPointFive(topWeight * BACKOFF_DEFAULT_RATIO)
         if (assisted) {
-            return computeAssistedWeight(priorWorking.weightLbs, priorWorking.loggedRir, layoffTier, legsReadiness)
+            return computeAssistedWeight(
+                baseCounterweight = priorWorking.weightLbs,
+                priorRir = priorWorking.loggedRir,
+                layoffTier = layoffTier,
+                legsReadiness = legsReadiness,
+                allowProgression = allowProgression,
+            )
         }
         val layoffFactor = when (layoffTier) {
             LayoffTier.NORMAL_1_10D -> 1.0
@@ -615,7 +721,15 @@ object StrengthContinuityEngine {
         } else {
             1.0
         }
-        return roundToTwoPointFive(priorWorking.weightLbs * layoffFactor * sorenessFactor)
+        if (layoffFactor < 1.0 || sorenessFactor < 1.0) {
+            return roundToTwoPointFive(priorWorking.weightLbs * layoffFactor * sorenessFactor)
+        }
+        val earnedProgression = allowProgression &&
+            priorWorking.loggedRir != null &&
+            priorWorking.loggedRir >= MIN_PROGRESSION_RIR &&
+            legsReadiness != LegsReadiness.SORE_PROTECT_RUN
+        val raw = if (earnedProgression) priorWorking.weightLbs + PROGRESSION_STEP_LBS else priorWorking.weightLbs
+        return roundToTwoPointFive(raw)
     }
 
     /**
@@ -815,24 +929,50 @@ object StrengthContinuityEngine {
         else -> "Tailored"
     }
 
+    /**
+     * Explains active layoff, soreness, time-budget, Coach swap, and body-note tailoring modifiers.
+     *
+     * @param tier Evaluated [LayoffTier].
+     * @param legsReadiness Selected [LegsReadiness].
+     * @param timeBudget Selected [TimeBudget].
+     * @param nextStrengthFocus Optional persisted Coach next-lift cue.
+     * @param activeBodyNote Optional unexpired 7-day cross-modal body note.
+     * @param appliedSwapSummary Optional `"From → To"` description of an applied Coach swap.
+     */
     private fun buildRationale(
         tier: LayoffTier,
         legsReadiness: LegsReadiness,
         timeBudget: TimeBudget,
         nextStrengthFocus: NextStrengthFocusCue?,
         activeBodyNote: CrossModalBodyNote?,
+        appliedSwapSummary: String? = null,
     ): String {
         val parts = mutableListOf<String>()
-        when (tier) {
-            LayoffTier.NORMAL_1_10D -> parts.add("Normal continuity loads anchored to your last same-template session.")
-            LayoffTier.RE_ENTRY_11_20D -> parts.add("11–20d gap detected: trimmed ~7.5% at 🎯 RIR 3 to avoid delayed soreness spikes.")
-            LayoffTier.RAMP_BACK_21D_PLUS -> parts.add("21d+ gap detected: trimmed ~12.5% and -1 working set at 🎯 RIR 3 for smooth re-entry.")
-        }
-        if (legsReadiness == LegsReadiness.SORE_PROTECT_RUN) {
-            parts.add("Lower-body volume/load scaled down to protect upcoming Zone 2 runs.")
+        when {
+            tier == LayoffTier.RE_ENTRY_11_20D && legsReadiness == LegsReadiness.SORE_PROTECT_RUN -> {
+                parts.add("Re-entry + Sore load protection (~-$COMBINED_REENTRY_SORE_TRIM_PERCENT% lower-body load, -1 set at 🎯 RIR 3) to safeguard Zone 2 runs.")
+            }
+            tier == LayoffTier.RAMP_BACK_21D_PLUS && legsReadiness == LegsReadiness.SORE_PROTECT_RUN -> {
+                parts.add("Ramp-back + Sore load protection (~-$COMBINED_RAMP_BACK_SORE_TRIM_PERCENT% lower-body load, -2 sets at 🎯 RIR 3) to safeguard Zone 2 runs.")
+            }
+            tier == LayoffTier.NORMAL_1_10D && legsReadiness == LegsReadiness.SORE_PROTECT_RUN -> {
+                parts.add("Normal upper-body loads; lower-body volume/load (-10%) scaled down to protect upcoming Zone 2 runs.")
+            }
+            tier == LayoffTier.NORMAL_1_10D -> {
+                parts.add("Normal continuity loads anchored to your last same-template session.")
+            }
+            tier == LayoffTier.RE_ENTRY_11_20D -> {
+                parts.add("11–20d gap detected: trimmed ~7.5% at 🎯 RIR 3 to avoid delayed soreness spikes.")
+            }
+            tier == LayoffTier.RAMP_BACK_21D_PLUS -> {
+                parts.add("21d+ gap detected: trimmed ~12.5% and -1 working set at 🎯 RIR 3 for smooth re-entry.")
+            }
         }
         if (timeBudget == TimeBudget.EXPRESS_30M) {
             parts.add("Condensed for a ~30-minute express finish.")
+        }
+        if (appliedSwapSummary != null) {
+            parts.add("Coach swap applied: $appliedSwapSummary.")
         }
         if (activeBodyNote != null) {
             parts.add("Body note: ${activeBodyNote.note}")
@@ -842,6 +982,121 @@ object StrengthContinuityEngine {
         }
         return parts.joinToString(" ")
     }
+
+    /**
+     * Result of checking whether an accepted Coach exercise swap replaces a template slot.
+     *
+     * @property effectiveSlot Substituted [TemplateExerciseSlot] (or original slot if unmatched).
+     * @property swappedFromName Original exercise name when swapped, or `null` when unchanged.
+     */
+    private data class SlotSwapResolution(
+        val effectiveSlot: TemplateExerciseSlot,
+        val swappedFromName: String?,
+    )
+
+    /**
+     * Substitutes [acceptedSwap] into [slot] when template and source exercise match.
+     *
+     * @param slot Candidate template slot.
+     * @param template Parent [WorkoutTemplate].
+     * @param acceptedSwap Optional accepted Coach [ProposedStrengthSwap].
+     * @param exerciseLibrary Available [ExerciseDefinition] catalog for resolving the target exercise.
+     */
+    private fun resolveSlotSwap(
+        slot: TemplateExerciseSlot,
+        template: WorkoutTemplate,
+        acceptedSwap: ProposedStrengthSwap?,
+        exerciseLibrary: List<ExerciseDefinition>,
+    ): SlotSwapResolution {
+        if (acceptedSwap == null || acceptedSwap.toExerciseId.isBlank()) {
+            return SlotSwapResolution(slot, null)
+        }
+        val normalizedSwapTemplate = CoachingCueKeys.normalizeTemplateId(acceptedSwap.templateId)
+        val normalizedTemplate = CoachingCueKeys.normalizeTemplateId(template.templateId)
+        if (normalizedSwapTemplate.isNotEmpty() && normalizedSwapTemplate != normalizedTemplate) {
+            return SlotSwapResolution(slot, null)
+        }
+        val fromSlug = normalizeExerciseSlug(acceptedSwap.fromExerciseId)
+        val matchesFrom = slot.exerciseId.equals(acceptedSwap.fromExerciseId.trim(), ignoreCase = true) ||
+            (fromSlug.isNotEmpty() && (normalizeExerciseSlug(slot.exerciseId) == fromSlug ||
+                normalizeExerciseSlug(slot.exerciseName) == fromSlug))
+        if (!matchesFrom) {
+            return SlotSwapResolution(slot, null)
+        }
+        val toSlug = normalizeExerciseSlug(acceptedSwap.toExerciseId)
+        val resolvedExercise = exerciseLibrary.firstOrNull { ex ->
+            ex.exerciseId.equals(acceptedSwap.toExerciseId.trim(), ignoreCase = true) ||
+                (toSlug.isNotEmpty() && (normalizeExerciseSlug(ex.exerciseId) == toSlug ||
+                    normalizeExerciseSlug(ex.name) == toSlug))
+        } ?: ExerciseDefinition(
+            exerciseId = toSlug.ifEmpty { acceptedSwap.toExerciseId.trim() },
+            name = formatExerciseSlugAsTitle(acceptedSwap.toExerciseId),
+            movementPattern = slot.movementPattern,
+            isTimedDefault = slot.isTimed,
+        )
+        if (resolvedExercise.exerciseId == slot.exerciseId) {
+            return SlotSwapResolution(slot, null)
+        }
+        val targetTimed = if (template.isTimedCircuit) slot.isTimed else resolvedExercise.isTimedDefault
+        val nextRepsOrSeconds = when {
+            slot.isTimed == targetTimed -> slot.targetRepsOrSeconds
+            targetTimed -> if (template.workSeconds > 0) template.workSeconds else DEFAULT_SWAPPED_TIMED_SECONDS
+            else -> DEFAULT_SWAPPED_REPS
+        }
+        val seedDefaultWeight = StrengthSeedCatalog.defaultTemplates()
+            .asSequence()
+            .flatMap { it.slots.asSequence() }
+            .firstOrNull { it.exerciseId == resolvedExercise.exerciseId }
+            ?.defaultWeightLbs
+        val nextDefaultWeight = seedDefaultWeight ?: if (slot.isTimed != targetTimed) 0.0 else slot.defaultWeightLbs
+        val substitutedSlot = slot.copy(
+            exerciseId = resolvedExercise.exerciseId,
+            exerciseName = resolvedExercise.name,
+            movementPattern = resolvedExercise.movementPattern,
+            targetRepsOrSeconds = nextRepsOrSeconds,
+            defaultWeightLbs = nextDefaultWeight,
+            isTimed = targetTimed,
+        )
+        return SlotSwapResolution(substitutedSlot, slot.exerciseName)
+    }
+
+    /**
+     * Searches all prior completed sessions newest-first for history matching [slot].
+     *
+     * @param slot Target [TemplateExerciseSlot] to look up.
+     * @param records Historical [PriorSessionRecord] list across all templates.
+     */
+    private fun findLatestPriorExerciseAcrossRecords(
+        slot: TemplateExerciseSlot,
+        records: List<PriorSessionRecord>,
+    ): PriorSessionExercise? = records
+        .sortedByDescending(PriorSessionRecord::completedAtEpochMillis)
+        .firstNotNullOfOrNull { record -> findMatchingPriorExercise(slot, record) }
+
+    /**
+     * Normalizes an exercise identifier or name into a lowercase underscore slug.
+     *
+     * @param raw Raw exercise ID or display name.
+     */
+    private fun normalizeExerciseSlug(raw: String): String = raw.trim()
+        .lowercase()
+        .replace(Regex("[^a-z0-9]+"), "_")
+        .trim('_')
+
+    /**
+     * Formats an exercise slug into a Title Case fallback display name.
+     *
+     * @param raw Raw exercise slug or identifier.
+     */
+    private fun formatExerciseSlugAsTitle(raw: String): String = raw.trim()
+        .replace('_', ' ')
+        .replace('-', ' ')
+        .split(Regex("\\s+"))
+        .filter { it.isNotEmpty() }
+        .joinToString(" ") { word ->
+            word.lowercase().replaceFirstChar { ch -> ch.titlecase() }
+        }
+        .ifEmpty { raw.trim() }
 
     private fun parseMovementPatternLabel(label: String): MovementPattern {
         val trimmed = label.trim()

@@ -1,14 +1,17 @@
 package com.ravi.fit.ui.strength
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -20,6 +23,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +53,7 @@ import com.ravi.fit.domain.strength.StrengthMetrics
 import com.ravi.fit.ui.theme.FitTheme
 import com.ravi.fit.ui.theme.FitThemeTokens
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Outer padding inside the scrollable body of [ActiveStrengthScreen]. */
 private val ScreenPadding = 16.dp
@@ -87,6 +94,9 @@ private val TailorButtonVerticalPadding = 4.dp
 /** Corner radius for the collapsed `"🎯 ..."` focus pill in the sticky top bar. */
 private val FocusPillCornerRadius = 10.dp
 
+/** Extra horizontal separation between `"✨ Tailor"` and `"Finish"` to prevent mis-taps. */
+private val TailorFinishExtraSpacing = 4.dp
+
 private const val FULL_WEIGHT = 1f
 private const val SINGLE_LINE = 1
 private const val MILLIS_PER_SECOND = 1_000L
@@ -118,49 +128,59 @@ fun ActiveStrengthScreen(
     val anySetCompleted = session.exerciseGroups.any { group ->
         group.sets.any { set -> set.isCompleted }
     }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .testTag("active_workout_screen"),
     ) {
-        ActiveWorkoutStickyTopBar(
-            title = session.title,
-            elapsedSeconds = elapsedSeconds,
-            focusBadge = session.sessionFocusBadge,
-            showCollapsedFocusBadge = anySetCompleted,
-            onBack = onBack,
-            onOpenTailor = { callbacks.onOpenTailorSheet(session.sourceTemplateId, true) },
-            onFinish = callbacks.onRequestFinish,
-        )
-        HorizontalDivider()
-        if (viewState.restTimer.isRunning) {
-            ActiveRestTimerBanner(
-                restTimer = viewState.restTimer,
-                onAddTimerSeconds = callbacks.onAddTimerSeconds,
-                onSkipTimer = callbacks.onSkipTimer,
-                modifier = Modifier.padding(horizontal = ScreenPadding, vertical = StickyTimerVerticalPadding),
+        Column(modifier = Modifier.fillMaxSize()) {
+            ActiveWorkoutStickyTopBar(
+                title = session.title,
+                elapsedSeconds = elapsedSeconds,
+                focusBadge = session.sessionFocusBadge,
+                showCollapsedFocusBadge = anySetCompleted,
+                onBack = onBack,
+                onOpenTailor = { callbacks.onOpenTailorSheet(session.sourceTemplateId, true) },
+                onFinish = callbacks.onRequestFinish,
             )
             HorizontalDivider()
+            if (viewState.restTimer.isRunning) {
+                ActiveRestTimerBanner(
+                    restTimer = viewState.restTimer,
+                    onAddTimerSeconds = callbacks.onAddTimerSeconds,
+                    onSkipTimer = callbacks.onSkipTimer,
+                    modifier = Modifier.padding(horizontal = ScreenPadding, vertical = StickyTimerVerticalPadding),
+                )
+                HorizontalDivider()
+            }
+            Column(
+                modifier = Modifier
+                    .weight(FULL_WEIGHT)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .padding(ScreenPadding),
+            ) {
+                ActiveStrengthWorkoutCard(
+                    session = session,
+                    restTimer = viewState.restTimer,
+                    availableExercises = viewState.exercises,
+                    showFinishTemplatePrompt = viewState.showFinishTemplatePrompt,
+                    callbacks = callbacks,
+                    circuitPlayer = viewState.circuitPlayer,
+                    showInlineRestBanner = false,
+                )
+            }
         }
-        Column(
+        SnackbarHost(
+            hostState = snackbarHostState,
             modifier = Modifier
-                .weight(FULL_WEIGHT)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .imePadding()
+                .align(Alignment.BottomCenter)
                 .padding(ScreenPadding),
-        ) {
-            ActiveStrengthWorkoutCard(
-                session = session,
-                restTimer = viewState.restTimer,
-                availableExercises = viewState.exercises,
-                showFinishTemplatePrompt = viewState.showFinishTemplatePrompt,
-                callbacks = callbacks,
-                circuitPlayer = viewState.circuitPlayer,
-                showInlineRestBanner = false,
-            )
-        }
+        )
     }
 
     if (viewState.tailorSheet.isOpen && viewState.tailorSheet.isApplyToActiveSession) {
@@ -170,8 +190,13 @@ fun ActiveStrengthScreen(
             onSelectLegs = callbacks.onSelectTailorLegs,
             onSelectTime = callbacks.onSelectTailorTime,
             onNudgeWeight = callbacks.onNudgeTailorWeight,
-            onConfirmTailored = callbacks.onConfirmTailoredWorkout,
-            onStartRawTemplate = callbacks.onStartTemplate,
+            onConfirmTailored = {
+                callbacks.onConfirmTailoredWorkout()
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Updated remaining sets")
+                }
+            },
+            onStartRawTemplate = callbacks.onStartRawTemplate,
         )
     }
 }
@@ -248,6 +273,7 @@ private fun ActiveWorkoutStickyTopBar(
             ) {
                 Text(text = "✨ Tailor", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE)
             }
+            Spacer(modifier = Modifier.width(TailorFinishExtraSpacing))
             Button(
                 onClick = onFinish,
                 modifier = Modifier
@@ -261,21 +287,27 @@ private fun ActiveWorkoutStickyTopBar(
 }
 
 /**
- * Compact Cobalt pill displaying the active session focus badge in the top bar once Set 1 is done.
+ * Compact semantic pill displaying the active session focus badge in the top bar once Set 1 is
+ * completed: Amber (`"▲ ..."`) for Re-entry/Ramp-back tiers, Cobalt (`"🎯 ..."`) otherwise.
  *
  * @param focusBadge Short focus tag (e.g., `"Re-entry"` or `"Express 30m"`).
  */
 @Composable
 private fun CollapsedFocusChip(focusBadge: String) {
     val semantics = FitThemeTokens.semanticColors
+    val isLayoffBadge = focusBadge.contains("Re-entry", ignoreCase = true) ||
+        focusBadge.contains("Ramp", ignoreCase = true)
+    val containerColor = if (isLayoffBadge) semantics.cautionContainer else semantics.coachContainer
+    val contentColor = if (isLayoffBadge) semantics.onCautionContainer else semantics.onCoachContainer
+    val prefix = if (isLayoffBadge) "▲" else "🎯"
     Surface(
         shape = RoundedCornerShape(FocusPillCornerRadius),
-        color = semantics.coachContainer,
-        contentColor = semantics.onCoachContainer,
+        color = containerColor,
+        contentColor = contentColor,
         modifier = Modifier.testTag("active_collapsed_focus_chip"),
     ) {
         Text(
-            text = "🎯 $focusBadge",
+            text = "$prefix $focusBadge",
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
             maxLines = SINGLE_LINE,

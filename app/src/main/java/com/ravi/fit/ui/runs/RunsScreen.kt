@@ -77,6 +77,12 @@ private val ToggleHorizontalPadding = 10.dp
 /** Vertical padding inside header stage toggle buttons. */
 private val ToggleVerticalPadding = 10.dp
 
+/** Compact horizontal padding inside the pre-run briefing cap pill. */
+private val CapPillHorizontalPadding = 8.dp
+
+/** Compact vertical padding inside the pre-run briefing cap pill. */
+private val CapPillVerticalPadding = 2.dp
+
 /** Corner radius for tag and deload status pills. */
 private val PillCornerRadius = 16.dp
 
@@ -300,6 +306,7 @@ fun RunsScreen(
             NrcLaunchpadCard(
                 onLaunchNrc = onLaunchNrc,
                 preRunBriefing = preRunBriefing,
+                zone2CeilingBpm = settings.zone2CeilingBpm,
             )
             SyncedFitbitRunsSection(
                 runsUiState = runsUiState,
@@ -794,11 +801,13 @@ private fun formatFitbitSyncDetail(healthPermissions: HealthPermissionState): St
  *
  * @param onLaunchNrc Callback invoked when `"Open NRC"` is pressed.
  * @param preRunBriefing Optional reconciled [PreRunBriefing] surfaced as a compact 1-line cap & cue strip.
+ * @param zone2CeilingBpm Configured Zone 2 ceiling BPM used to color buffered caps semantically.
  */
 @Composable
 private fun NrcLaunchpadCard(
     onLaunchNrc: () -> Unit,
     preRunBriefing: PreRunBriefing? = null,
+    zone2CeilingBpm: Int = Int.MAX_VALUE,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -826,13 +835,9 @@ private fun NrcLaunchpadCard(
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
                 if (preRunBriefing != null) {
-                    Text(
-                        text = "Cap ≤ ${preRunBriefing.wholeRunCapBpm} BPM • ${preRunBriefing.openingPaceChip}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = FitThemeTokens.semanticColors.coachAccent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("runs_pre_run_briefing_strip"),
+                    RunsPreRunBriefingStrip(
+                        preRunBriefing = preRunBriefing,
+                        zone2CeilingBpm = zone2CeilingBpm,
                     )
                 }
             }
@@ -850,6 +855,54 @@ private fun NrcLaunchpadCard(
                 Text(text = "Open NRC")
             }
         }
+    }
+}
+
+/**
+ * Compact 1-line pre-run briefing strip pairing a semantically colored HR cap pill with the
+ * opening Km 1–2 pace guidance inside [NrcLaunchpadCard].
+ *
+ * @param preRunBriefing Reconciled [PreRunBriefing] supplying cap BPM and opening pace chip.
+ * @param zone2CeilingBpm Configured Zone 2 ceiling BPM for semantic caution coloring.
+ */
+@Composable
+private fun RunsPreRunBriefingStrip(
+    preRunBriefing: PreRunBriefing,
+    zone2CeilingBpm: Int,
+) {
+    val semantic = FitThemeTokens.semanticColors
+    val (capContainer, capContent) = when {
+        preRunBriefing.isPeakSoreness -> semantic.alertContainer to semantic.onAlertContainer
+        preRunBriefing.wholeRunCapBpm < zone2CeilingBpm -> semantic.cautionContainer to semantic.onCautionContainer
+        else -> semantic.zoneContainer to semantic.onZoneContainer
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(CompactSpacing),
+        modifier = Modifier.testTag("runs_pre_run_briefing_strip"),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(PillCornerRadius),
+            color = capContainer,
+            contentColor = capContent,
+        ) {
+            Text(
+                text = "Cap ≤ ${preRunBriefing.wholeRunCapBpm} BPM",
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                modifier = Modifier.padding(
+                    horizontal = CapPillHorizontalPadding,
+                    vertical = CapPillVerticalPadding,
+                ),
+            )
+        }
+        Text(
+            text = preRunBriefing.openingPaceChip,
+            style = MaterialTheme.typography.labelSmall,
+            color = semantic.coachAccent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

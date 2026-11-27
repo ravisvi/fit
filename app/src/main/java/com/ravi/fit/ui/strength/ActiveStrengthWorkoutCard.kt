@@ -63,6 +63,7 @@ import com.ravi.fit.domain.strength.LoggedStrengthSet
 import com.ravi.fit.domain.strength.MovementPattern
 import com.ravi.fit.domain.strength.RestTimerState
 import com.ravi.fit.domain.strength.SetType
+import com.ravi.fit.domain.strength.StrengthContinuityEngine
 import com.ravi.fit.domain.strength.StrengthMetrics
 import com.ravi.fit.domain.strength.TimeBudget
 import com.ravi.fit.ui.theme.FitTheme
@@ -222,6 +223,7 @@ private const val PREVIEW_BACKOFF_ONE_RM_LBS = 209.0
  * @property onDiscardSession Discards the in-progress workout session without saving to history.
  * @property onSelectCompletedSessionForCoach Focuses a completed `sessionId` inside the Strength AI Coach.
  * @property onStartSafeDefaultTemplate Starts a protective re-entry/ramp-back session or normal template.
+ * @property onStartRawTemplate Starts a raw session with exact prior loads without progression or tailoring.
  * @property onOpenTailorSheet Opens `TailorWorkoutSheet` for `(templateId, applyToActiveSession)`.
  * @property onCloseTailorSheet Closes `TailorWorkoutSheet` without modifying template or session.
  * @property onSelectTailorLegs Selects [LegsReadiness] inside `TailorWorkoutSheet`.
@@ -260,6 +262,7 @@ data class StrengthLoggerCallbacks(
     val onDiscardSession: () -> Unit = {},
     val onSelectCompletedSessionForCoach: (String) -> Unit = {},
     val onStartSafeDefaultTemplate: (String) -> Unit = {},
+    val onStartRawTemplate: (String) -> Unit = {},
     val onOpenTailorSheet: (String, Boolean) -> Unit = { _, _ -> },
     val onCloseTailorSheet: () -> Unit = {},
     val onSelectTailorLegs: (LegsReadiness) -> Unit = {},
@@ -823,10 +826,11 @@ private fun EquivalentSwapPicker(
  */
 @Composable
 private fun EarlyRirZeroBanner(exerciseOrder: Int) {
+    val semantics = FitThemeTokens.semanticColors
     Surface(
         shape = RoundedCornerShape(NestedCornerRadius),
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        color = semantics.alertContainer,
+        contentColor = semantics.onAlertContainer,
         modifier = Modifier.fillMaxWidth().testTag("rir_zero_hint_$exerciseOrder"),
     ) {
         Row(
@@ -859,6 +863,7 @@ private fun ExerciseSetsColumn(
 ) {
     val canRemoveSet = group.sets.size > MIN_SETS_PER_EXERCISE
     val isBodyweightGroup = isTimedCircuit || isBodyweightExerciseId(group.exerciseId)
+    val isAssisted = StrengthContinuityEngine.isAssistedMovement(group.exerciseId, group.exerciseName)
     var editingSetId by rememberSaveable(group.exerciseOrder, group.exerciseId) { mutableStateOf<Long?>(null) }
     var revealedLoadSetIds by remember(group.exerciseOrder, group.exerciseId) { mutableStateOf(emptySet<Long>()) }
 
@@ -875,6 +880,7 @@ private fun ExerciseSetsColumn(
                 set = set,
                 canRemoveSet = canRemoveSet,
                 hideZeroWeight = hideZeroWeight,
+                isAssisted = isAssisted,
                 isInlineEditorOpen = editingSetId == set.setId,
                 onRevealLoad = { revealedLoadSetIds = revealedLoadSetIds + set.setId },
                 onToggleInlineEditor = {
@@ -889,23 +895,26 @@ private fun ExerciseSetsColumn(
 
 /**
  * Checks whether [exerciseId] represents a bodyweight or core movement that should hide `0 lb`
- * by default until `+ Load` is tapped.
+ * by default until `+ Load` is tapped. Assisted counterweight machines return `false` so their
+ * counterweight stepper (`"0 lb assist"` / `"40 lb assist"`) stays visible.
  *
  * @param exerciseId Canonical exercise slug identifier.
  */
 internal fun isBodyweightExerciseId(exerciseId: String): Boolean {
     val normalized = exerciseId.lowercase()
+    if (normalized.contains("assisted")) return false
     return BODYWEIGHT_ID_TOKENS.any { token -> normalized.contains(token) }
 }
 
 /**
  * Flat tabular strip for a single [LoggedStrengthSet] with `48.dp` touch targets, warm-up 1RM
  * suppression, optional bodyweight `0 lb` hiding, inline decimal keypad + `2.5 lb` micro-loading,
- * and high-contrast `RIR 0..4` chips.
+ * and high-contrast `Reps left` (`0..4`) chips.
  *
  * @param set [LoggedStrengthSet] state for this row.
  * @param canRemoveSet `true` when the parent exercise has more than one set.
  * @param hideZeroWeight `true` when `0 lb` should collapse into a `"Bodyweight"` + `"+ Load"` chip.
+ * @param isAssisted `true` when the exercise uses counterweight assistance (`"lb assist"`).
  * @param isInlineEditorOpen `true` when the direct keypad & `±2.5 lb` micro-load editor is expanded.
  * @param onRevealLoad Callback revealing weight controls for a bodyweight set.
  * @param onToggleInlineEditor Callback toggling the direct keypad editor for this set.
@@ -917,6 +926,7 @@ private fun StrengthSetRow(
     set: LoggedStrengthSet,
     canRemoveSet: Boolean,
     hideZeroWeight: Boolean,
+    isAssisted: Boolean,
     isInlineEditorOpen: Boolean,
     onRevealLoad: () -> Unit,
     onToggleInlineEditor: () -> Unit,
@@ -933,6 +943,7 @@ private fun StrengthSetRow(
         SetLoadAndRepsStepperRow(
             set = set,
             hideZeroWeight = hideZeroWeight,
+            isAssisted = isAssisted,
             onRevealLoad = onRevealLoad,
             onToggleInlineEditor = onToggleInlineEditor,
             onAdjustWeight = callbacks.onAdjustWeight,
@@ -953,6 +964,7 @@ private fun StrengthSetRow(
                 setId = set.setId,
                 selectedRir = set.rir,
                 targetRir = set.targetRir,
+                isCompleted = set.isCompleted,
                 onSelectRir = callbacks.onSelectRir,
             )
         }
@@ -1067,6 +1079,7 @@ private fun SetCompletionAndRemoveButtons(
  *
  * @param set [LoggedStrengthSet] supplying load, reps/seconds, and `isTimedSet`.
  * @param hideZeroWeight `true` to hide `−5 / 0 lb / +5` behind a `"Bodyweight"` + `"+ Load"` chip.
+ * @param isAssisted `true` when counterweight assistance applies (`"lb assist"`).
  * @param onRevealLoad Callback revealing the load stepper for a bodyweight movement.
  * @param onToggleInlineEditor Callback opening or closing the direct keypad & `±2.5 lb` row.
  * @param onAdjustWeight Callback invoked with `(setId, deltaLbs)`.
@@ -1076,12 +1089,14 @@ private fun SetCompletionAndRemoveButtons(
 private fun SetLoadAndRepsStepperRow(
     set: LoggedStrengthSet,
     hideZeroWeight: Boolean,
+    isAssisted: Boolean,
     onRevealLoad: () -> Unit,
     onToggleInlineEditor: () -> Unit,
     onAdjustWeight: (Long, Double) -> Unit,
     onAdjustRepsOrSeconds: (Long, Int) -> Unit,
 ) {
-    val weightText = "${StrengthMetrics.formatWeightLabel(set.weightLbs)} lb"
+    val weightUnit = if (isAssisted) "lb assist" else "lb"
+    val weightText = "${StrengthMetrics.formatWeightLabel(set.weightLbs)} $weightUnit"
     val targetText = if (set.isTimedSet) "${set.repsOrSeconds}s" else "${set.repsOrSeconds} reps"
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1320,13 +1335,14 @@ private fun InlineExactSetEditorRow(
 }
 
 /**
- * Compact high-contrast `RIR 0..4` chip selector rendered for non-timed working and top sets,
- * showing an honest `🎯` Cobalt dashed outline on [targetRir] while [selectedRir] is `null`,
- * Coral on logged `RIR 0`, and Emerald on logged `RIR 1..4`.
+ * Compact high-contrast `Reps left` (`0..4`) chip selector rendered for non-timed working and top
+ * sets, showing an honest `🎯` Cobalt dashed outline on [targetRir] only while uncompleted and
+ * [selectedRir] is `null`, Coral on logged `RIR 0`, and Emerald on logged `RIR 1..4`.
  *
  * @param setId Unique identifier of the set row.
  * @param selectedRir Currently logged RIR (`0..4`), or `null` if unset.
- * @param targetRir Optional prescribed target RIR (`0..4`) rendered as a dashed `🎯` hint before logging.
+ * @param targetRir Optional prescribed target Reps-in-Reserve (`0..4`) rendered as a dashed `🎯` hint.
+ * @param isCompleted `true` once the set has been checked off (`Done ✓`).
  * @param onSelectRir Callback invoked with `(setId, rir)` when an RIR chip is tapped.
  */
 @Composable
@@ -1334,76 +1350,92 @@ private fun SetRirSelectorRow(
     setId: Long,
     selectedRir: Int?,
     targetRir: Int?,
+    isCompleted: Boolean,
     onSelectRir: (Long, Int) -> Unit,
 ) {
     val semantics = FitThemeTokens.semanticColors
-    Row(
+    val headerLabel = if (!isCompleted && selectedRir == null) {
+        "Reps left in tank · tap = Done"
+    } else {
+        "Reps left in tank"
+    }
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(TightGap),
+        verticalArrangement = Arrangement.spacedBy(CompactGap),
     ) {
-        Text(text = "RIR", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        (StrengthMetrics.MIN_RIR..StrengthMetrics.MAX_RIR).forEach { rir ->
-            val isTargetHighlight = targetRir == rir && selectedRir == null
-            val chipColors = if (rir == StrengthMetrics.MIN_RIR) {
-                FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = semantics.alertContainer,
-                    selectedLabelColor = semantics.onAlertContainer,
-                )
-            } else {
-                FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = semantics.zoneContainer,
-                    selectedLabelColor = semantics.onZoneContainer,
-                )
-            }
-            val dashedBorderModifier = if (isTargetHighlight) {
-                Modifier.drawBehind {
-                    val strokePx = RirDashedStrokeWidth.toPx()
-                    val dashPx = RirDashLength.toPx()
-                    val insetPx = RirDashInset.toPx()
-                    val radiusPx = RirChipCornerRadius.toPx()
-                    drawRoundRect(
-                        color = semantics.coachAccent,
-                        topLeft = Offset(insetPx, insetPx),
-                        size = Size(size.width - insetPx * 2f, size.height - insetPx * 2f),
-                        cornerRadius = CornerRadius(radiusPx, radiusPx),
-                        style = Stroke(
-                            width = strokePx,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashPx, dashPx), 0f),
-                        ),
+        Text(
+            text = headerLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = SINGLE_LINE,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(TightGap),
+        ) {
+            (StrengthMetrics.MIN_RIR..StrengthMetrics.MAX_RIR).forEach { rir ->
+                val isTargetHighlight = !isCompleted && selectedRir == null && targetRir == rir
+                val chipColors = if (rir == StrengthMetrics.MIN_RIR) {
+                    FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = semantics.alertContainer,
+                        selectedLabelColor = semantics.onAlertContainer,
+                    )
+                } else {
+                    FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = semantics.zoneContainer,
+                        selectedLabelColor = semantics.onZoneContainer,
                     )
                 }
-            } else {
-                Modifier
-            }
-            val chipBorder = if (isTargetHighlight) {
-                FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = false,
-                    borderColor = Color.Transparent,
-                )
-            } else {
-                FilterChipDefaults.filterChipBorder(enabled = true, selected = selectedRir == rir)
-            }
-            FilterChip(
-                selected = selectedRir == rir,
-                onClick = { onSelectRir(setId, rir) },
-                colors = chipColors,
-                border = chipBorder,
-                label = {
-                    Text(
-                        text = if (isTargetHighlight) "🎯$rir" else rir.toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = SINGLE_LINE,
-                        softWrap = false,
+                val dashedBorderModifier = if (isTargetHighlight) {
+                    Modifier.drawBehind {
+                        val strokePx = RirDashedStrokeWidth.toPx()
+                        val dashPx = RirDashLength.toPx()
+                        val insetPx = RirDashInset.toPx()
+                        val radiusPx = RirChipCornerRadius.toPx()
+                        drawRoundRect(
+                            color = semantics.coachAccent,
+                            topLeft = Offset(insetPx, insetPx),
+                            size = Size(size.width - insetPx * 2f, size.height - insetPx * 2f),
+                            cornerRadius = CornerRadius(radiusPx, radiusPx),
+                            style = Stroke(
+                                width = strokePx,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashPx, dashPx), 0f),
+                            ),
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+                val chipBorder = if (isTargetHighlight) {
+                    FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = false,
+                        borderColor = Color.Transparent,
                     )
-                },
-                modifier = Modifier
-                    .weight(FLEX_WEIGHT)
-                    .defaultMinSize(minHeight = TouchTargetMinSize)
-                    .then(dashedBorderModifier)
-                    .testTag("rir_${setId}_$rir"),
-            )
+                } else {
+                    FilterChipDefaults.filterChipBorder(enabled = true, selected = selectedRir == rir)
+                }
+                FilterChip(
+                    selected = selectedRir == rir,
+                    onClick = { onSelectRir(setId, rir) },
+                    colors = chipColors,
+                    border = chipBorder,
+                    label = {
+                        Text(
+                            text = if (isTargetHighlight) "🎯$rir" else rir.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = SINGLE_LINE,
+                            softWrap = false,
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(FLEX_WEIGHT)
+                        .defaultMinSize(minHeight = TouchTargetMinSize)
+                        .then(dashedBorderModifier)
+                        .testTag("rir_${setId}_$rir"),
+                )
+            }
         }
     }
 }

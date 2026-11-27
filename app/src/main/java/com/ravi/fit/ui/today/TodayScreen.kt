@@ -127,9 +127,6 @@ private val AdherenceRingSize = 44.dp
 /** Stroke thickness of the circular Weekly Hybrid Adherence Ring. */
 private val AdherenceRingStrokeWidth = 5.dp
 
-/** Compact touch size (`36.dp` icon inside `48.dp` hit target) for optional cue overflow menu. */
-private val CueMenuButtonSize = 36.dp
-
 /** Minimum accessible touch target height (`48.dp`) for primary CTA buttons. */
 private val TouchTargetMinHeight = 48.dp
 
@@ -248,6 +245,8 @@ private const val PREVIEW_RUN_DRIFT_PERCENT = 3.7
  * @param nextLiftStatus Optional [TemplateContinuityStatus] supplying layoff tier badge and last-session summary.
  * @param onCustomizeNextLift Callback invoked with `templateId` when `"✨ Customize"` is tapped.
  * @param onDismissRunCue Callback invoked with `sourceSessionId` when `"Dismiss cue"` is chosen.
+ * @param activeWorkoutTitle Optional title of an in-progress strength session to resume directly from Today.
+ * @param onResumeActiveWorkout Callback invoked when `"Resume Workout"` is tapped while a session is active.
  * @param modifier Optional [Modifier] applied to the pull-to-refresh root container.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -270,6 +269,8 @@ fun TodayScreen(
     nextLiftStatus: TemplateContinuityStatus? = null,
     onCustomizeNextLift: (String) -> Unit = {},
     onDismissRunCue: (String) -> Unit = {},
+    activeWorkoutTitle: String? = null,
+    onResumeActiveWorkout: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val effectiveSummary = resolveEffectiveSummary(
@@ -303,6 +304,8 @@ fun TodayScreen(
             onDismissRunCue = onDismissRunCue,
             onNavigateToStrength = onNavigateToStrength,
             onOpenRunDetail = onOpenRunDetail,
+            activeWorkoutTitle = activeWorkoutTitle,
+            onResumeActiveWorkout = onResumeActiveWorkout,
         )
     }
 }
@@ -322,6 +325,8 @@ fun TodayScreen(
  * @param onDismissRunCue Callback invoked with `sourceSessionId` when `"Dismiss cue"` is chosen.
  * @param onNavigateToStrength Callback invoked when `"Open Strength Hub"` is tapped.
  * @param onOpenRunDetail Callback invoked with `sessionId` when [latestRun] is tapped.
+ * @param activeWorkoutTitle Optional title of an active in-progress strength session.
+ * @param onResumeActiveWorkout Callback invoked when `"Resume Workout"` is tapped.
  */
 @Composable
 private fun TodayContentColumn(
@@ -337,6 +342,8 @@ private fun TodayContentColumn(
     onDismissRunCue: (String) -> Unit,
     onNavigateToStrength: () -> Unit,
     onOpenRunDetail: (String) -> Unit,
+    activeWorkoutTitle: String?,
+    onResumeActiveWorkout: () -> Unit,
 ) {
     var liftHeroFirst by rememberSaveable { mutableStateOf(false) }
     Column(
@@ -366,6 +373,8 @@ private fun TodayContentColumn(
             onCustomizeNextLift = onCustomizeNextLift,
             onDismissRunCue = onDismissRunCue,
             onNavigateToStrength = onNavigateToStrength,
+            activeWorkoutTitle = activeWorkoutTitle,
+            onResumeActiveWorkout = onResumeActiveWorkout,
         )
         if (latestRun != null) {
             LatestSyncedRunCard(
@@ -390,6 +399,8 @@ private fun TodayContentColumn(
  * @param onCustomizeNextLift Callback invoked with `templateId` when `"✨ Customize"` is pressed.
  * @param onDismissRunCue Callback invoked with `sourceSessionId` when `"Dismiss cue"` is chosen.
  * @param onNavigateToStrength Callback invoked when `"Open Strength Hub"` is pressed.
+ * @param activeWorkoutTitle Optional title of an active in-progress strength session.
+ * @param onResumeActiveWorkout Callback invoked when `"Resume Workout"` is pressed.
  */
 @Composable
 private fun TodayHeroPairSection(
@@ -404,6 +415,8 @@ private fun TodayHeroPairSection(
     onCustomizeNextLift: (String) -> Unit,
     onDismissRunCue: (String) -> Unit,
     onNavigateToStrength: () -> Unit,
+    activeWorkoutTitle: String?,
+    onResumeActiveWorkout: () -> Unit,
 ) {
     val renderRunCard: @Composable () -> Unit = {
         TodayBeforeYouRunCard(
@@ -421,6 +434,8 @@ private fun TodayHeroPairSection(
             onStartNextLift = onStartNextLift,
             onCustomizeNextLift = onCustomizeNextLift,
             onNavigateToStrength = onNavigateToStrength,
+            activeWorkoutTitle = activeWorkoutTitle,
+            onResumeActiveWorkout = onResumeActiveWorkout,
         )
     }
     if (liftHeroFirst) {
@@ -606,7 +621,8 @@ private fun WeeklyAdherenceRing(
 }
 
 /**
- * Compact Emerald multi-week consistency streak badge rendered inside [WeeklyHybridTargetCard].
+ * Compact multi-week consistency streak badge rendered inside [WeeklyHybridTargetCard], styled neutral
+ * at `0` weeks and Emerald once an active weekly streak begins.
  *
  * @param consecutiveGoalWeeks Number of contiguous qualifying ISO weeks.
  * @param gateTargetWeeks Milestone target (`3` weeks) for the consistency gate.
@@ -617,10 +633,21 @@ private fun WeeklyStreakBadge(
     gateTargetWeeks: Int,
 ) {
     val semantic = FitThemeTokens.semanticColors
+    val hasActiveStreak = consecutiveGoalWeeks >= 1
+    val containerColor = if (hasActiveStreak) {
+        semantic.zoneContainer
+    } else {
+        MaterialTheme.colorScheme.secondaryContainer
+    }
+    val contentColor = if (hasActiveStreak) {
+        semantic.onZoneContainer
+    } else {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    }
     Surface(
         shape = RoundedCornerShape(PillCornerRadius),
-        color = semantic.zoneContainer,
-        contentColor = semantic.onZoneContainer,
+        color = containerColor,
+        contentColor = contentColor,
         modifier = Modifier
             .padding(top = TextPairSpacing)
             .testTag("today_streak_badge"),
@@ -747,9 +774,7 @@ private fun BeforeYouRunHeaderRow(
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier
-                        .size(CueMenuButtonSize)
-                        .testTag("today_run_cue_menu_button"),
+                    modifier = Modifier.testTag("today_run_cue_menu_button"),
                 ) {
                     Icon(imageVector = Icons.Default.MoreVert, contentDescription = "Cue options")
                 }
@@ -772,7 +797,7 @@ private fun BeforeYouRunHeaderRow(
 
 /**
  * Single authoritative whole-run HR cap callout colored Coral (peak DOMS), Amber (buffered cap or
- * fatigue guardrail), or Emerald (standard Zone 2 ceiling).
+ * fatigue guardrail), or Emerald (standard Zone 2 ceiling), paired with a distinct leading glyph.
  *
  * @param briefing Reconciled [PreRunBriefing] supplying [PreRunBriefing.wholeRunCapBpm] and reason.
  * @param hasFatigueWarning `true` when lower-body fatigue warning is active (`today_fatigue_guardrail_card`).
@@ -785,6 +810,12 @@ private fun WholeRunCapCalloutBox(
     zone2CeilingBpm: Int,
 ) {
     val (containerColor, contentColor) = resolveCapBoxColors(
+        isPeakSoreness = briefing.isPeakSoreness,
+        hasFatigueWarning = hasFatigueWarning,
+        wholeRunCapBpm = briefing.wholeRunCapBpm,
+        zone2CeilingBpm = zone2CeilingBpm,
+    )
+    val capGlyph = resolveCapBoxGlyph(
         isPeakSoreness = briefing.isPeakSoreness,
         hasFatigueWarning = hasFatigueWarning,
         wholeRunCapBpm = briefing.wholeRunCapBpm,
@@ -803,11 +834,21 @@ private fun WholeRunCapCalloutBox(
             modifier = Modifier.padding(horizontal = CapBoxHorizontalPadding, vertical = CapBoxVerticalPadding),
             verticalArrangement = Arrangement.spacedBy(TextPairSpacing),
         ) {
-            Text(
-                text = "Cap ≤ ${briefing.wholeRunCapBpm} BPM",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ChipSpacing),
+            ) {
+                Text(
+                    text = capGlyph,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Cap ≤ ${briefing.wholeRunCapBpm} BPM",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
             Text(
                 text = "Why: ${briefing.capReasonLine}",
                 style = MaterialTheme.typography.bodySmall,
@@ -816,6 +857,25 @@ private fun WholeRunCapCalloutBox(
             )
         }
     }
+}
+
+/**
+ * Selects the leading semantic status glyph (`"⬣"`, `"▲"`, or `"✓"`) for [WholeRunCapCalloutBox].
+ *
+ * @param isPeakSoreness `true` when soreness falls in the peak `24–48h` DOMS window.
+ * @param hasFatigueWarning `true` when an active lower-body fatigue guardrail exists.
+ * @param wholeRunCapBpm Reconciled BPM cap.
+ * @param zone2CeilingBpm Baseline configured Zone 2 ceiling BPM.
+ */
+private fun resolveCapBoxGlyph(
+    isPeakSoreness: Boolean,
+    hasFatigueWarning: Boolean,
+    wholeRunCapBpm: Int,
+    zone2CeilingBpm: Int,
+): String = when {
+    isPeakSoreness -> "⬣"
+    hasFatigueWarning || wholeRunCapBpm < zone2CeilingBpm -> "▲"
+    else -> "✓"
 }
 
 /**
@@ -911,14 +971,17 @@ private fun FocusStripPill(
 }
 
 /**
- * Compact 1-tap Strength launch card displaying continuity badge, queued routine title, optional
- * 1-line summary, layoff-aware start button, and `"✨ Customize"` action.
+ * Compact 1-tap Strength launch card displaying active workout resume state (when in progress),
+ * continuity badge, queued routine title, optional 1-line summary, layoff-aware start button, and
+ * `"✨ Customize"` action.
  *
  * @param nextRecommendedTemplate Next [WorkoutTemplate] in rotation, or `null` if unavailable.
  * @param nextLiftStatus Optional [TemplateContinuityStatus] supplying layoff tier and summary.
  * @param onStartNextLift Callback invoked with `templateId` when the primary CTA is tapped.
  * @param onCustomizeNextLift Callback invoked with `templateId` when `"✨ Customize"` is tapped.
  * @param onNavigateToStrength Callback invoked when `"Open Strength Hub"` is tapped.
+ * @param activeWorkoutTitle Optional title of an active in-progress workout session.
+ * @param onResumeActiveWorkout Callback invoked when `"Resume Workout"` is tapped.
  */
 @Composable
 private fun TodayNextLiftCard(
@@ -927,7 +990,16 @@ private fun TodayNextLiftCard(
     onStartNextLift: (String) -> Unit,
     onCustomizeNextLift: (String) -> Unit,
     onNavigateToStrength: () -> Unit,
+    activeWorkoutTitle: String? = null,
+    onResumeActiveWorkout: () -> Unit = {},
 ) {
+    val isInProgress = activeWorkoutTitle != null
+    val isNewRoutine = nextLiftStatus == null || nextLiftStatus.daysSinceSameTemplate == null
+    val headerBadge = if (isInProgress) {
+        "Workout in Progress"
+    } else {
+        nextLiftStatus?.badgeLabel ?: nextRecommendedTemplate?.focusBadge
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -939,34 +1011,75 @@ private fun TodayNextLiftCard(
             verticalArrangement = Arrangement.spacedBy(CardItemSpacing),
         ) {
             NextLiftHeaderRow(
-                badgeLabel = nextLiftStatus?.badgeLabel ?: nextRecommendedTemplate?.focusBadge,
+                badgeLabel = headerBadge,
                 layoffTier = nextLiftStatus?.layoffTier,
+                isInProgress = isInProgress,
+                isNewRoutine = isNewRoutine,
             )
-            if (nextRecommendedTemplate != null) {
-                NextLiftTemplateBody(
+            when {
+                activeWorkoutTitle != null -> ActiveWorkoutResumeBody(
+                    activeWorkoutTitle = activeWorkoutTitle,
+                    onResumeActiveWorkout = onResumeActiveWorkout,
+                )
+                nextRecommendedTemplate != null -> NextLiftTemplateBody(
                     template = nextRecommendedTemplate,
                     lastSummaryLine = nextLiftStatus?.lastSummaryLine,
                     layoffTier = nextLiftStatus?.layoffTier,
                     onStartNextLift = onStartNextLift,
                     onCustomizeNextLift = onCustomizeNextLift,
                 )
-            } else {
-                Text(
-                    text = "Build or restore a personal lifting routine in Strength.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(
-                    onClick = onNavigateToStrength,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = TouchTargetMinHeight)
-                        .testTag("today_open_strength_hub_button"),
-                ) {
-                    Text(text = "Open Strength Hub")
+                else -> {
+                    Text(
+                        text = "Build or restore a personal lifting routine in Strength.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = onNavigateToStrength,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = TouchTargetMinHeight)
+                            .testTag("today_open_strength_hub_button"),
+                    ) {
+                        Text(text = "Open Strength Hub")
+                    }
                 }
             }
         }
+    }
+}
+
+/**
+ * Resume-workout body rendered inside [TodayNextLiftCard] when a strength session is active.
+ *
+ * @param activeWorkoutTitle Display title of the active in-progress workout session.
+ * @param onResumeActiveWorkout Callback invoked when `"Resume Workout"` is tapped.
+ */
+@Composable
+private fun ActiveWorkoutResumeBody(
+    activeWorkoutTitle: String,
+    onResumeActiveWorkout: () -> Unit,
+) {
+    Text(
+        text = activeWorkoutTitle,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = SINGLE_LINE_LIMIT,
+        overflow = TextOverflow.Ellipsis,
+    )
+    Button(
+        onClick = onResumeActiveWorkout,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = TouchTargetMinHeight)
+            .testTag("today_resume_workout_button"),
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_dumbbell_24),
+            contentDescription = null,
+        )
+        Spacer(modifier = Modifier.width(InlineSpacing))
+        Text(text = "Resume Workout")
     }
 }
 
@@ -1049,20 +1162,28 @@ private fun resolveNextLiftButtonLabel(layoffTier: LayoffTier?): String = when (
 }
 
 /**
- * Header row inside [TodayNextLiftCard] showing `"Next Lift"` and semantic continuity badge.
+ * Header row inside [TodayNextLiftCard] showing `"Next Lift"` and semantic continuity or progress badge.
  *
- * @param badgeLabel Continuity status or routine focus pill label.
+ * @param badgeLabel Continuity status, in-progress label, or routine focus pill label.
  * @param layoffTier Evaluated [LayoffTier] choosing Amber vs. Emerald pill coloring.
+ * @param isInProgress `true` when an active strength workout can be resumed.
+ * @param isNewRoutine `true` when the template has no prior completed session (`"New routine"` neutral pill).
  */
 @Composable
 private fun NextLiftHeaderRow(
     badgeLabel: String?,
     layoffTier: LayoffTier?,
+    isInProgress: Boolean,
+    isNewRoutine: Boolean,
 ) {
     val semantic = FitThemeTokens.semanticColors
     val isCautionTier = layoffTier == LayoffTier.RE_ENTRY_11_20D || layoffTier == LayoffTier.RAMP_BACK_21D_PLUS
-    val pillContainer = if (isCautionTier) semantic.cautionContainer else semantic.zoneContainer
-    val pillContent = if (isCautionTier) semantic.onCautionContainer else semantic.onZoneContainer
+    val (pillContainer, pillContent) = when {
+        isInProgress -> semantic.cautionContainer to semantic.onCautionContainer
+        isCautionTier -> semantic.cautionContainer to semantic.onCautionContainer
+        isNewRoutine -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        else -> semantic.zoneContainer to semantic.onZoneContainer
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1138,7 +1259,7 @@ private fun LatestSyncedRunCard(
             modifier = Modifier.padding(CompactCardPadding),
             verticalArrangement = Arrangement.spacedBy(CardItemSpacing),
         ) {
-            LatestRunHeaderRow(tagLabel = run.runTag.displayLabel)
+            LatestRunHeaderRow(runTag = run.runTag)
             Text(
                 text = run.displayTitle,
                 style = MaterialTheme.typography.titleMedium,
@@ -1156,11 +1277,15 @@ private fun LatestSyncedRunCard(
 /**
  * Top header row inside [LatestSyncedRunCard] pairing `"Latest Synced Run"` with its [RunTag] pill.
  *
- * @param tagLabel Display label of the run's [RunTag].
+ * @param runTag Intensity classification [RunTag] selecting Amber (`NRC_SPEED`) or Emerald badge colors.
  */
 @Composable
-private fun LatestRunHeaderRow(tagLabel: String) {
+private fun LatestRunHeaderRow(runTag: RunTag) {
     val semantic = FitThemeTokens.semanticColors
+    val (pillContainer, pillContent) = when (runTag) {
+        RunTag.NRC_SPEED -> semantic.cautionContainer to semantic.onCautionContainer
+        RunTag.EASY_Z2, RunTag.RECOVERY, RunTag.NRC_LONG -> semantic.zoneContainer to semantic.onZoneContainer
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1174,11 +1299,11 @@ private fun LatestRunHeaderRow(tagLabel: String) {
         )
         Surface(
             shape = RoundedCornerShape(PillCornerRadius),
-            color = semantic.zoneContainer,
-            contentColor = semantic.onZoneContainer,
+            color = pillContainer,
+            contentColor = pillContent,
         ) {
             Text(
-                text = tagLabel,
+                text = runTag.displayLabel,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(
                     horizontal = TagPillHorizontalPadding,

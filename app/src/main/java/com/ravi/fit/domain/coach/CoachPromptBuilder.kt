@@ -306,7 +306,7 @@ object CoachPromptBuilder {
         }
         appendLine("### Exercises & Logged Sets:")
         context.exercises.forEach { exercise ->
-            appendStrengthExerciseLines(this, exercise)
+            appendStrengthExerciseLines(this, exercise, context.isTimedCircuit)
         }
         if (context.athleteNotes.isNotBlank()) {
             appendLine("Athlete Notes: \"${context.athleteNotes.trim()}\"")
@@ -318,15 +318,21 @@ object CoachPromptBuilder {
      *
      * @param builder Target [StringBuilder] receiving exercise lines.
      * @param exercise Completed exercise summary.
+     * @param isTimedCircuit `true` when the parent session is a timed circuit routine.
      */
     private fun appendStrengthExerciseLines(
         builder: StringBuilder,
         exercise: StrengthExerciseCoachSummary,
+        isTimedCircuit: Boolean,
     ) {
         val previousNote = exercise.previousBestSummary?.let { " ($it)" }.orEmpty()
         builder.appendLine("- ${exercise.exerciseName} [${exercise.movementPattern}]$previousNote:")
         exercise.sets.forEach { set ->
-            val rirLabel = set.rir?.let { "@ RIR $it" } ?: "(untimed/warmup)"
+            val rirLabel = when {
+                set.rir != null -> "@ RIR ${set.rir}"
+                isTimedCircuit || set.setTypeLabel.equals("Warm-up", ignoreCase = true) -> "(untimed/warmup)"
+                else -> "(RIR unrated)"
+            }
             val epleyLabel = set.estimatedOneRepMaxLbs?.let { " [Est 1RM: ${it.roundToInt()} lb]" }.orEmpty()
             builder.appendLine(
                 "  • Set ${set.setNumber} (${set.setTypeLabel}): ${set.weightLbs} lb × ${set.repsOrSeconds} $rirLabel$epleyLabel",

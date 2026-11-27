@@ -53,6 +53,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ravi.fit.R
 import com.ravi.fit.data.settings.RunningStage
+import com.ravi.fit.data.strength.StrengthSeedCatalog
 import com.ravi.fit.domain.aerobic.AnalyzedRun
 import com.ravi.fit.domain.aerobic.BaseBuilderProgress
 import com.ravi.fit.domain.aerobic.KilometerSplit
@@ -66,6 +67,7 @@ import com.ravi.fit.domain.coach.CoachFollowUpEnvelope
 import com.ravi.fit.domain.coach.CoachPromptBuilder
 import com.ravi.fit.domain.coach.CoachRole
 import com.ravi.fit.domain.coach.CoachWorkoutKind
+import com.ravi.fit.domain.coach.CoachingCueKeys
 import com.ravi.fit.domain.coach.CrossModalBodyNote
 import com.ravi.fit.domain.coach.GeminiCoachModel
 import com.ravi.fit.domain.coach.NextRunFocusCue
@@ -168,6 +170,9 @@ private enum class DeltaActionState {
  * @param onAcceptProposedRunFocus Callback invoked when the athlete confirms a proposed run cue update.
  * @param onAcceptProposedStrengthSwap Callback invoked when the athlete confirms a proposed exercise swap.
  * @param onSaveBodyNote Callback invoked when the athlete confirms saving a 7-day cross-modal body note.
+ * @param activeRunFocusCue Currently active persisted [NextRunFocusCue], used to mark debrief focus badges and reload delta states.
+ * @param strengthFocusByTemplateId Currently active [NextStrengthFocusCue]s keyed by normalized template ID.
+ * @param acceptedSwapsByTemplateId Currently persisted [ProposedStrengthSwap]s keyed by normalized template ID.
  * @param modifier Optional [Modifier] applied to the card container.
  */
 @Composable
@@ -185,6 +190,9 @@ fun WorkoutCoachCard(
     onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit = {},
     onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit = {},
     onSaveBodyNote: (CrossModalBodyNote) -> Unit = {},
+    activeRunFocusCue: NextRunFocusCue? = null,
+    strengthFocusByTemplateId: Map<String, NextStrengthFocusCue> = emptyMap(),
+    acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap> = emptyMap(),
     modifier: Modifier = Modifier,
 ) {
     Card(
@@ -216,24 +224,31 @@ fun WorkoutCoachCard(
                 onAcceptProposedRunFocus = onAcceptProposedRunFocus,
                 onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
                 onSaveBodyNote = onSaveBodyNote,
+                activeRunFocusCue = activeRunFocusCue,
+                strengthFocusByTemplateId = strengthFocusByTemplateId,
+                acceptedSwapsByTemplateId = acceptedSwapsByTemplateId,
             )
         }
     }
 }
 
 /**
- * Renders loading progress, error feedback, persisted message bubbles, and the follow-up input row.
+ * Renders loading progress, error feedback or friendly key setup guidance, persisted message bubbles,
+ * and the follow-up input row.
  *
  * @param context Active [WorkoutCoachContext] scoping draft follow-up text and reply parsing.
  * @param messages Chronological [CoachChatMessage] turns for this workout.
  * @param isLoading Whether a Gemini API request is active.
  * @param errorMessage Optional actionable error message.
- * @param showSettingsAction Whether to surface `"Open Settings → AI Coach"` inside errors.
+ * @param showSettingsAction Whether to surface Settings key setup actions when no API key is configured.
  * @param onOpenSettings Optional callback opening Settings.
  * @param onAskCoach Callback invoked when submitting a follow-up question.
  * @param onAcceptProposedRunFocus Callback invoked when confirming a proposed run cue update.
  * @param onAcceptProposedStrengthSwap Callback invoked when confirming a proposed exercise swap.
  * @param onSaveBodyNote Callback invoked when confirming a 7-day cross-modal body note.
+ * @param activeRunFocusCue Currently active persisted [NextRunFocusCue], if any.
+ * @param strengthFocusByTemplateId Currently active [NextStrengthFocusCue]s keyed by normalized template ID.
+ * @param acceptedSwapsByTemplateId Currently persisted [ProposedStrengthSwap]s keyed by normalized template ID.
  */
 @Composable
 private fun CoachStatusAndThreadBody(
@@ -247,6 +262,9 @@ private fun CoachStatusAndThreadBody(
     onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit,
     onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit,
     onSaveBodyNote: (CrossModalBodyNote) -> Unit,
+    activeRunFocusCue: NextRunFocusCue?,
+    strengthFocusByTemplateId: Map<String, NextStrengthFocusCue>,
+    acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap>,
 ) {
     var questionDraft by rememberSaveable(context.workoutKey) { mutableStateOf("") }
     val focusManager = LocalFocusManager.current
@@ -255,6 +273,8 @@ private fun CoachStatusAndThreadBody(
     }
     if (errorMessage != null) {
         CoachErrorBanner(errorMessage = errorMessage, showSettingsAction = showSettingsAction, onOpenSettings = onOpenSettings)
+    } else if (showSettingsAction) {
+        CoachKeySetupInfoCard(onOpenSettings = onOpenSettings)
     }
     if (messages.isNotEmpty()) {
         CoachConversationSection(
@@ -263,6 +283,9 @@ private fun CoachStatusAndThreadBody(
             onAcceptProposedRunFocus = onAcceptProposedRunFocus,
             onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
             onSaveBodyNote = onSaveBodyNote,
+            activeRunFocusCue = activeRunFocusCue,
+            strengthFocusByTemplateId = strengthFocusByTemplateId,
+            acceptedSwapsByTemplateId = acceptedSwapsByTemplateId,
         )
     }
     CoachFollowUpInputRow(
@@ -275,6 +298,48 @@ private fun CoachStatusAndThreadBody(
             questionDraft = ""
         },
     )
+}
+
+/**
+ * Calm informational setup card shown when no Gemini API key is configured and no error banner is active.
+ *
+ * @param onOpenSettings Optional callback navigating directly to Settings to add an API key.
+ */
+@Composable
+private fun CoachKeySetupInfoCard(
+    onOpenSettings: (() -> Unit)?,
+) {
+    val semantic = FitThemeTokens.semanticColors
+    Surface(
+        shape = RoundedCornerShape(BubbleCornerRadius),
+        color = semantic.coachContainer,
+        contentColor = semantic.onCoachContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("coach_setup_key_info_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(BubblePadding),
+            verticalArrangement = Arrangement.spacedBy(InlineGap),
+        ) {
+            Text(
+                text = "Add a Gemini API key in Settings to enable AI workout coaching",
+                style = MaterialTheme.typography.bodySmall,
+                color = semantic.onCoachContainer,
+            )
+            if (onOpenSettings != null) {
+                OutlinedButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = TouchTargetMinHeight)
+                        .testTag("coach_setup_key_info_button"),
+                ) {
+                    Text(text = "Set up AI Coach")
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -550,6 +615,9 @@ private fun CoachErrorMessageRow(
  * @param onAcceptProposedRunFocus Callback invoked when accepting a follow-up run cue proposal.
  * @param onAcceptProposedStrengthSwap Callback invoked when accepting a follow-up swap proposal.
  * @param onSaveBodyNote Callback invoked when accepting a 7-day cross-modal body note.
+ * @param activeRunFocusCue Currently active persisted [NextRunFocusCue], if any.
+ * @param strengthFocusByTemplateId Currently active [NextStrengthFocusCue]s keyed by normalized template ID.
+ * @param acceptedSwapsByTemplateId Currently persisted [ProposedStrengthSwap]s keyed by normalized template ID.
  */
 @Composable
 private fun CoachConversationSection(
@@ -558,6 +626,9 @@ private fun CoachConversationSection(
     onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit,
     onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit,
     onSaveBodyNote: (CrossModalBodyNote) -> Unit,
+    activeRunFocusCue: NextRunFocusCue?,
+    strengthFocusByTemplateId: Map<String, NextStrengthFocusCue>,
+    acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap>,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().testTag("coach_messages_list"),
@@ -572,6 +643,9 @@ private fun CoachConversationSection(
                 onAcceptProposedRunFocus = onAcceptProposedRunFocus,
                 onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
                 onSaveBodyNote = onSaveBodyNote,
+                activeRunFocusCue = activeRunFocusCue,
+                strengthFocusByTemplateId = strengthFocusByTemplateId,
+                acceptedSwapsByTemplateId = acceptedSwapsByTemplateId,
             )
         }
     }
@@ -587,6 +661,9 @@ private fun CoachConversationSection(
  * @param onAcceptProposedRunFocus Callback invoked when confirming a proposed run cue update.
  * @param onAcceptProposedStrengthSwap Callback invoked when confirming a proposed swap.
  * @param onSaveBodyNote Callback invoked when confirming a 7-day body note.
+ * @param activeRunFocusCue Currently active persisted [NextRunFocusCue], if any.
+ * @param strengthFocusByTemplateId Currently active [NextStrengthFocusCue]s keyed by normalized template ID.
+ * @param acceptedSwapsByTemplateId Currently persisted [ProposedStrengthSwap]s keyed by normalized template ID.
  */
 @Composable
 private fun CoachMessageBubble(
@@ -596,6 +673,9 @@ private fun CoachMessageBubble(
     onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit,
     onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit,
     onSaveBodyNote: (CrossModalBodyNote) -> Unit,
+    activeRunFocusCue: NextRunFocusCue?,
+    strengthFocusByTemplateId: Map<String, NextStrengthFocusCue>,
+    acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap>,
 ) {
     val isUser = message.role == CoachRole.USER
     val bgColor = if (isUser) {
@@ -641,6 +721,8 @@ private fun CoachMessageBubble(
                     debrief = parsedTurn.debrief,
                     textColor = textColor,
                     index = index,
+                    activeRunFocusCue = activeRunFocusCue,
+                    strengthFocusByTemplateId = strengthFocusByTemplateId,
                 )
                 is ParsedCoachTurn.FollowUp -> FollowUpMessageBody(
                     messageKey = "${message.id}_${message.createdAtEpochMillis}",
@@ -649,6 +731,8 @@ private fun CoachMessageBubble(
                     onAcceptProposedRunFocus = onAcceptProposedRunFocus,
                     onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
                     onSaveBodyNote = onSaveBodyNote,
+                    activeRunFocusCue = activeRunFocusCue,
+                    acceptedSwapsByTemplateId = acceptedSwapsByTemplateId,
                 )
             }
         }
@@ -671,10 +755,9 @@ private fun parseCoachReplyForContext(
     }
     val templateSlug = when (context) {
         is RunCoachContext -> ""
-        is StrengthCoachContext -> context.templateTitle
-            .lowercase()
-            .replace(Regex("[^a-z0-9]+"), "_")
-            .trim('_')
+        is StrengthCoachContext -> CoachingCueKeys.normalizeTemplateId(
+            context.sourceTemplateId.ifBlank { context.templateTitle },
+        )
     }
     return StructuredCoachJsonCodec.parseModelReply(
         rawContent = message.content,
@@ -691,12 +774,16 @@ private fun parseCoachReplyForContext(
  * @param debrief Parsed [StructuredCoachDebrief] sections to render.
  * @param textColor Base foreground text [Color] for body copy.
  * @param index Turn index appended to the deterministic test tag.
+ * @param activeRunFocusCue Currently active persisted [NextRunFocusCue], if any.
+ * @param strengthFocusByTemplateId Currently active [NextStrengthFocusCue]s keyed by normalized template ID.
  */
 @Composable
 private fun StructuredDebriefBody(
     debrief: StructuredCoachDebrief,
     textColor: Color,
     index: Int,
+    activeRunFocusCue: NextRunFocusCue?,
+    strengthFocusByTemplateId: Map<String, NextStrengthFocusCue>,
 ) {
     val semantic = FitThemeTokens.semanticColors
     Column(
@@ -728,10 +815,19 @@ private fun StructuredDebriefBody(
             )
         }
         debrief.nextRunFocus?.let { runFocus ->
-            NextRunFocusDebriefBlock(runFocus = runFocus, textColor = textColor)
+            val isActive = isRunFocusActive(runFocus = runFocus, activeRunFocusCue = activeRunFocusCue)
+            NextRunFocusDebriefBlock(runFocus = runFocus, textColor = textColor, isActive = isActive)
         }
         debrief.nextStrengthFocus?.let { strengthFocus ->
-            NextStrengthFocusDebriefBlock(strengthFocus = strengthFocus, textColor = textColor)
+            val isActive = isStrengthFocusActive(
+                strengthFocus = strengthFocus,
+                strengthFocusByTemplateId = strengthFocusByTemplateId,
+            )
+            NextStrengthFocusDebriefBlock(
+                strengthFocus = strengthFocus,
+                textColor = textColor,
+                isActive = isActive,
+            )
         }
     }
 }
@@ -789,12 +885,14 @@ private fun DebriefAccentSection(
  *
  * @param runFocus Persisted [NextRunFocusCue] extracted from the debrief.
  * @param textColor Foreground text [Color] for optional summary copy.
+ * @param isActive `true` when this focus matches the active Today run cue, `false` when superseded.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NextRunFocusDebriefBlock(
     runFocus: NextRunFocusCue,
     textColor: Color,
+    isActive: Boolean,
 ) {
     val semantic = FitThemeTokens.semanticColors
     Row(
@@ -819,6 +917,7 @@ private fun NextRunFocusDebriefBlock(
                 accentColor = semantic.coachAccent,
                 badgeContainer = semantic.coachContainer,
                 badgeContent = semantic.onCoachContainer,
+                isActive = isActive,
             )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(CompactGap),
@@ -858,11 +957,13 @@ private fun NextRunFocusDebriefBlock(
  *
  * @param strengthFocus Persisted [NextStrengthFocusCue] extracted from the debrief.
  * @param textColor Foreground text [Color] for the headline and load-adjustment hint.
+ * @param isActive `true` when this focus matches the active cue for its template, `false` when superseded.
  */
 @Composable
 private fun NextStrengthFocusDebriefBlock(
     strengthFocus: NextStrengthFocusCue,
     textColor: Color,
+    isActive: Boolean,
 ) {
     val semantic = FitThemeTokens.semanticColors
     Row(
@@ -887,6 +988,7 @@ private fun NextStrengthFocusDebriefBlock(
                 accentColor = semantic.coachAccent,
                 badgeContainer = semantic.coachContainer,
                 badgeContent = semantic.onCoachContainer,
+                isActive = isActive,
             )
             Text(
                 text = CoachMarkdownFormatter.format(strengthFocus.headline),
@@ -905,12 +1007,14 @@ private fun NextStrengthFocusDebriefBlock(
 }
 
 /**
- * Shared header row inside debrief focus blocks displaying `"🎯 Next ... Focus"` and `"Active on Today ✓"`.
+ * Shared header row inside debrief focus blocks displaying `"🎯 Next ... Focus"` and either
+ * `"Active on Today ✓"` or muted `"Superseded"` when a newer focus has replaced it.
  *
  * @param title Section heading label.
  * @param accentColor Semantic accent [Color] applied to [title].
  * @param badgeContainer Container background [Color] for `"Active on Today ✓"`.
  * @param badgeContent Foreground ink [Color] for `"Active on Today ✓"`.
+ * @param isActive `true` when the focus block matches the currently active cue.
  */
 @Composable
 private fun FocusHeaderWithActiveBadge(
@@ -918,7 +1022,11 @@ private fun FocusHeaderWithActiveBadge(
     accentColor: Color,
     badgeContainer: Color,
     badgeContent: Color,
+    isActive: Boolean,
 ) {
+    val pillContainer = if (isActive) badgeContainer else MaterialTheme.colorScheme.secondaryContainer
+    val pillContent = if (isActive) badgeContent else MaterialTheme.colorScheme.onSecondaryContainer
+    val pillLabel = if (isActive) "Active on Today ✓" else "Superseded"
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -932,16 +1040,46 @@ private fun FocusHeaderWithActiveBadge(
         )
         Surface(
             shape = RoundedCornerShape(PillRadius),
-            color = badgeContainer,
-            contentColor = badgeContent,
+            color = pillContainer,
+            contentColor = pillContent,
         ) {
             Text(
-                text = "Active on Today ✓",
+                text = pillLabel,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(horizontal = PillHPad, vertical = PillVPad),
             )
         }
     }
+}
+
+/**
+ * Returns `true` when [runFocus] matches [activeRunFocusCue] (or when no active cue filter was supplied).
+ *
+ * @param runFocus Debrief [NextRunFocusCue] to evaluate.
+ * @param activeRunFocusCue Active persisted [NextRunFocusCue], or `null` when omitted.
+ */
+private fun isRunFocusActive(
+    runFocus: NextRunFocusCue,
+    activeRunFocusCue: NextRunFocusCue?,
+): Boolean = activeRunFocusCue == null || (
+    activeRunFocusCue.sourceSessionId == runFocus.sourceSessionId &&
+        activeRunFocusCue.openingPaceChip == runFocus.openingPaceChip &&
+        activeRunFocusCue.durabilityGoalChip == runFocus.durabilityGoalChip
+    )
+
+/**
+ * Returns `true` when [strengthFocus] matches the active persisted cue for its normalized template.
+ *
+ * @param strengthFocus Debrief [NextStrengthFocusCue] to evaluate.
+ * @param strengthFocusByTemplateId Active persisted cues keyed by normalized template ID.
+ */
+private fun isStrengthFocusActive(
+    strengthFocus: NextStrengthFocusCue,
+    strengthFocusByTemplateId: Map<String, NextStrengthFocusCue>,
+): Boolean {
+    if (strengthFocusByTemplateId.isEmpty()) return true
+    val normalizedId = CoachingCueKeys.normalizeTemplateId(strengthFocus.templateId)
+    return strengthFocusByTemplateId[normalizedId]?.headline == strengthFocus.headline
 }
 
 /**
@@ -981,6 +1119,8 @@ private fun FocusDetailChip(
  * @param onAcceptProposedRunFocus Callback invoked when accepting a proposed run focus update.
  * @param onAcceptProposedStrengthSwap Callback invoked when accepting a proposed swap.
  * @param onSaveBodyNote Callback invoked when saving a 7-day body note.
+ * @param activeRunFocusCue Currently active persisted [NextRunFocusCue], if any.
+ * @param acceptedSwapsByTemplateId Currently persisted [ProposedStrengthSwap]s keyed by normalized template ID.
  */
 @Composable
 private fun FollowUpMessageBody(
@@ -990,6 +1130,8 @@ private fun FollowUpMessageBody(
     onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit,
     onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit,
     onSaveBodyNote: (CrossModalBodyNote) -> Unit,
+    activeRunFocusCue: NextRunFocusCue?,
+    acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap>,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(InlineGap)) {
         CoachRichMessageBody(raw = envelope.replyMarkdown, textColor = textColor)
@@ -1003,6 +1145,8 @@ private fun FollowUpMessageBody(
                 onAcceptProposedRunFocus = onAcceptProposedRunFocus,
                 onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
                 onSaveBodyNote = onSaveBodyNote,
+                activeRunFocusCue = activeRunFocusCue,
+                acceptedSwapsByTemplateId = acceptedSwapsByTemplateId,
             )
         }
     }
@@ -1016,6 +1160,8 @@ private fun FollowUpMessageBody(
  * @param onAcceptProposedRunFocus Callback invoked when accepting a proposed run focus update.
  * @param onAcceptProposedStrengthSwap Callback invoked when accepting a proposed swap.
  * @param onSaveBodyNote Callback invoked when saving a 7-day body note.
+ * @param activeRunFocusCue Currently active persisted [NextRunFocusCue], if any.
+ * @param acceptedSwapsByTemplateId Currently persisted [ProposedStrengthSwap]s keyed by normalized template ID.
  */
 @Composable
 private fun FollowUpDeltaConfirmationCard(
@@ -1024,9 +1170,21 @@ private fun FollowUpDeltaConfirmationCard(
     onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit,
     onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit,
     onSaveBodyNote: (CrossModalBodyNote) -> Unit,
+    activeRunFocusCue: NextRunFocusCue?,
+    acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap>,
 ) {
     var actionState by rememberSaveable(messageKey) { mutableStateOf(DeltaActionState.PENDING) }
-    if (actionState == DeltaActionState.DISMISSED) return
+    val alreadyPersisted = isDeltaAlreadyPersisted(
+        envelope = envelope,
+        activeRunFocusCue = activeRunFocusCue,
+        acceptedSwapsByTemplateId = acceptedSwapsByTemplateId,
+    )
+    val effectiveState = if (actionState == DeltaActionState.PENDING && alreadyPersisted) {
+        DeltaActionState.ACCEPTED
+    } else {
+        actionState
+    }
+    if (effectiveState == DeltaActionState.DISMISSED) return
 
     val semantic = FitThemeTokens.semanticColors
     Surface(
@@ -1047,14 +1205,15 @@ private fun FollowUpDeltaConfirmationCard(
                 color = semantic.coachAccent,
             )
             DeltaSummaryLines(envelope = envelope, textColor = semantic.onCoachContainer)
-            if (actionState == DeltaActionState.ACCEPTED) {
+            if (effectiveState == DeltaActionState.ACCEPTED) {
                 Text(
-                    text = "Focus updated ✓",
+                    text = resolveDeltaAcceptedLabel(envelope),
                     style = MaterialTheme.typography.labelLarge,
                     color = semantic.zoneAccent,
                 )
             } else {
                 DeltaActionButtonsRow(
+                    acceptLabel = resolveDeltaAcceptButtonLabel(envelope),
                     onAccept = {
                         envelope.proposedRunFocus?.let(onAcceptProposedRunFocus)
                         envelope.proposedStrengthSwap?.let(onAcceptProposedStrengthSwap)
@@ -1066,6 +1225,61 @@ private fun FollowUpDeltaConfirmationCard(
             }
         }
     }
+}
+
+/**
+ * Checks whether [envelope] already matches persisted [activeRunFocusCue] or [acceptedSwapsByTemplateId]
+ * so reopened threads retain their `"✓"` accepted badge across navigation or process restart.
+ *
+ * @param envelope Parsed [CoachFollowUpEnvelope] proposal payload.
+ * @param activeRunFocusCue Active persisted [NextRunFocusCue], if any.
+ * @param acceptedSwapsByTemplateId Persisted [ProposedStrengthSwap]s keyed by normalized template ID.
+ */
+private fun isDeltaAlreadyPersisted(
+    envelope: CoachFollowUpEnvelope,
+    activeRunFocusCue: NextRunFocusCue?,
+    acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap>,
+): Boolean {
+    val runMatches = envelope.proposedRunFocus?.let { proposed ->
+        activeRunFocusCue != null &&
+            activeRunFocusCue.sourceSessionId == proposed.sourceSessionId &&
+            activeRunFocusCue.openingPaceChip == proposed.openingPaceChip &&
+            activeRunFocusCue.durabilityGoalChip == proposed.durabilityGoalChip
+    } ?: false
+    val swapMatches = envelope.proposedStrengthSwap?.let { swap ->
+        val normalizedId = CoachingCueKeys.normalizeTemplateId(swap.templateId)
+        val persisted = acceptedSwapsByTemplateId[normalizedId]
+        persisted != null &&
+            persisted.fromExerciseId == swap.fromExerciseId &&
+            persisted.toExerciseId == swap.toExerciseId
+    } ?: false
+    return runMatches || swapMatches
+}
+
+/**
+ * Resolves the specific primary CTA button copy for [FollowUpDeltaConfirmationCard].
+ *
+ * @param envelope Parsed [CoachFollowUpEnvelope] determining which proposal types are present.
+ */
+private fun resolveDeltaAcceptButtonLabel(envelope: CoachFollowUpEnvelope): String = when {
+    envelope.proposedStrengthSwap != null &&
+        envelope.proposedRunFocus == null &&
+        envelope.bodyNote == null -> "Apply Swap"
+    envelope.bodyNote != null &&
+        envelope.proposedRunFocus == null &&
+        envelope.proposedStrengthSwap == null -> "Save Note"
+    else -> "Update Focus"
+}
+
+/**
+ * Resolves the specific confirmation label shown after accepting [envelope].
+ *
+ * @param envelope Parsed [CoachFollowUpEnvelope] determining the confirmation wording.
+ */
+private fun resolveDeltaAcceptedLabel(envelope: CoachFollowUpEnvelope): String = when {
+    envelope.proposedRunFocus != null -> "Focus updated ✓"
+    envelope.proposedStrengthSwap != null -> "Swap applied ✓"
+    else -> "Note saved ✓"
 }
 
 /**
@@ -1089,9 +1303,10 @@ private fun DeltaSummaryLines(
             )
         }
         envelope.proposedStrengthSwap?.let { swap ->
-            val fromLabel = swap.fromExerciseId.ifBlank { "current movement" }
+            val fromLabel = formatExerciseSlugName(swap.fromExerciseId)
+            val toLabel = formatExerciseSlugName(swap.toExerciseId)
             Text(
-                text = "• Swap $fromLabel → ${swap.toExerciseId}: ${swap.reason}",
+                text = "• Swap $fromLabel → $toLabel: ${swap.reason}",
                 style = MaterialTheme.typography.bodySmall,
                 color = textColor,
             )
@@ -1108,13 +1323,36 @@ private fun DeltaSummaryLines(
 }
 
 /**
- * Action buttons row inside [FollowUpDeltaConfirmationCard] offering `"Update Focus"` and `"Keep Current"`.
+ * Converts a snake-case exercise slug into its canonical catalog display name or Title Case words.
  *
- * @param onAccept Callback invoked when `"Update Focus"` is tapped.
+ * @param exerciseId Raw exercise slug from Gemini or [StrengthSeedCatalog].
+ */
+private fun formatExerciseSlugName(exerciseId: String): String {
+    val trimmed = exerciseId.trim()
+    if (trimmed.isEmpty()) return "current movement"
+    val catalogName = StrengthSeedCatalog.defaultExercises()
+        .firstOrNull { exercise -> exercise.exerciseId == trimmed }
+        ?.name
+    if (catalogName != null) return catalogName
+    return trimmed
+        .split('_')
+        .filter { word -> word.isNotBlank() }
+        .joinToString(separator = " ") { word ->
+            word.replaceFirstChar { ch -> ch.uppercaseChar() }
+        }
+        .ifBlank { "current movement" }
+}
+
+/**
+ * Action buttons row inside [FollowUpDeltaConfirmationCard] offering a tailored accept CTA and `"Keep Current"`.
+ *
+ * @param acceptLabel Specific action button label (`"Apply Swap"`, `"Save Note"`, or `"Update Focus"`).
+ * @param onAccept Callback invoked when the primary accept button is tapped.
  * @param onDismiss Callback invoked when `"Keep Current"` is tapped.
  */
 @Composable
 private fun DeltaActionButtonsRow(
+    acceptLabel: String,
     onAccept: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1129,7 +1367,7 @@ private fun DeltaActionButtonsRow(
                 .defaultMinSize(minHeight = TouchTargetMinHeight)
                 .testTag("coach_accept_delta_button"),
         ) {
-            Text(text = "Update Focus", style = MaterialTheme.typography.labelMedium)
+            Text(text = acceptLabel, style = MaterialTheme.typography.labelMedium)
         }
         TextButton(
             onClick = onDismiss,

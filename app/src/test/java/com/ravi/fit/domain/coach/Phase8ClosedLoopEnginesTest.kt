@@ -440,6 +440,226 @@ class Phase8ClosedLoopEnginesTest {
         assertNull(normalAt40h.fatigueWarning)
     }
 
+    /**
+     * Verifies `BUG-01`: an accepted [ProposedStrengthSwap] (`barbell_back_squat -> goblet_squats`)
+     * substitutes the matching slot in both [StrengthContinuityEngine.evaluateTemplateStatus] and
+     * [StrengthContinuityEngine.buildTailoredPlan], populating `swappedFromExerciseName` and rationale.
+     */
+    @Test
+    fun strengthContinuityEngine_appliesAcceptedProposedStrengthSwapToSlotAndStatus() {
+        val squatTemplate = StrengthSeedCatalog.defaultTemplates()
+            .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT }
+        val acceptedSwap = ProposedStrengthSwap(
+            templateId = StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT,
+            fromExerciseId = "barbell_back_squat",
+            toExerciseId = "goblet_squats",
+            reason = "Lower axial knee shear this week.",
+            createdAtEpochMillis = BASE_EPOCH_MILLIS,
+        )
+
+        val status = StrengthContinuityEngine.evaluateTemplateStatus(
+            template = squatTemplate,
+            completedSessions = emptyList(),
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+            acceptedSwap = acceptedSwap,
+        )
+        val tailored = StrengthContinuityEngine.buildTailoredPlan(
+            template = squatTemplate,
+            completedSessions = emptyList(),
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+            acceptedSwap = acceptedSwap,
+        )
+
+        val statusFirstDiff = status.defaultSafePlan.exerciseDiffs.first()
+        val tailoredFirstDiff = tailored.exerciseDiffs.first()
+        assertEquals("goblet_squats", statusFirstDiff.exerciseId)
+        assertEquals("Goblet Squats", statusFirstDiff.exerciseName)
+        assertEquals("Barbell Back Squat", statusFirstDiff.swappedFromExerciseName)
+        assertEquals("goblet_squats", tailoredFirstDiff.exerciseId)
+        assertEquals("Barbell Back Squat", tailoredFirstDiff.swappedFromExerciseName)
+        assertTrue(tailored.rationale.contains("Barbell Back Squat → Goblet Squats"))
+    }
+
+    /**
+     * Verifies `BUG-03`: tailoring `home_full_body_circuit` to `EXPRESS_30M` sets `45s × 2` on
+     * main circuit stations while preserving `20s` Core Finisher durations (never overwritten to `45s`),
+     * and keeps `20s × 2` on Core Finishers under `TimeBudget.FULL`.
+     */
+    @Test
+    fun strengthContinuityEngine_expressCircuitPreservesCoreFinisher20sAndReducesMainStations() {
+        val circuitTemplate = StrengthSeedCatalog.defaultTemplates()
+            .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HOME_CIRCUIT }
+
+        val fullPlan = StrengthContinuityEngine.buildTailoredPlan(
+            template = circuitTemplate,
+            completedSessions = emptyList(),
+            timeBudget = TimeBudget.FULL,
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        val expressPlan = StrengthContinuityEngine.buildTailoredPlan(
+            template = circuitTemplate,
+            completedSessions = emptyList(),
+            timeBudget = TimeBudget.EXPRESS_30M,
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+
+        val mainStations = expressPlan.exerciseDiffs.take(MAIN_CIRCUIT_STATION_COUNT)
+        val coreFinishersExpress = expressPlan.exerciseDiffs.drop(MAIN_CIRCUIT_STATION_COUNT)
+        val coreFinishersFull = fullPlan.exerciseDiffs.drop(MAIN_CIRCUIT_STATION_COUNT)
+
+        assertTrue(mainStations.all { diff ->
+            diff.prescribedSets.size == 2 && diff.prescribedSets.all { set -> set.repsOrSeconds == 45 }
+        })
+        assertTrue(coreFinishersExpress.all { diff ->
+            diff.prescribedSets.all { set -> set.repsOrSeconds == 20 }
+        })
+        assertTrue(coreFinishersFull.all { diff ->
+            diff.prescribedSets.size == 2 && diff.prescribedSets.all { set -> set.repsOrSeconds == 20 }
+        })
+    }
+
+    /**
+     * Verifies `BUG-06` and `P0-1`: [NextRunFocusEngine.resolvePreRunBriefing] retains a newer
+     * Strength-Coach-authored [NextRunFocusCue] even when `sourceSessionId != latestQualifyingRun.sessionId`,
+     * and `capReasonLine` leads with `"Heavy Squat Based 25h ago · Coach ≤ 138 BPM"` on peak soreness.
+     */
+    @Test
+    fun nextRunFocusEngine_keepsNewerStrengthAuthoredRunCueAndPrioritizesSquatPeakReason() {
+        val latestRun = buildSampleRun(
+            sessionId = RUN_ID_NEW,
+            startEpochMillis = BASE_EPOCH_MILLIS - TWO_HOURS_MILLIS,
+            durationSeconds = 1_800L,
+            driftPercent = 3.2,
+            walkBreaks = 0,
+        )
+        val autoCue = NextRunFocusEngine.buildAutoCue(
+            runs = listOf(latestRun),
+            zone2FloorBpm = 126,
+            zone2CeilingBpm = 144,
+            runningStage = RunningStage.BASE_BUILDER_60M,
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        val strengthAuthoredCue = NextRunFocusCue(
+            sourceSessionId = "strength-squat-session-9",
+            sourceLabel = "Coach cue ✨",
+            wholeRunCapBpm = 138,
+            openingPaceChip = "Open Km 1–2 ~7:55/km",
+            durabilityGoalChip = "Goal: 24m continuous",
+            summaryLine = "Protect quads after Heavy Squat session.",
+            createdAtEpochMillis = BASE_EPOCH_MILLIS - ONE_HOUR_MILLIS,
+            isCoachUpgraded = true,
+        )
+        val peakSquatFatigue = LowerBodyFatigueWarning(
+            triggerWorkoutTitle = "Heavy Squat Based",
+            hoursSinceLift = 25,
+            isPeakSorenessWindow = true,
+            suggestedRecoveryCeilingBpm = 139,
+            guidanceMessage = "Cap easy run near 139 BPM.",
+        )
+
+        val briefing = NextRunFocusEngine.resolvePreRunBriefing(
+            autoCue = autoCue,
+            coachCue = strengthAuthoredCue,
+            latestQualifyingRun = latestRun,
+            fatigueWarning = peakSquatFatigue,
+            bodyNote = null,
+            zone2FloorBpm = 126,
+            zone2CeilingBpm = 144,
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+
+        assertTrue(briefing.isCoachUpgraded)
+        assertEquals("Coach cue ✨", briefing.sourceBadge)
+        assertEquals(138, briefing.wholeRunCapBpm)
+        assertTrue(briefing.isPeakSoreness)
+        assertEquals("Heavy Squat Based 25h ago · Coach ≤ 138 BPM", briefing.capReasonLine)
+    }
+
+    /**
+     * Verifies `BUG-07` and `BUG-12`: accessory `SetType.WORKING` slots (`Romanian Deadlift`) earn
+     * `+2.5 lb` at `loggedRir >= 2`, `allowProgression = false` (`"Use last loads"`) holds exact
+     * prior weights, and `0 lb` `assisted_pull_ups` receives `+5.0 lb` / `+10.0 lb` counterweight
+     * assistance on `11–20d` and `21d+` layoffs with `"0 lb assist × 8"` formatting.
+     */
+    @Test
+    fun strengthContinuityEngine_progressesWorkingAccessoriesHoldsRawLoadsAndDeloadsZeroAssist() {
+        val benchTemplate = StrengthSeedCatalog.defaultTemplates()
+            .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH }
+        val priorBenchRecord = StrengthContinuityEngine.PriorSessionRecord(
+            sessionId = "s-bench-prior",
+            sourceTemplateId = benchTemplate.templateId,
+            completedAtEpochMillis = BASE_EPOCH_MILLIS - THREE_DAYS_MILLIS,
+            isTimedCircuit = false,
+            exercises = listOf(
+                StrengthContinuityEngine.PriorSessionExercise(
+                    exerciseId = "barbell_bench_press",
+                    exerciseName = "Barbell Bench Press",
+                    movementPattern = MovementPattern.HORIZONTAL_PUSH,
+                    sets = listOf(
+                        StrengthContinuityEngine.PriorLoggedSet(SetType.TOP, 160.0, 5, false, loggedRir = 2),
+                    ),
+                ),
+                StrengthContinuityEngine.PriorSessionExercise(
+                    exerciseId = "romanian_deadlift",
+                    exerciseName = "Romanian Deadlift (RDL)",
+                    movementPattern = MovementPattern.HINGE,
+                    sets = listOf(
+                        StrengthContinuityEngine.PriorLoggedSet(SetType.WORKING, 135.0, 8, false, loggedRir = 2),
+                    ),
+                ),
+            ),
+        )
+
+        val progressed = StrengthContinuityEngine.buildInitialPrescribedSetsForTemplate(
+            template = benchTemplate,
+            priorSameTemplateRecord = priorBenchRecord,
+            allowProgression = true,
+        )
+        val rawHeld = StrengthContinuityEngine.buildInitialPrescribedSetsForTemplate(
+            template = benchTemplate,
+            priorSameTemplateRecord = priorBenchRecord,
+            allowProgression = false,
+        )
+
+        assertEquals(137.5, progressed[1].first().weightLbs, EPSILON)
+        assertEquals(160.0, rawHeld[0].first { it.setType == SetType.TOP }.weightLbs, EPSILON)
+        assertEquals(135.0, rawHeld[1].first().weightLbs, EPSILON)
+
+        val squatTemplate = StrengthSeedCatalog.defaultTemplates()
+            .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT }
+        val zeroAssistNormal = StrengthContinuityEngine.buildTailoredPlan(
+            template = squatTemplate,
+            completedSessions = emptyList(),
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        assertEquals("0 lb assist × 8", zeroAssistNormal.exerciseDiffs[1].summaryBeforeAfter)
+
+        val zeroAssist14d = buildCompletedSquatSummary(
+            sessionId = "s-zero-14d",
+            completedAtMillis = BASE_EPOCH_MILLIS - FOURTEEN_DAYS_MILLIS,
+            squatWeight = 185.0,
+            squatRir = 2,
+            assistedWeight = 0.0,
+        )
+        val reEntryZeroAssist = StrengthContinuityEngine.buildTailoredPlan(
+            template = squatTemplate,
+            completedSessions = listOf(zeroAssist14d),
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        assertEquals(5.0, reEntryZeroAssist.exerciseDiffs[1].prescribedSets.first().weightLbs, EPSILON)
+
+        val zeroAssist25d = zeroAssist14d.copy(
+            sessionId = "s-zero-25d",
+            completedAtEpochMillis = BASE_EPOCH_MILLIS - TWENTY_FIVE_DAYS_MILLIS,
+        )
+        val rampBackZeroAssist = StrengthContinuityEngine.buildTailoredPlan(
+            template = squatTemplate,
+            completedSessions = listOf(zeroAssist25d),
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        assertEquals(10.0, rampBackZeroAssist.exerciseDiffs[1].prescribedSets.first().weightLbs, EPSILON)
+    }
+
     private fun hasSpanForText(
         annotated: androidx.compose.ui.text.AnnotatedString,
         substring: String,
@@ -557,5 +777,6 @@ class Phase8ClosedLoopEnginesTest {
         private const val FOURTEEN_DAYS_MILLIS = 14L * ONE_DAY_MILLIS
         private const val FIFTEEN_DAYS_MILLIS = 15L * ONE_DAY_MILLIS
         private const val TWENTY_FIVE_DAYS_MILLIS = 25L * ONE_DAY_MILLIS
+        private const val MAIN_CIRCUIT_STATION_COUNT = 5
     }
 }

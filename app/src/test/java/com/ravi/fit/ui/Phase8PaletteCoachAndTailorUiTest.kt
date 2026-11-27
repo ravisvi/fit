@@ -190,14 +190,16 @@ class Phase8PaletteCoachAndTailorUiTest {
 
         composeRule.onNodeWithText("Coach cue ✨").assertIsDisplayed()
         composeRule.onNodeWithText("Cap ≤ 138 BPM").assertIsDisplayed()
+        composeRule.onNodeWithText("Heavy Squat Based 25h ago · Coach ≤ 138 BPM", substring = true).assertIsDisplayed()
         capturePixelScreenshot(SHOT_TODAY_BRIEFING_DARK)
     }
 
     /**
      * Test 2: Verifies `WorkoutCoachCard` renders structured JSON debrief (`coach_structured_debrief_1`
-     * with `✓ What Went Well`, `▲ Diagnosis`, `🎯 Next Run Focus`, zero `**`) and inline follow-up
-     * delta confirmation (`coach_followup_delta_card`, `coach_accept_delta_button` -> `"Focus updated ✓"`),
-     * capturing `p8_coach_structured_dark.png`.
+     * with `✓ What Went Well`, `▲ Diagnosis`, `🎯 Next Run Focus`, `"Active on Today ✓"`, zero `**`),
+     * inline follow-up delta confirmation with humanized `"Barbell Back Squat → Goblet Squats"`,
+     * switches the earlier debrief badge to `"Superseded"` on acceptance (`P0-3`), captures
+     * `p8_coach_structured_dark.png`, and verifies the accepted swap applies in `TailorWorkoutSheet` (`BUG-01`).
      */
     @Test
     fun workoutCoachCard_rendersStructuredDebriefAndFollowUpDeltaAcceptanceDark() {
@@ -230,6 +232,7 @@ class Phase8PaletteCoachAndTailorUiTest {
         composeRule.onNodeWithText("✓ What Went Well").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("▲ Diagnosis").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("🎯 Next Run Focus").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Active on Today ✓").performScrollTo().assertIsDisplayed()
         composeRule.onAllNodes(hasText(RAW_BOLD_STARS, substring = true)).assertCountEquals(ZERO_INT)
 
         composeRule.onNodeWithTag("coach_question_input").performScrollTo().performTextInput("Left knee felt tight at Km 4")
@@ -240,12 +243,28 @@ class Phase8PaletteCoachAndTailorUiTest {
         }
 
         composeRule.onNodeWithTag("coach_followup_delta_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Barbell Back Squat → Goblet Squats", substring = true).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("coach_accept_delta_button").performScrollTo().performClick()
         composeRule.onNodeWithText("Focus updated ✓").performScrollTo().assertIsDisplayed()
-        awaitCondition { fixture.coachViewModel.uiState.value.activeBodyNote != null }
+        awaitCondition {
+            fixture.coachViewModel.uiState.value.activeBodyNote != null &&
+                fixture.coachViewModel.uiState.value.acceptedSwapsByTemplateId.containsKey(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT)
+        }
         assertEquals("Left knee tight on Km 4", fixture.coachViewModel.uiState.value.activeBodyNote?.note)
         assertEquals(138, fixture.coachViewModel.uiState.value.activeRunFocusCue?.wholeRunCapBpm)
+        composeRule.onNodeWithText("Superseded").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Active on Today ✓").assertDoesNotExist()
         capturePixelScreenshot(SHOT_COACH_STRUCTURED_DARK)
+
+        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("nav_strength").performClick()
+        composeRule.onNodeWithTag("customize_template_${StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT}")
+            .performScrollTo()
+            .performClick()
+        composeRule.onNodeWithTag("tailor_workout_sheet").assertIsDisplayed()
+        composeRule.onNodeWithText("Goblet Squats").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("🎯 Swapped from Barbell Back Squat").performScrollTo().assertIsDisplayed()
     }
 
     /**
@@ -321,6 +340,28 @@ class Phase8PaletteCoachAndTailorUiTest {
         composeRule.onAllNodes(
             hasAnyAncestor(hasTestTag("tailor_circuit_spec_card")) and hasText("RIR", substring = true),
         ).assertCountEquals(ZERO_INT)
+
+        composeRule.onNodeWithTag("tailor_time_EXPRESS_30M").performClick()
+        awaitCondition {
+            fixture.strengthViewModel.uiState.value.tailorSheet.timeBudget == TimeBudget.EXPRESS_30M
+        }
+        composeRule.onAllNodes(hasText("45s × 2")).onFirst().performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodes(hasText("20s × 1")).onFirst().performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("start_tailored_workout_button").performClick()
+        awaitCondition {
+            val active = fixture.strengthViewModel.uiState.value.activeSession
+            active != null &&
+                active.sourceTemplateId == StrengthSeedCatalog.TEMPLATE_HOME_CIRCUIT &&
+                active.exerciseGroups.isNotEmpty()
+        }
+        composeRule.onNodeWithTag("active_workout_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("guided_circuit_player_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Round 1 / 2").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("circuit_start_guided_button").performScrollTo().performClick()
+        composeRule.onNodeWithText("Round 1 / 2").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Work").performScrollTo().assertIsDisplayed()
+        capturePixelScreenshot(SHOT_CIRCUIT_PLAYER_DARK)
     }
 
     /**
@@ -389,6 +430,107 @@ class Phase8PaletteCoachAndTailorUiTest {
                 fixture.strengthViewModel.uiState.value.restTimer.isRunning
         }
         composeRule.onNodeWithTag("active_rest_timer_banner").assertIsDisplayed()
+    }
+
+    /**
+     * Test 5: Verifies `BUG-05` and `P1-4`: dismissing the active pre-run cue from `TodayScreen`
+     * hides the Run 2 auto cue behind `"Zone 2 target"` and presents an `"Undo"` snackbar that
+     * restores the cue when tapped.
+     */
+    @Test
+    fun todayScreen_dismissesRunCueWithUndoSnackbarAndRestoresCue() {
+        val nowMillis = System.currentTimeMillis()
+        val olderRun = buildQualifyingRun(
+            sessionId = "p8-run-old",
+            title = "Earlier Zone 2 Run",
+            startEpochMillis = nowMillis - TWO_DAYS_MILLIS,
+        )
+        val newerRun = buildQualifyingRun(
+            sessionId = QUALIFYING_RUN_ID,
+            title = "Latest Zone 2 Run",
+            startEpochMillis = nowMillis - TWO_HOURS_MILLIS,
+        )
+        val fixture = createPhase8Fixture(
+            rawRuns = listOf(olderRun, newerRun),
+            initialClockMillis = nowMillis,
+        )
+
+        mountPhase8FitApp(fixture = fixture, darkTheme = true)
+        awaitCondition { fixture.runsViewModel.uiState.value.analyzedRuns.size == 2 }
+
+        composeRule.onAllNodes(hasText("Auto cue ·", substring = true)).onFirst().assertIsDisplayed()
+        composeRule.onNodeWithTag("today_run_cue_menu_button").performClick()
+        composeRule.onNodeWithText("Dismiss cue").performClick()
+
+        awaitCondition { fixture.coachViewModel.uiState.value.isRunCueDismissed }
+        composeRule.onNodeWithText("Zone 2 target").assertIsDisplayed()
+        composeRule.onNodeWithText("Pre-run cue dismissed").assertIsDisplayed()
+        composeRule.onNodeWithText("Undo").performClick()
+
+        awaitCondition { !fixture.coachViewModel.uiState.value.isRunCueDismissed }
+        composeRule.onAllNodes(hasText("Auto cue ·", substring = true)).onFirst().assertIsDisplayed()
+    }
+
+    /**
+     * Test 6: Verifies `BUG-04` and `BUG-08`: mid-workout `"✨ Tailor"` deletes excess uncompleted
+     * sets while keeping completed sets untouched, shows the `"Updated remaining sets"` snackbar,
+     * and finishing with `"Update Template"` preserves master `targetSets` (`3` on `assisted_pull_ups`)
+     * despite the tailored session running fewer sets.
+     */
+    @Test
+    fun activeStrengthScreen_midWorkoutTailorDeletesExcessSetsAndUpdateTemplatePreservesMasterTargets() {
+        val nowMillis = System.currentTimeMillis()
+        val fixture = createPhase8Fixture(rawRuns = emptyList(), initialClockMillis = nowMillis)
+        seedCompletedHeavySquat(fixture = fixture, completedAtMillis = nowMillis - TWO_DAYS_MILLIS)
+
+        mountPhase8FitApp(fixture = fixture, darkTheme = false)
+        composeRule.onNodeWithTag("nav_strength").performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.templates.size == SEEDED_TEMPLATE_COUNT }
+
+        composeRule.onNodeWithTag("start_template_${StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT}")
+            .performScrollTo()
+            .performClick()
+        awaitCondition {
+            val active = fixture.strengthViewModel.uiState.value.activeSession
+            active != null && active.exerciseGroups.size >= 2
+        }
+        assertEquals(4, activeGroup(fixture, FIRST_GROUP_ORDER).sets.size)
+        assertEquals(3, activeGroup(fixture, SECOND_GROUP_ORDER).sets.size)
+
+        val firstSquatSet = activeGroup(fixture, FIRST_GROUP_ORDER).sets.first()
+        composeRule.onNodeWithTag("complete_set_${firstSquatSet.setId}").performScrollTo().performClick()
+        awaitCondition { activeGroup(fixture, FIRST_GROUP_ORDER).sets.first().isCompleted }
+
+        composeRule.onNodeWithTag("active_tailor_button").performClick()
+        composeRule.onNodeWithTag("tailor_workout_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("tailor_legs_SORE_PROTECT_RUN").performClick()
+        composeRule.onNodeWithTag("tailor_time_EXPRESS_30M").performClick()
+        awaitCondition {
+            val sheet = fixture.strengthViewModel.uiState.value.tailorSheet
+            sheet.legsReadiness == LegsReadiness.SORE_PROTECT_RUN &&
+                sheet.timeBudget == TimeBudget.EXPRESS_30M
+        }
+
+        composeRule.onNodeWithTag("start_tailored_workout_button").performClick()
+        awaitCondition {
+            activeGroup(fixture, FIRST_GROUP_ORDER).sets.size == 3 &&
+                activeGroup(fixture, SECOND_GROUP_ORDER).sets.size == 2
+        }
+        assertTrue(activeGroup(fixture, FIRST_GROUP_ORDER).sets.first().isCompleted)
+        composeRule.onNodeWithText("Updated remaining sets").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("move_down_$SECOND_GROUP_ORDER").performScrollTo().performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.activeSession?.hasStructuralChanges == true }
+
+        composeRule.onNodeWithTag("top_finish_workout_button").performClick()
+        composeRule.onNodeWithTag("finish_template_choice_prompt").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("finish_update_template_button").performScrollTo().performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.activeSession == null }
+
+        val updatedTemplate = fixture.strengthViewModel.uiState.value.templates
+            .first { template -> template.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT }
+        val assistedSlot = updatedTemplate.slots.first { slot -> slot.exerciseId == "assisted_pull_ups" }
+        assertEquals(3, assistedSlot.targetSets)
     }
 
     private fun seedCompletedHeavySquat(
@@ -813,11 +955,13 @@ class Phase8PaletteCoachAndTailorUiTest {
         private const val SHOT_COACH_STRUCTURED_DARK = "p8_coach_structured_dark.png"
         private const val SHOT_TAILOR_SHEET_DARK = "p8_tailor_sheet_dark.png"
         private const val SHOT_ACTIVE_RIR_TARGET_LIGHT = "p8_active_rir_target_light.png"
+        private const val SHOT_CIRCUIT_PLAYER_DARK = "p8_circuit_player_dark.png"
 
         private const val QUALIFYING_RUN_ID = "p8-run-1"
         private const val SEEDED_TEMPLATE_COUNT = 4
         private const val VIEWPORT_HEIGHT_DP = 891
         private const val FIRST_GROUP_ORDER = 0
+        private const val SECOND_GROUP_ORDER = 1
         private const val TWO_MESSAGES = 2
         private const val FOUR_MESSAGES = 4
         private const val RAW_BOLD_STARS = "**"
@@ -832,6 +976,7 @@ class Phase8PaletteCoachAndTailorUiTest {
         private const val THIRTY_TWO_MINUTES_MILLIS = 32L * ONE_MINUTE_MILLIS
         private const val TWO_HOURS_MILLIS = 7_200_000L
         private const val TWENTY_FIVE_HOURS_MILLIS = 90_000_000L
+        private const val TWO_DAYS_MILLIS = 2L * 86_400_000L
         private const val FOURTEEN_DAYS_MILLIS = 14L * 86_400_000L
 
         private const val FULL_PNG_QUALITY = 100
@@ -863,6 +1008,12 @@ class Phase8PaletteCoachAndTailorUiTest {
                 "openingPaceChip": "Open Km 1–2 ~7:45/km",
                 "durabilityGoalChip": "Goal: 20m continuous",
                 "summaryLine": "Protect left knee while staying aerobic."
+              },
+              "proposedStrengthSwap": {
+                "templateId": "heavy_squat",
+                "fromExerciseId": "barbell_back_squat",
+                "toExerciseId": "goblet_squats",
+                "reason": "Reduce axial knee shear this week."
               },
               "bodyNote": {
                 "note": "Left knee tight on Km 4",

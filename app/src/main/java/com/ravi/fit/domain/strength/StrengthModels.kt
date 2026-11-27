@@ -498,6 +498,8 @@ data class PrescribedSetSpec(
  * @property previousTopWeightLbs Prior completed top/working load for comparison, or `null` if none.
  * @property prescribedSets Ordered list of [PrescribedSetSpec] rows for this exercise.
  * @property summaryBeforeAfter Concise diff string (e.g., `"170 → 152.5 lb × 5 (-10%)"`).
+ * @property previousSetCount Baseline set count before tailoring adjustments (used for `3→2 sets` diffs).
+ * @property swappedFromExerciseName Original slot exercise name when replaced by an accepted Coach swap.
  */
 data class TailoredExerciseDiff(
     val slotIndex: Int,
@@ -508,6 +510,8 @@ data class TailoredExerciseDiff(
     val previousTopWeightLbs: Double?,
     val prescribedSets: List<PrescribedSetSpec>,
     val summaryBeforeAfter: String,
+    val previousSetCount: Int = prescribedSets.size,
+    val swappedFromExerciseName: String? = null,
 )
 
 /**

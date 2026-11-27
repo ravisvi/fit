@@ -79,6 +79,13 @@ interface CoachRepository {
     suspend fun acceptProposedStrengthSwap(swap: ProposedStrengthSwap) {}
 
     /**
+     * Clears any accepted [ProposedStrengthSwap] cue matching [templateId].
+     *
+     * @param templateId Target template slug or display title.
+     */
+    suspend fun clearAcceptedStrengthSwap(templateId: String) {}
+
+    /**
      * Saves a 7-day [CrossModalBodyNote] shared between Running and Strength tailoring.
      *
      * @param note Athlete physical feedback note and optional BPM offset.
@@ -91,6 +98,13 @@ interface CoachRepository {
      * @param sessionId Run session identifier associated with the dismissed cue.
      */
     suspend fun dismissRunCue(sessionId: String) {}
+
+    /**
+     * Restores a previously dismissed pre-run focus cue for [sessionId] when the athlete taps Undo.
+     *
+     * @param sessionId Run session identifier associated with the dismissed cue.
+     */
+    suspend fun undoDismissRunCue(sessionId: String) {}
 
     /**
      * Fetches or returns same-day cached Gemini multi-variant tailoring refinements across
@@ -196,14 +210,19 @@ class OfflineFirstCoachRepository(
      */
     override suspend fun acceptProposedRunFocus(cue: NextRunFocusCue) {
         val dao = coachingCueDao ?: return
-        val upgraded = cue.copy(isCoachUpgraded = true, sourceLabel = "Coach cue ✨")
+        val nowMillis = clockMillis()
+        val upgraded = cue.copy(
+            isCoachUpgraded = true,
+            sourceLabel = "Coach cue ✨",
+            createdAtEpochMillis = nowMillis,
+        )
         dao.upsertCue(
             CoachingCueEntity(
                 cueKey = CoachingCueKeys.KEY_ACTIVE_RUN_FOCUS,
                 category = CoachingCueKeys.CATEGORY_RUN_FOCUS,
                 payloadJson = StructuredCoachJsonCodec.encodeNextRunFocus(upgraded),
                 sourceWorkoutKey = RunCoachContext.buildRunWorkoutKey(cue.sourceSessionId),
-                updatedAtEpochMillis = clockMillis(),
+                updatedAtEpochMillis = nowMillis,
                 expiresAtEpochMillis = null,
                 isDismissed = false,
             ),
@@ -217,17 +236,36 @@ class OfflineFirstCoachRepository(
      */
     override suspend fun acceptProposedStrengthSwap(swap: ProposedStrengthSwap) {
         val dao = coachingCueDao ?: return
+        val normalizedTemplateId = CoachingCueKeys.normalizeTemplateId(swap.templateId)
+        val normalizedSwap = swap.copy(templateId = normalizedTemplateId)
         dao.upsertCue(
             CoachingCueEntity(
-                cueKey = CoachingCueKeys.strengthSwapKey(swap.templateId),
+                cueKey = CoachingCueKeys.strengthSwapKey(normalizedTemplateId),
                 category = CoachingCueKeys.CATEGORY_STRENGTH_SWAP,
-                payloadJson = StructuredCoachJsonCodec.encodeProposedStrengthSwap(swap),
-                sourceWorkoutKey = "template:${swap.templateId}",
+                payloadJson = StructuredCoachJsonCodec.encodeProposedStrengthSwap(normalizedSwap),
+                sourceWorkoutKey = "template:$normalizedTemplateId",
                 updatedAtEpochMillis = clockMillis(),
                 expiresAtEpochMillis = null,
                 isDismissed = false,
             ),
         )
+    }
+
+    /**
+     * Deletes any persisted strength swap cue for [templateId].
+     *
+     * @param templateId Target template slug or display title.
+     */
+    override suspend fun clearAcceptedStrengthSwap(templateId: String) {
+        val dao = coachingCueDao ?: return
+        val normalizedId = CoachingCueKeys.normalizeTemplateId(templateId)
+        if (normalizedId.isNotEmpty()) {
+            dao.deleteCue(CoachingCueKeys.strengthSwapKey(normalizedId))
+        }
+        val trimmed = templateId.trim()
+        if (trimmed.isNotEmpty() && trimmed != normalizedId) {
+            dao.deleteCue(CoachingCueKeys.strengthSwapKey(trimmed))
+        }
     }
 
     /**
@@ -260,19 +298,45 @@ class OfflineFirstCoachRepository(
         val existing = dao.getCue(CoachingCueKeys.KEY_ACTIVE_RUN_FOCUS)
         val workoutKey = RunCoachContext.buildRunWorkoutKey(sessionId)
         if (existing != null) {
-            dao.upsertCue(existing.copy(isDismissed = true, updatedAtEpochMillis = clockMillis()))
+            dao.upsertCue(
+                existing.copy(
+                    sourceWorkoutKey = workoutKey,
+                    isDismissed = true,
+                    updatedAtEpochMillis = clockMillis(),
+                ),
+            )
         } else {
             dao.upsertCue(
                 CoachingCueEntity(
                     cueKey = CoachingCueKeys.KEY_ACTIVE_RUN_FOCUS,
                     category = CoachingCueKeys.CATEGORY_RUN_FOCUS,
-                    payloadJson = "{}",
+                    payloadJson = EMPTY_CUE_PAYLOAD_JSON,
                     sourceWorkoutKey = workoutKey,
                     updatedAtEpochMillis = clockMillis(),
                     expiresAtEpochMillis = null,
                     isDismissed = true,
                 ),
             )
+        }
+    }
+
+    /**
+     * Reverts a dismissed pre-run focus cue when the athlete taps Undo on the dismissal snackbar.
+     *
+     * @param sessionId Run session identifier associated with the cue.
+     */
+    override suspend fun undoDismissRunCue(sessionId: String) {
+        val dao = coachingCueDao ?: return
+        val existing = dao.getCue(CoachingCueKeys.KEY_ACTIVE_RUN_FOCUS) ?: return
+        if (existing.payloadJson != EMPTY_CUE_PAYLOAD_JSON) {
+            dao.upsertCue(
+                existing.copy(
+                    isDismissed = false,
+                    updatedAtEpochMillis = clockMillis(),
+                ),
+            )
+        } else {
+            dao.deleteCue(CoachingCueKeys.KEY_ACTIVE_RUN_FOCUS)
         }
     }
 
@@ -353,7 +417,9 @@ class OfflineFirstCoachRepository(
         }
         if (context is StrengthCoachContext && debrief.nextStrengthFocus != null) {
             val cue = debrief.nextStrengthFocus
-            val targetTemplateId = cue.templateId.ifBlank { extractTemplateSlug(context) }
+            val targetTemplateId = CoachingCueKeys.normalizeTemplateId(
+                cue.templateId.ifBlank { extractTemplateSlug(context) },
+            )
             val normalizedCue: NextStrengthFocusCue = cue.copy(
                 templateId = targetTemplateId,
                 sourceSessionId = context.sessionId,
@@ -415,10 +481,9 @@ class OfflineFirstCoachRepository(
 
     private fun extractTemplateSlug(context: WorkoutCoachContext): String = when (context) {
         is RunCoachContext -> ""
-        is StrengthCoachContext -> context.templateTitle
-            .lowercase()
-            .replace(Regex("[^a-z0-9]+"), "_")
-            .trim('_')
+        is StrengthCoachContext -> CoachingCueKeys.normalizeTemplateId(
+            context.sourceTemplateId.ifBlank { context.templateTitle },
+        )
     }
 
     private fun resolveLocalDateKey(epochMillis: Long): String =
@@ -474,5 +539,6 @@ class OfflineFirstCoachRepository(
     companion object {
         private const val MODEL_TIMESTAMP_OFFSET_MILLIS: Long = 1L
         private const val TAILOR_CACHE_TTL_MILLIS: Long = 24L * 60L * 60L * 1_000L
+        private const val EMPTY_CUE_PAYLOAD_JSON: String = "{}"
     }
 }
