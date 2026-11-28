@@ -2,8 +2,9 @@
 # On-demand local launcher for TinyTeam on SimplyFit.
 # Examples:
 #   ./scripts/tinyteam.sh status
+#   ./scripts/tinyteam.sh dispatch --launch
 #   ./scripts/tinyteam.sh run triager
-#   ./scripts/tinyteam.sh run triager --issue 9
+#   ./scripts/tinyteam.sh run triager --issue 11
 #   ./scripts/tinyteam.sh run all
 
 set -euo pipefail

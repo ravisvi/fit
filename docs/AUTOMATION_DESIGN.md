@@ -79,7 +79,7 @@ Build **`tinyteam`**—an open-source autonomous product & engineering team pack
 - `adapter`: stack adapter (`android-compose-robolectric` for SimplyFit; `python-pytest` for `tinyteam` itself; pluggable for `web-playwright` later).
 - `commands`: build command, test command, snapshot record/verify flags, JUnit XML path, screenshot output path.
 - `scopes`: active buildable scope (`scope:current`) vs. future roadmap (`scope:backlog`).
-- `oversized_pr_thresholds`: max files (`6`), max net LOC (`350`), protected paths (e.g., `FitDatabase.kt`, `gradle/libs.versions.toml`, `AndroidManifest.xml`).
+- `security` thresholds: max PR files (`6`), max net LOC (`1,000`), `max_handoffs_per_thread` (`4`), `owner_only_comment_triggers` (`true`), `require_owner_approval_for_tuner_and_external` (`true`), and protected paths (`FitDatabase.kt`, `gradle/libs.versions.toml`, `AndroidManifest.xml`).
 - `models`, `schedule`, and `token_budgets`: logical model role mappings, cron schedules, and monthly cost cap.
 - `upstream_feedback`: `enabled: false` by default (`true` on SimplyFit), target repo (`ravisvi/tinyteam`), mode (`issue` or `issue_and_draft_pr`).
 
