@@ -231,7 +231,7 @@ To make **all Feature Requests (both PRD items and newly discovered usability id
 ### What Is Robolectric (and Why It Unlocks Free Cloud UI Diffs)?
 > **Robolectric** is an open-source Android testing framework that runs real Android code—including Jetpack Compose UI, Room databases, and ViewModels—**directly inside a normal Java (JVM) unit test** on macOS or Linux, **without booting a slow Android Emulator or needing a physical phone**.
 >
-> SimplyFit already uses Robolectric with hardware-accelerated Compose rendering (`robolectric.pixelCopyRenderMode = "hardware"` in [`app/build.gradle.kts`](../app/build.gradle.kts)) to run **208 tests across 28 suites** and render PNG screenshots in ~24 seconds. Because it needs **no KVM, GPU, or emulator**, it runs seamlessly on free GitHub Actions `ubuntu-latest` cloud runners!
+> SimplyFit already uses Robolectric with hardware-accelerated Compose rendering (`robolectric.pixelCopyRenderMode = "hardware"` in [`app/build.gradle.kts`](../app/build.gradle.kts)) to run **212 tests across 29 suites** and render PNG screenshots in ~23 seconds. Because it needs **no KVM, GPU, or emulator**, it runs seamlessly on free GitHub Actions `ubuntu-latest` cloud runners!
 
 ### Components Built in `tinyteam`
 1. **Stack-Agnostic Visual Diff Engine (`scripts/visual_diff.py`)**
@@ -241,7 +241,7 @@ To make **all Feature Requests (both PRD items and newly discovered usability id
 3. **Artifact & Metrics Hosting (`tinyteam-artifacts` Orphan Branch)**
    - Stores Before/After/Diff PNGs (for inline PR screenshots) and `.tinyteam-metrics/usage.jsonl` on an orphan `tinyteam-artifacts` branch—keeping `main` clean of binary images and telemetry logs.
 4. **Android Compose + Robolectric Adapter (`adapters/android-compose-robolectric/`)**
-   - Golden screenshot harness covering SimplyFit's 9 core screens (`Today`, `Runs`, `RunDetail`, `Strength`, `ActiveWorkout`, `CircuitPlayer`, `TailorSheet`, `TemplateStudio`, `Settings`) at default and `1.3x` font scale, plus semantics invariants (`≥ 48dp` touch targets, non-overlapping bounds, non-clipped labels).
+   - Golden screenshot harness (`SimplyFitGoldenScreenshotTest`) covering SimplyFit's 9 core screens (`Today`, `Runs`, `RunDetail`, `Strength`, `ActiveWorkout`, `CircuitPlayer`, `TailorSheet`, `TemplateStudio`, `Settings`) at default (`1.0x`, dark theme) and `1.3x` accessibility font scale (light theme) — 18 golden PNGs in `app/src/test/snapshots/` (`sf_<screen>_dark.png` and `sf_<screen>_light_130font.png`) — plus semantics invariants (`≥ 48dp` interactive touch targets, non-overlapping bounds, non-clipped labels).
    - `-PrecordSnapshots=true` updates goldens intentionally; default `./gradlew testDebugUnitTest` verifies against goldens.
 
 ---
