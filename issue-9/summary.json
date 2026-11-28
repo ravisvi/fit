@@ -1,0 +1,47 @@
+{
+  "total_screens": 5,
+  "changed_screens": 4,
+  "max_diff_percent": 0.25,
+  "screens": [
+    {
+      "screen": "sf_runs_dark",
+      "status": "changed",
+      "diff_percent": 40.3089,
+      "changed_pixels": 1328503,
+      "total_pixels": 3295809,
+      "composite_file": "sf_runs_dark_diff.png"
+    },
+    {
+      "screen": "sf_settings_dark",
+      "status": "matched",
+      "diff_percent": 0.0,
+      "changed_pixels": 0,
+      "total_pixels": 3295809,
+      "composite_file": null
+    },
+    {
+      "screen": "sf_strength_dark",
+      "status": "changed",
+      "diff_percent": 33.3302,
+      "changed_pixels": 1098500,
+      "total_pixels": 3295809,
+      "composite_file": "sf_strength_dark_diff.png"
+    },
+    {
+      "screen": "sf_today_dark",
+      "status": "changed",
+      "diff_percent": 14.2363,
+      "changed_pixels": 469202,
+      "total_pixels": 3295809,
+      "composite_file": "sf_today_dark_diff.png"
+    },
+    {
+      "screen": "sf_today_light_130font",
+      "status": "changed",
+      "diff_percent": 18.4036,
+      "changed_pixels": 606549,
+      "total_pixels": 3295809,
+      "composite_file": "sf_today_light_130font_diff.png"
+    }
+  ]
+}
