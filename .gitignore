@@ -43,3 +43,6 @@ output-metadata.json
 .LSOverride
 ._*
 Thumbs.db
+
+# TinyTeam Local Telemetry
+.tinyteam-metrics/
