@@ -182,6 +182,49 @@ class AerobicAnalyzerTest {
     }
 
     /**
+     * Verifies B25: sub-second jittered ~1 Hz samples (`999 ms` gaps) accumulate in milliseconds so
+     * a 60-minute Zone 2 run credits all `3600s` without losing fractional intervals.
+     */
+    @Test
+    fun analyzeRun_withJitteredSubSecondIntervals_preservesMillisecondZone2Credit() {
+        val sampleCount = 3600
+        val jitteredSamples = (0 until sampleCount).map { idx ->
+            HeartRateSamplePoint(
+                timestampEpochMillis = BASE_START_MILLIS + (idx * 999L),
+                bpm = 136,
+            )
+        }
+
+        val analyzed = AerobicAnalyzer.analyzeRun(
+            raw = createRawRun(durationSeconds = 3600L, hrSamples = jitteredSamples),
+            floorBpm = DEFAULT_FLOOR_BPM,
+            ceilingBpm = DEFAULT_CEILING_BPM,
+        )
+
+        assertEquals(3600L, analyzed.zoneBreakdown.inZone2Seconds)
+        assertEquals(3600L, analyzed.longestContinuousZone2Seconds)
+    }
+
+    /**
+     * Verifies B25: a sensor dropout exceeding `60s` caps interval credit at `60s` AND resets
+     * the continuous Zone 2 streak so separate bouts are not stitched together.
+     */
+    @Test
+    fun analyzeRun_whenDropoutExceedsSixtySeconds_resetsLongestContinuousZone2Streak() {
+        val samples = buildUniformHrStream(0L, 120L, stepSeconds = 30L, bpm = 136) +
+            buildUniformHrStream(240L, 300L, stepSeconds = 30L, bpm = 136)
+
+        val analyzed = AerobicAnalyzer.analyzeRun(
+            raw = createRawRun(durationSeconds = 330L, hrSamples = samples),
+            floorBpm = DEFAULT_FLOOR_BPM,
+            ceilingBpm = DEFAULT_CEILING_BPM,
+        )
+
+        assertEquals(270L, analyzed.zoneBreakdown.inZone2Seconds)
+        assertEquals(180L, analyzed.longestContinuousZone2Seconds)
+    }
+
+    /**
      * Verifies Efficiency Factor (`Speed ÷ Avg HR`) and pace (`sec/km`) derived from `distanceMeters`,
      * and verifies EF fallback to `speedSamples` when `distanceMeters` is `null`.
      */
@@ -394,6 +437,36 @@ class AerobicAnalyzerTest {
 
         assertTrue(progress.isDeloadWeek)
         assertEquals(32, progress.suggestedNextLongRunMinutes)
+    }
+
+    /**
+     * Verifies B26: `isDeloadWeek` depends on completed prior consecutive weeks so logging the first
+     * run of Week 4 or Week 5 never flips a week between build and deload mid-week.
+     */
+    @Test
+    fun computeBaseBuilderProgress_deloadFlagRemainsStableBeforeAndAfterFirstRunOfWeek() {
+        val threePriorWeeks = listOf(
+            createAnalyzedRunFixture("w1", CURRENT_WEEK_MON.minusWeeks(3), durationMinutes = 30),
+            createAnalyzedRunFixture("w2", CURRENT_WEEK_MON.minusWeeks(2), durationMinutes = 33),
+            createAnalyzedRunFixture("w3", CURRENT_WEEK_MON.minusWeeks(1), durationMinutes = 40),
+        )
+        val fourPriorWeeks = threePriorWeeks + createAnalyzedRunFixture("w4", CURRENT_WEEK_MON, durationMinutes = 32)
+        val week4Now = epochMillisOnUtcNoon(CURRENT_WEEK_WED)
+        val week5Now = epochMillisOnUtcNoon(CURRENT_WEEK_WED.plusWeeks(1))
+
+        val week4BeforeRun = AerobicAnalyzer.computeBaseBuilderProgress(threePriorWeeks, week4Now, UTC_ZONE)
+        val week4AfterRun = AerobicAnalyzer.computeBaseBuilderProgress(fourPriorWeeks, week4Now, UTC_ZONE)
+        val week5BeforeRun = AerobicAnalyzer.computeBaseBuilderProgress(fourPriorWeeks, week5Now, UTC_ZONE)
+        val week5AfterRun = AerobicAnalyzer.computeBaseBuilderProgress(
+            runs = fourPriorWeeks + createAnalyzedRunFixture("w5", CURRENT_WEEK_MON.plusWeeks(1), durationMinutes = 40),
+            nowEpochMillis = week5Now,
+            zoneId = UTC_ZONE,
+        )
+
+        assertTrue(week4BeforeRun.isDeloadWeek)
+        assertTrue(week4AfterRun.isDeloadWeek)
+        assertFalse(week5BeforeRun.isDeloadWeek)
+        assertFalse(week5AfterRun.isDeloadWeek)
     }
 
     /**

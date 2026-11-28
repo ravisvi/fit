@@ -25,7 +25,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.ravi.fit"
+        applicationId = "com.ravi.simplyfit"
         minSdk = 34
         targetSdk = 37
         versionCode = 2
@@ -57,6 +57,8 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.systemProperties["robolectric.pixelCopyRenderMode"] = "hardware"
+                it.systemProperties["tinyteam.recordSnapshots"] =
+                    providers.gradleProperty("recordSnapshots").orElse("false").get()
             }
         }
     }

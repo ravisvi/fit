@@ -1,6 +1,7 @@
 package com.ravi.fit.ui.navigation
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -759,7 +760,19 @@ private fun FitNavHost(
             SettingsDestination(uiState, onAdjustFloorBpm, onAdjustCeilingBpm, onResetZoneToDefault, onSelectRunningStage, onAdjustWeeklyGoal, onHealthConnectAction, coachCallbacks)
         }
         composable(AppRoutes.RUN_DETAIL_PATTERN) { backStackEntry ->
-            RunDetailDestination(backStackEntry, navController, uiState.settings, runsUiState, { navController.popBackStack() }, onSaveRunAnnotation, coachCallbacks)
+            RunDetailDestination(
+                backStackEntry = backStackEntry,
+                navController = navController,
+                settings = uiState.settings,
+                runsUiState = runsUiState,
+                onBackClick = {
+                    if (navController.currentBackStackEntry?.destination?.route == AppRoutes.RUN_DETAIL_PATTERN) {
+                        navController.popBackStack()
+                    }
+                },
+                onSaveRunAnnotation = onSaveRunAnnotation,
+                coachCallbacks = coachCallbacks,
+            )
         }
         composable(AppRoutes.TEMPLATE_STUDIO) {
             TemplateStudioDestination(navController = navController, coachCallbacks = coachCallbacks)
@@ -843,6 +856,8 @@ private fun StrengthDestination(
                 activeRunFocusCue = coachState.activeRunFocusCue,
                 strengthFocusByTemplateId = coachState.strengthFocusByTemplateId,
                 acceptedSwapsByTemplateId = coachState.acceptedSwapsByTemplateId,
+                activeBodyNote = coachState.activeBodyNote,
+                isRunCueDismissed = coachState.isRunCueDismissed,
             )
         },
     )
@@ -984,11 +999,13 @@ private fun TemplateStudioDestination(
         return
     }
     val baseStudioCallbacks = coachCallbacks.strengthCallbacks.studioCallbacks
+    val closeStudioAndPop: () -> Unit = {
+        baseStudioCallbacks.onCloseStudio()
+        popFromTemplateStudio(navController)
+    }
+    BackHandler(onBack = closeStudioAndPop)
     val studioCallbacksWithNavPop = baseStudioCallbacks.copy(
-        onCloseStudio = {
-            baseStudioCallbacks.onCloseStudio()
-            popFromTemplateStudio(navController)
-        },
+        onCloseStudio = closeStudioAndPop,
     )
     TemplateStudioScreen(
         draft = studioDraft,
@@ -1195,7 +1212,11 @@ private fun resolveShellPreRunBriefing(
     }
     val isDismissedForLatestRun = coachUiState.isRunCueDismissed &&
         latestQualifyingRun != null &&
-        isDismissedRunMatch(latestQualifyingRun, coachUiState.dismissedRunWorkoutKey)
+        (
+            isDismissedRunMatch(latestQualifyingRun, coachUiState.dismissedRunWorkoutKey) ||
+                (coachUiState.dismissedRunCueUpdatedAtMillis != null &&
+                    coachUiState.dismissedRunCueUpdatedAtMillis >= latestQualifyingRun.startTimeEpochMillis)
+            )
     return NextRunFocusEngine.resolvePreRunBriefing(
         autoCue = if (isDismissedForLatestRun) null else autoCue,
         coachCue = if (isDismissedForLatestRun) null else coachUiState.activeRunFocusCue,
@@ -1275,6 +1296,8 @@ private fun RunDetailDestination(
                 activeRunFocusCue = coachState.activeRunFocusCue,
                 strengthFocusByTemplateId = coachState.strengthFocusByTemplateId,
                 acceptedSwapsByTemplateId = coachState.acceptedSwapsByTemplateId,
+                activeBodyNote = coachState.activeBodyNote,
+                isRunCueDismissed = coachState.isRunCueDismissed,
             )
         },
     )

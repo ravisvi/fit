@@ -18,9 +18,14 @@ import com.ravi.fit.domain.strength.CompletedStrengthWorkoutSummary
 import com.ravi.fit.domain.strength.LayoffTier
 import com.ravi.fit.domain.strength.LegsReadiness
 import com.ravi.fit.domain.strength.MovementPattern
+import com.ravi.fit.domain.strength.PrescribedSetSpec
 import com.ravi.fit.domain.strength.SetType
 import com.ravi.fit.domain.strength.StrengthContinuityEngine
+import com.ravi.fit.domain.strength.TemplateExerciseSlot
+import com.ravi.fit.domain.strength.TemplateStudioDraft
+import com.ravi.fit.domain.strength.TemplateStudioDraftReducer
 import com.ravi.fit.domain.strength.TimeBudget
+import com.ravi.fit.domain.strength.WorkoutTemplate
 import com.ravi.fit.ui.coach.CoachMarkdownFormatter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -658,6 +663,372 @@ class Phase8ClosedLoopEnginesTest {
             nowEpochMillis = BASE_EPOCH_MILLIS,
         )
         assertEquals(10.0, rampBackZeroAssist.exerciseDiffs[1].prescribedSets.first().weightLbs, EPSILON)
+    }
+
+    /**
+     * Verifies `B3`: [StructuredCoachJsonCodec.parseTailoredVariantsBundle] computes circuit
+     * duration dynamically from actual main/finisher stations and propagates updated rounds and
+     * work seconds into main-station `exerciseDiffs` while preserving 20s finisher stations.
+     */
+    @Test
+    fun structuredCoachJsonCodec_propagatesCircuitRefinementsAndComputesDynamicDuration() {
+        val customThreeStationCircuit = WorkoutTemplate(
+            templateId = "custom_3_station",
+            title = "Custom 3-Station Circuit",
+            focusBadge = "40s / 20s / 60s × 3",
+            isTimedCircuit = true,
+            workSeconds = 40,
+            transitionSeconds = 20,
+            restSeconds = 60,
+            roundsCount = 3,
+            slots = listOf(
+                TemplateExerciseSlot("goblet_squats", "Goblet Squats", MovementPattern.SQUAT, 3, 40, 35.0, isTimed = true),
+                TemplateExerciseSlot("dumbbell_floor_press", "Dumbbell Floor Press", MovementPattern.HORIZONTAL_PUSH, 3, 40, 30.0, isTimed = true),
+                TemplateExerciseSlot("kickstand_rdls", "Kickstand RDLs", MovementPattern.HINGE, 3, 40, 35.0, isTimed = true),
+            ),
+        )
+        val customVariants = StrengthContinuityEngine.buildAllTailoredVariants(
+            template = customThreeStationCircuit,
+            completedSessions = emptyList(),
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        val customReply = """
+            {
+              "rationale": "Extend to 4 rounds at 30s.",
+              "variants": {
+                "normal": {
+                  "circuit": { "rounds": 4, "workSeconds": 30 }
+                }
+              }
+            }
+        """.trimIndent()
+        val parsedCustom = StructuredCoachJsonCodec.parseTailoredVariantsBundle(
+            rawReply = customReply,
+            baselineVariants = customVariants,
+            templateId = customThreeStationCircuit.templateId,
+            lastSessionId = "none",
+            dateKey = "2026-11-27",
+        )!!
+        val normalCustom = parsedCustom.variants["normal"]!!
+        assertEquals(4, normalCustom.circuitSpec?.prescribedRounds)
+        assertEquals(30, normalCustom.circuitSpec?.prescribedWorkSeconds)
+        // 4 rounds * (3 stations * (30s + 20s)) + 3 * 60s rest = 600 + 180 = 780s = 13 min
+        assertEquals(13, normalCustom.circuitSpec?.estimatedTotalMinutes)
+        assertTrue(normalCustom.exerciseDiffs.all { diff ->
+            diff.prescribedSets.size == 4 && diff.prescribedSets.all { it.repsOrSeconds == 30 }
+        })
+
+        val homeCircuit = StrengthSeedCatalog.defaultTemplates()
+            .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HOME_CIRCUIT }
+        val homeVariants = StrengthContinuityEngine.buildAllTailoredVariants(
+            template = homeCircuit,
+            completedSessions = emptyList(),
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        val homeReply = """
+            {
+              "rationale": "Push 4 rounds at 50s on main stations.",
+              "variants": {
+                "fresh": {
+                  "circuit": { "rounds": 4, "workSeconds": 50 }
+                }
+              }
+            }
+        """.trimIndent()
+        val parsedHome = StructuredCoachJsonCodec.parseTailoredVariantsBundle(
+            rawReply = homeReply,
+            baselineVariants = homeVariants,
+            templateId = homeCircuit.templateId,
+            lastSessionId = "none",
+            dateKey = "2026-11-27",
+        )!!
+        val freshHome = parsedHome.variants["fresh"]!!
+        val mainDiffs = freshHome.exerciseDiffs.take(MAIN_CIRCUIT_STATION_COUNT)
+        val finisherDiffs = freshHome.exerciseDiffs.drop(MAIN_CIRCUIT_STATION_COUNT)
+        assertTrue(mainDiffs.all { diff ->
+            diff.prescribedSets.size == 4 && diff.prescribedSets.all { it.repsOrSeconds == 50 }
+        })
+        assertTrue(finisherDiffs.all { diff ->
+            diff.prescribedSets.size == 2 && diff.prescribedSets.all { it.repsOrSeconds == 20 }
+        })
+    }
+
+    /**
+     * Verifies `B5`: assisted counterweight exercises pick the lightest counterweight (`minByOrNull`)
+     * as the hardest top set, compute easier warm-ups (`+15 lb`) in both [StrengthContinuityEngine]
+     * and [StructuredCoachJsonCodec], and preserve raw logged warm-ups when `allowProgression = false`.
+     */
+    @Test
+    fun strengthContinuityEngine_andCodec_invertAssistedWarmupAndTopSetAndPreserveRawWarmup() {
+        val assistedTemplate = WorkoutTemplate(
+            templateId = "assisted_pull_template",
+            title = "Assisted Pull Focus",
+            focusBadge = "Vertical Pull",
+            isTimedCircuit = false,
+            workSeconds = 0,
+            transitionSeconds = 0,
+            restSeconds = 120,
+            roundsCount = 1,
+            slots = listOf(
+                TemplateExerciseSlot(
+                    exerciseId = "assisted_pull_ups",
+                    exerciseName = "Assisted Pull-ups",
+                    movementPattern = MovementPattern.VERTICAL_PULL,
+                    targetSets = 3,
+                    targetRepsOrSeconds = 8,
+                    defaultWeightLbs = 50.0,
+                    includeWarmupSet = true,
+                    includeTopSet = false,
+                ),
+            ),
+        )
+        val priorSummary = CompletedStrengthWorkoutSummary(
+            sessionId = "s-assisted-1",
+            sourceTemplateId = assistedTemplate.templateId,
+            title = assistedTemplate.title,
+            isTimedCircuit = false,
+            startedAtEpochMillis = BASE_EPOCH_MILLIS - THREE_DAYS_MILLIS - ONE_HOUR_MILLIS,
+            completedAtEpochMillis = BASE_EPOCH_MILLIS - THREE_DAYS_MILLIS,
+            durationSeconds = 1_800L,
+            completedSetCount = 3,
+            totalVolumeLbs = 0.0,
+            notes = "",
+            coachContext = StrengthCoachContext(
+                sessionId = "s-assisted-1",
+                templateTitle = assistedTemplate.title,
+                durationSeconds = 1_800L,
+                exercises = listOf(
+                    StrengthExerciseCoachSummary(
+                        exerciseId = "assisted_pull_ups",
+                        exerciseName = "Assisted Pull-ups",
+                        movementPattern = MovementPattern.VERTICAL_PULL.displayLabel,
+                        sets = listOf(
+                            StrengthSetCoachSummary(1, "Working", 60.0, 8, 3),
+                            StrengthSetCoachSummary(2, "Working", 35.0, 8, 1),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val tailored = StrengthContinuityEngine.buildTailoredPlan(
+            template = assistedTemplate,
+            completedSessions = listOf(priorSummary),
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        val assistedDiff = tailored.exerciseDiffs.first()
+        assertEquals(35.0, assistedDiff.previousTopWeightLbs ?: 0.0, EPSILON)
+        val warmupSet = assistedDiff.prescribedSets.first { it.setType == SetType.WARMUP }
+        val workingSet = assistedDiff.prescribedSets.first { it.setType == SetType.WORKING }
+        assertEquals(35.0, workingSet.weightLbs, EPSILON)
+        assertEquals(50.0, warmupSet.weightLbs, EPSILON)
+
+        val variants = StrengthContinuityEngine.buildAllTailoredVariants(
+            template = assistedTemplate,
+            completedSessions = listOf(priorSummary),
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        val codecReply = """
+            {
+              "rationale": "Reduce assistance to 30 lb.",
+              "variants": {
+                "normal": {
+                  "exercises": [{ "exerciseId": "assisted_pull_ups", "topWeightLbs": 30.0, "targetRir": 2 }]
+                }
+              }
+            }
+        """.trimIndent()
+        val parsed = StructuredCoachJsonCodec.parseTailoredVariantsBundle(
+            rawReply = codecReply,
+            baselineVariants = variants,
+            templateId = assistedTemplate.templateId,
+            lastSessionId = "s-assisted-1",
+            dateKey = "2026-11-27",
+        )!!
+        val refinedSets = parsed.variants["normal"]!!.exerciseDiffs.first().prescribedSets
+        assertEquals(45.0, refinedSets.first { it.setType == SetType.WARMUP }.weightLbs, EPSILON)
+        assertEquals(30.0, refinedSets.first { it.setType == SetType.WORKING }.weightLbs, EPSILON)
+
+        val squatTemplate = StrengthSeedCatalog.defaultTemplates()
+            .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT }
+        val rawRecord = StrengthContinuityEngine.PriorSessionRecord(
+            sessionId = "s-raw-warmup",
+            sourceTemplateId = squatTemplate.templateId,
+            completedAtEpochMillis = BASE_EPOCH_MILLIS - THREE_DAYS_MILLIS,
+            isTimedCircuit = false,
+            exercises = listOf(
+                StrengthContinuityEngine.PriorSessionExercise(
+                    exerciseId = "barbell_back_squat",
+                    exerciseName = "Barbell Back Squat",
+                    movementPattern = MovementPattern.SQUAT,
+                    sets = listOf(
+                        StrengthContinuityEngine.PriorLoggedSet(SetType.WARMUP, 115.0, 5, false, null),
+                        StrengthContinuityEngine.PriorLoggedSet(SetType.TOP, 180.0, 5, false, 2),
+                    ),
+                ),
+            ),
+        )
+        val rawPrescribed = StrengthContinuityEngine.buildInitialPrescribedSetsForTemplate(
+            template = squatTemplate,
+            priorSameTemplateRecord = rawRecord,
+            allowProgression = false,
+        ).first()
+        assertEquals(115.0, rawPrescribed.first { it.setType == SetType.WARMUP }.weightLbs, EPSILON)
+        assertEquals(180.0, rawPrescribed.first { it.setType == SetType.TOP }.weightLbs, EPSILON)
+
+        // Verify assisted backoff sets shift additively (preserving counterweight offset) instead of ratio scaling.
+        val assistedWithTopTemplate = assistedTemplate.copy(
+            slots = listOf(
+                assistedTemplate.slots.first().copy(
+                    targetSets = 3,
+                    includeWarmupSet = true,
+                    includeTopSet = true,
+                ),
+            ),
+        )
+        val topAssistedVariants = StrengthContinuityEngine.buildAllTailoredVariants(
+            template = assistedWithTopTemplate,
+            completedSessions = listOf(priorSummary),
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        val backoffBefore = topAssistedVariants["normal"]!!.exerciseDiffs.first().prescribedSets
+            .first { it.setType == SetType.WORKING }.weightLbs
+        val topBefore = topAssistedVariants["normal"]!!.exerciseDiffs.first().prescribedSets
+            .first { it.setType == SetType.TOP }.weightLbs
+        val parsedTopShift = StructuredCoachJsonCodec.parseTailoredVariantsBundle(
+            rawReply = codecReply,
+            baselineVariants = topAssistedVariants,
+            templateId = assistedWithTopTemplate.templateId,
+            lastSessionId = "s-assisted-1",
+            dateKey = "2026-11-27",
+        )!!
+        val shiftedSets = parsedTopShift.variants["normal"]!!.exerciseDiffs.first().prescribedSets
+        val expectedBackoff = StrengthContinuityEngine.roundToTwoPointFive(
+            (backoffBefore + (30.0 - topBefore)).coerceAtLeast(0.0),
+        )
+        assertEquals(expectedBackoff, shiftedSets.first { it.setType == SetType.WORKING }.weightLbs, EPSILON)
+    }
+
+    /**
+     * Verifies `B10`: custom circuits compute duration from actual main/finisher slots (not
+     * hardcoded `- 4`) and 2-round circuits under `EXPRESS_30M` align station set count with
+     * `circuitSpec.prescribedRounds` (`2`).
+     */
+    @Test
+    fun strengthContinuityEngine_handlesCustomCircuitStationCountsAndTwoRoundExpressAlignment() {
+        val twoRoundCircuit = WorkoutTemplate(
+            templateId = "custom_2_round",
+            title = "Express 2-Round Circuit",
+            focusBadge = "40s / 20s / 60s × 2",
+            isTimedCircuit = true,
+            workSeconds = 40,
+            transitionSeconds = 20,
+            restSeconds = 60,
+            roundsCount = 2,
+            slots = listOf(
+                TemplateExerciseSlot("goblet_squats", "Goblet Squats", MovementPattern.SQUAT, 2, 40, 35.0, isTimed = true),
+                TemplateExerciseSlot("dumbbell_floor_press", "Dumbbell Floor Press", MovementPattern.HORIZONTAL_PUSH, 2, 40, 30.0, isTimed = true),
+                TemplateExerciseSlot("kickstand_rdls", "Kickstand RDLs", MovementPattern.HINGE, 2, 40, 35.0, isTimed = true),
+            ),
+        )
+        val fullPlan = StrengthContinuityEngine.buildTailoredPlan(
+            template = twoRoundCircuit,
+            completedSessions = emptyList(),
+            timeBudget = TimeBudget.FULL,
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        // 2 rounds * 3 stations * (40 + 20) + 1 * 60 = 360 + 60 = 420s = 7 min
+        assertEquals(7, fullPlan.circuitSpec?.estimatedTotalMinutes)
+
+        val expressPlan = StrengthContinuityEngine.buildTailoredPlan(
+            template = twoRoundCircuit,
+            completedSessions = emptyList(),
+            timeBudget = TimeBudget.EXPRESS_30M,
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        assertEquals(2, expressPlan.circuitSpec?.prescribedRounds)
+        assertTrue(expressPlan.exerciseDiffs.all { it.prescribedSets.size == 2 })
+    }
+
+    /**
+     * Verifies `B12b`: [StrengthContinuityEngine.fromCompletedSummaries] preserves `exerciseId`,
+     * honors explicit `isTimedSet` over name heuristics, and returns `null` for blank/unknown
+     * `movementPattern` labels instead of defaulting to `HORIZONTAL_PUSH`.
+     */
+    @Test
+    fun strengthContinuityEngine_fromCompletedSummaries_preservesExerciseIdTimedFlagAndUnknownPattern() {
+        val summary = CompletedStrengthWorkoutSummary(
+            sessionId = "s-b12b",
+            sourceTemplateId = "custom",
+            title = "Custom Lift",
+            isTimedCircuit = true,
+            startedAtEpochMillis = BASE_EPOCH_MILLIS - ONE_HOUR_MILLIS,
+            completedAtEpochMillis = BASE_EPOCH_MILLIS,
+            durationSeconds = 1_200L,
+            completedSetCount = 1,
+            totalVolumeLbs = 400.0,
+            notes = "",
+            coachContext = StrengthCoachContext(
+                sessionId = "s-b12b",
+                templateTitle = "Custom Lift",
+                durationSeconds = 1_200L,
+                isTimedCircuit = true,
+                exercises = listOf(
+                    StrengthExerciseCoachSummary(
+                        exerciseId = "barbell_back_squat",
+                        exerciseName = "Hold Squat",
+                        movementPattern = "   ",
+                        sets = listOf(
+                            StrengthSetCoachSummary(
+                                setNumber = 1,
+                                setTypeLabel = "Working",
+                                weightLbs = 100.0,
+                                repsOrSeconds = 5,
+                                isTimedSet = false,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val record = StrengthContinuityEngine.fromCompletedSummaries(listOf(summary)).single()
+        val exercise = record.exercises.single()
+        assertEquals("barbell_back_squat", exercise.exerciseId)
+        assertNull(exercise.movementPattern)
+        assertFalse(exercise.sets.single().isTimedSet)
+    }
+
+    /**
+     * Verifies `B23`: [TemplateStudioDraftReducer.toggleTimedCircuit] (`false`) remaps circuit-only
+     * timed slots back to reps (`isTimed = false, targetRepsOrSeconds = 8`) while keeping naturally
+     * timed holds and carries timed.
+     */
+    @Test
+    fun templateStudioDraftReducer_togglingOffCircuitRemapsNonIsometricSlotsToReps() {
+        val draft = TemplateStudioDraft(
+            title = "Hybrid Circuit",
+            isTimedCircuit = true,
+            workSeconds = 45,
+            transitionSeconds = 30,
+            restSeconds = 90,
+            roundsCount = 3,
+            slots = listOf(
+                TemplateExerciseSlot("goblet_squats", "Goblet Squats", MovementPattern.SQUAT, 3, 45, 35.0, isTimed = true),
+                TemplateExerciseSlot("hollow_body_hold", "Hollow Body Hold", MovementPattern.CORE, 3, 30, 0.0, isTimed = true),
+                TemplateExerciseSlot("plank_reach_outs", "Plank Reach Outs", MovementPattern.CORE, 2, 20, 0.0, isTimed = true),
+                TemplateExerciseSlot("farmers_carries", "Farmer's Carries", MovementPattern.CARRY, 3, 45, 50.0, isTimed = true),
+                TemplateExerciseSlot("suitcase_carries", "Suitcase Carries", MovementPattern.CARRY, 3, 40, 45.0, isTimed = true),
+            ),
+        )
+
+        val toggled = TemplateStudioDraftReducer.toggleTimedCircuit(draft, isTimedCircuit = false)
+        assertFalse(toggled.isTimedCircuit)
+        assertFalse(toggled.slots[0].isTimed)
+        assertEquals(8, toggled.slots[0].targetRepsOrSeconds)
+        assertTrue(toggled.slots.drop(1).all { it.isTimed })
+        assertEquals(30, toggled.slots[1].targetRepsOrSeconds)
+        assertEquals(20, toggled.slots[2].targetRepsOrSeconds)
+        assertEquals(45, toggled.slots[3].targetRepsOrSeconds)
+        assertEquals(40, toggled.slots[4].targetRepsOrSeconds)
     }
 
     private fun hasSpanForText(

@@ -13,12 +13,16 @@ import com.ravi.fit.ui.settings.FakeSettingsRepository
 import com.ravi.fit.ui.settings.MainDispatcherRule
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -207,8 +211,11 @@ class RunsViewModelTest {
         )
         val runRepository = FakeRunRepository(syncedRunsToLoad = listOf(rawRun))
         val settingsRepository = FakeSettingsRepository()
-        val viewModel = RunsViewModel.factory(runRepository, settingsRepository)
-            .create(RunsViewModel::class.java, CreationExtras.Empty)
+        val viewModel = RunsViewModel.factory(
+            runRepository = runRepository,
+            settingsRepository = settingsRepository,
+            computeDispatcher = mainDispatcherRule.testDispatcher,
+        ).create(RunsViewModel::class.java, CreationExtras.Empty)
 
         viewModel.syncRuns()
         viewModel.saveRunAnnotation("factory-run", RunTag.NRC_LONG, "Easy Sunday Miles")
@@ -218,6 +225,83 @@ class RunsViewModelTest {
         assertEquals(RunTag.NRC_LONG, analyzed?.runTag)
         assertEquals("Easy Sunday Miles", analyzed?.notes)
     }
+
+    /**
+     * Verifies B28: heavy aerobic analysis executes on `computeDispatcher`, and toggling
+     * `isSyncingFlow` or `syncErrorFlow` updates [RunsUiState] without re-running analysis.
+     */
+    @Test
+    fun analysisPipeline_runsOnComputeDispatcherAndSkipsReanalysisOnSyncFlagChanges() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val runRepository = FakeRunRepository(
+                syncedRunsToLoad = listOf(
+                    buildSteadyRun("run-compute", "2026-05-13T07:00:00Z", durationMinutes = 30, distanceMeters = 4500.0, bpm = 135),
+                ),
+            )
+            val settingsRepository = FakeSettingsRepository()
+            val countingDispatcher = CountingCoroutineDispatcher(StandardTestDispatcher(testScheduler))
+            var analysisClockCalls = 0
+            val viewModel = RunsViewModel(
+                runRepository = runRepository,
+                settingsRepository = settingsRepository,
+                clockMillis = {
+                    analysisClockCalls += 1
+                    FIXED_NOW_MILLIS
+                },
+                zoneId = UTC_ZONE,
+                computeDispatcher = countingDispatcher,
+            )
+
+            viewModel.syncRuns()
+            testScheduler.advanceUntilIdle()
+            val clockCallsAfterSync = analysisClockCalls
+            val dispatchesAfterSync = countingDispatcher.dispatchCount
+            assertTrue(dispatchesAfterSync > 0)
+            assertEquals(1, viewModel.uiState.value.analyzedRuns.size)
+
+            runRepository.setSyncing(isSyncing = true)
+            assertTrue(viewModel.uiState.value.isSyncing)
+            runRepository.setSyncing(isSyncing = false)
+            assertFalse(viewModel.uiState.value.isSyncing)
+
+            runRepository.syncFailureMessage = "Temporary sync issue"
+            viewModel.syncRuns()
+            testScheduler.advanceUntilIdle()
+            assertEquals("Temporary sync issue", viewModel.uiState.value.syncErrorMessage)
+
+            assertEquals(clockCallsAfterSync, analysisClockCalls)
+            assertEquals(dispatchesAfterSync, countingDispatcher.dispatchCount)
+        }
+
+    /**
+     * Verifies B28: with a [StandardTestDispatcher] as `computeDispatcher`, `uiState` stays
+     * responsive for sync flags and emits analyzed runs once compute work advances.
+     */
+    @Test
+    fun uiState_withStandardTestDispatcher_emitsAnalyzedRunsOnceComputeAdvances() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val computeDispatcher = StandardTestDispatcher(testScheduler)
+            val runRepository = FakeRunRepository(
+                syncedRunsToLoad = listOf(
+                    buildSteadyRun("run-std", "2026-05-13T07:00:00Z", durationMinutes = 30, distanceMeters = 4500.0, bpm = 135),
+                ),
+            )
+            val viewModel = RunsViewModel(
+                runRepository = runRepository,
+                settingsRepository = FakeSettingsRepository(),
+                clockMillis = { FIXED_NOW_MILLIS },
+                zoneId = UTC_ZONE,
+                computeDispatcher = computeDispatcher,
+            )
+
+            viewModel.syncRuns()
+            runRepository.setSyncing(isSyncing = true)
+            assertTrue(viewModel.uiState.value.isSyncing)
+
+            computeDispatcher.scheduler.advanceUntilIdle()
+            assertEquals(1, viewModel.uiState.value.analyzedRuns.size)
+            assertEquals("run-std", viewModel.uiState.value.analyzedRuns.single().sessionId)
+        }
 
     /**
      * Asserts Zone 2 percentage and Stage A Base-Builder progression fields on [state].
@@ -249,6 +333,7 @@ class RunsViewModelTest {
     private fun createFixture(
         syncedRuns: List<RawRunRecord> = emptyList(),
         initialSettings: UserSettings = UserSettings(),
+        computeDispatcher: CoroutineDispatcher = mainDispatcherRule.testDispatcher,
     ): ViewModelFixture {
         val runRepository = FakeRunRepository(syncedRunsToLoad = syncedRuns)
         val settingsRepository = FakeSettingsRepository(initialSettings = initialSettings)
@@ -257,6 +342,7 @@ class RunsViewModelTest {
             settingsRepository = settingsRepository,
             clockMillis = { FIXED_NOW_MILLIS },
             zoneId = UTC_ZONE,
+            computeDispatcher = computeDispatcher,
         )
         return ViewModelFixture(
             viewModel = viewModel,
@@ -478,6 +564,30 @@ class RunsViewModelTest {
          */
         fun setSyncing(isSyncing: Boolean) {
             _isSyncingFlow.value = isSyncing
+        }
+    }
+
+    /**
+     * Test [CoroutineDispatcher] delegating to [delegate] while counting `dispatch` invocations.
+     *
+     * @property delegate Underlying [CoroutineDispatcher] executing dispatched blocks.
+     */
+    private class CountingCoroutineDispatcher(
+        private val delegate: CoroutineDispatcher,
+    ) : CoroutineDispatcher() {
+        /** Number of times [dispatch] has been invoked on this dispatcher. */
+        var dispatchCount: Int = 0
+            private set
+
+        /**
+         * Increments [dispatchCount] and forwards [block] execution to [delegate].
+         *
+         * @param context Coroutine context for the dispatched continuation.
+         * @param block Runnable work scheduled on this dispatcher.
+         */
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            dispatchCount += 1
+            delegate.dispatch(context, block)
         }
     }
 

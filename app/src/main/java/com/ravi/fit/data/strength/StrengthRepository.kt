@@ -15,6 +15,7 @@ import com.ravi.fit.domain.strength.PrescribedSetSpec
 import com.ravi.fit.domain.strength.SetType
 import com.ravi.fit.domain.strength.StrengthContinuityEngine
 import com.ravi.fit.domain.strength.StrengthMetrics
+import com.ravi.fit.domain.strength.TailoredCircuitSpec
 import com.ravi.fit.domain.strength.TailoredExerciseDiff
 import com.ravi.fit.domain.strength.TailoredWorkoutPlan
 import com.ravi.fit.domain.strength.TemplateExerciseSlot
@@ -28,6 +29,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Offline-first repository boundary managing the Movement-Pattern Exercise Library, master
@@ -91,6 +94,14 @@ interface StrengthRepository {
      * @param rir Athlete-rated Reps-in-Reserve (`0..4`).
      */
     suspend fun completeSetWithRir(setId: Long, rir: Int): Boolean = false
+
+    /**
+     * Marks [setId] completed only when currently pending (`isCompleted = false`), returning `true`
+     * when a pending set transitioned to completed.
+     *
+     * @param setId Target set primary key.
+     */
+    suspend fun completeSetIfPending(setId: Long): Boolean = false
 
     /**
      * Adjusts a set's external load by [deltaLbs], clamped to `>= 0.0` lb.
@@ -284,6 +295,7 @@ class OfflineFirstStrengthRepository(
     private val clockMillis: () -> Long = System::currentTimeMillis,
     private val sessionIdGenerator: () -> String = { UUID.randomUUID().toString() },
 ) : StrengthRepository {
+    private val sessionStartMutex = Mutex()
 
     /** Streams all active master [WorkoutTemplate] routines ordered by `sortOrder`. */
     override val templatesFlow: Flow<List<WorkoutTemplate>> =
@@ -344,10 +356,10 @@ class OfflineFirstStrengthRepository(
     override suspend fun startSessionFromTemplate(
         templateId: String,
         useRawLastLoads: Boolean,
-    ): String? {
+    ): String? = sessionStartMutex.withLock {
         val existingActive = strengthDao.observeActiveSession().firstOrNull()
-        if (existingActive != null) return existingActive.sessionId
-        val templateEntity = strengthDao.getTemplateById(templateId) ?: return null
+        if (existingActive != null) return@withLock existingActive.sessionId
+        val templateEntity = strengthDao.getTemplateById(templateId) ?: return@withLock null
         val newSessionId = sessionIdGenerator()
         val template = toWorkoutTemplate(templateEntity)
         val priorRecord = findLatestCompletedRecordForTemplate(templateId, template.slots)
@@ -358,11 +370,8 @@ class OfflineFirstStrengthRepository(
         )
         val sessionEntity = createInitialSessionEntity(newSessionId, templateEntity, isSessionOnlyTailoring = false)
         val initialSets = buildSetsFromPrescriptions(newSessionId, template.slots, prescribedBySlot)
-        strengthDao.upsertSession(sessionEntity)
-        if (initialSets.isNotEmpty()) {
-            strengthDao.insertSets(initialSets)
-        }
-        return newSessionId
+        strengthDao.insertSessionWithSets(sessionEntity, initialSets)
+        newSessionId
     }
 
     /**
@@ -371,10 +380,10 @@ class OfflineFirstStrengthRepository(
      *
      * @param plan Tailored [TailoredWorkoutPlan] to launch.
      */
-    override suspend fun startTailoredSession(plan: TailoredWorkoutPlan): String? {
+    override suspend fun startTailoredSession(plan: TailoredWorkoutPlan): String? = sessionStartMutex.withLock {
         val existingActive = strengthDao.observeActiveSession().firstOrNull()
-        if (existingActive != null) return existingActive.sessionId
-        val templateEntity = strengthDao.getTemplateById(plan.templateId) ?: return null
+        if (existingActive != null) return@withLock existingActive.sessionId
+        val templateEntity = strengthDao.getTemplateById(plan.templateId) ?: return@withLock null
         val newSessionId = sessionIdGenerator()
         val circuitSpec = plan.circuitSpec
         val sessionEntity = createInitialSessionEntity(
@@ -385,100 +394,174 @@ class OfflineFirstStrengthRepository(
             transitionSecondsOverride = circuitSpec?.prescribedTransitionSeconds,
             restSecondsOverride = circuitSpec?.prescribedRestSeconds,
         )
-        val tailoredSets = buildSetsFromTailoredDiffs(newSessionId, plan.exerciseDiffs)
-        strengthDao.upsertSession(sessionEntity)
-        if (tailoredSets.isNotEmpty()) {
-            strengthDao.insertSets(tailoredSets)
-        }
-        return newSessionId
+        val tailoredSets = buildSetsFromTailoredDiffs(
+            sessionId = newSessionId,
+            diffs = plan.exerciseDiffs,
+            circuitSpec = circuitSpec,
+            templateWorkSeconds = templateEntity.workSeconds,
+        )
+        strengthDao.insertSessionWithSets(sessionEntity, tailoredSets)
+        newSessionId
     }
 
     /**
      * Rewrites uncompleted sets in the currently active workout session to match [plan], matching
-     * by `exerciseId` first (falling back to `slotIndex == exerciseOrder`), preserving completed
-     * sets, deleting excess uncompleted sets, inserting missing uncompleted sets, and re-numbering `1..N`.
+     * by `exerciseId` first (without reusing already-consumed slots) and falling back to
+     * `slotIndex == exerciseOrder` only for explicit Coach swaps matching the group's exercise name.
      *
      * @param plan Tailored [TailoredWorkoutPlan] applied mid-workout.
      */
     override suspend fun applyTailoredPlanToActiveSession(plan: TailoredWorkoutPlan) {
         val activeEntity = strengthDao.observeActiveSession().firstOrNull() ?: return
         val sessionSets = sortSessionSets(strengthDao.getSetsForSession(activeEntity.sessionId))
+        val templateWorkSeconds = strengthDao.getTemplateById(activeEntity.sourceTemplateId)?.workSeconds
+            ?: ZERO_SECONDS
         val setsToUpsert = mutableListOf<SessionSetEntity>()
+        val consumedSlotIndices = HashSet<Int>()
         sessionSets.groupBy(SessionSetEntity::exerciseOrder).forEach { (exerciseOrder, groupSets) ->
-            val header = groupSets.first()
-            val diff = plan.exerciseDiffs.firstOrNull { it.exerciseId == header.exerciseId }
-                ?: plan.exerciseDiffs.firstOrNull { it.slotIndex == exerciseOrder }
-                ?: return@forEach
-            val targetSpecs = diff.prescribedSets
-            if (targetSpecs.isEmpty()) return@forEach
-
-            val completedSets = groupSets.filter(SessionSetEntity::isCompleted)
-            val uncompletedSets = groupSets.filterNot(SessionSetEntity::isCompleted)
-            val desiredUncompletedCount = (targetSpecs.size - completedSets.size).coerceAtLeast(EMPTY_COUNT)
-            val keptUncompletedIds = uncompletedSets.take(desiredUncompletedCount).map(SessionSetEntity::setId).toSet()
-
-            uncompletedSets.drop(desiredUncompletedCount).forEach { excessSet ->
-                strengthDao.deleteSetById(excessSet.setId)
-            }
-
-            val surviving = groupSets.filter { it.isCompleted || it.setId in keptUncompletedIds }
-            surviving.forEachIndexed { index, existing ->
-                val targetNumber = index + FIRST_SET_NUMBER
-                if (existing.isCompleted) {
-                    if (existing.setNumber != targetNumber) {
-                        setsToUpsert.add(existing.copy(setNumber = targetNumber))
-                    }
-                } else {
-                    val spec = targetSpecs.getOrNull(index) ?: targetSpecs.last()
-                    setsToUpsert.add(
-                        existing.copy(
-                            setNumber = targetNumber,
-                            setType = spec.setType.name,
-                            weightLbs = spec.weightLbs,
-                            repsOrSeconds = spec.repsOrSeconds,
-                            isTimedSet = spec.isTimedSet,
-                            targetRir = spec.targetRir,
-                        ),
-                    )
-                }
-            }
-
-            val totalDesired = maxOf(targetSpecs.size, completedSets.size)
-            for (index in surviving.size until totalDesired) {
-                val spec = targetSpecs.getOrNull(index) ?: targetSpecs.last()
-                setsToUpsert.add(
-                    SessionSetEntity(
-                        setId = AUTO_GENERATE_SET_ID,
-                        sessionId = activeEntity.sessionId,
-                        exerciseOrder = exerciseOrder,
-                        exerciseId = header.exerciseId,
-                        exerciseName = header.exerciseName,
-                        movementPattern = header.movementPattern,
-                        setNumber = index + FIRST_SET_NUMBER,
-                        setType = spec.setType.name,
-                        weightLbs = spec.weightLbs,
-                        repsOrSeconds = spec.repsOrSeconds,
-                        isTimedSet = spec.isTimedSet,
-                        rir = null,
-                        isCompleted = false,
-                        completedAtEpochMillis = null,
-                        targetRir = spec.targetRir,
-                    ),
-                )
-            }
+            val hasCompletedSets = groupSets.any(SessionSetEntity::isCompleted)
+            val diff = findMatchingTailoredDiff(
+                exerciseOrder = exerciseOrder,
+                header = groupSets.first(),
+                hasCompletedSets = hasCompletedSets,
+                diffs = plan.exerciseDiffs,
+                consumedSlotIndices = consumedSlotIndices,
+            ) ?: return@forEach
+            consumedSlotIndices.add(diff.slotIndex)
+            applyDiffToGroupSets(
+                sessionId = activeEntity.sessionId,
+                exerciseOrder = exerciseOrder,
+                groupSets = groupSets,
+                diff = diff,
+                circuitSpec = plan.circuitSpec,
+                templateWorkSeconds = templateWorkSeconds,
+                setsToUpsert = setsToUpsert,
+            )
         }
         if (setsToUpsert.isNotEmpty()) {
             strengthDao.insertSets(setsToUpsert)
         }
         val circuitSpec = plan.circuitSpec
-        strengthDao.upsertSession(
-            activeEntity.copy(
-                workSeconds = circuitSpec?.prescribedWorkSeconds ?: activeEntity.workSeconds,
-                transitionSeconds = circuitSpec?.prescribedTransitionSeconds ?: activeEntity.transitionSeconds,
-                restSeconds = circuitSpec?.prescribedRestSeconds ?: activeEntity.restSeconds,
-                isSessionOnlyTailoring = true,
-            ),
+        strengthDao.updateSessionTailoredIntervals(
+            sessionId = activeEntity.sessionId,
+            workSeconds = circuitSpec?.prescribedWorkSeconds ?: activeEntity.workSeconds,
+            transitionSeconds = circuitSpec?.prescribedTransitionSeconds ?: activeEntity.transitionSeconds,
+            restSeconds = circuitSpec?.prescribedRestSeconds ?: activeEntity.restSeconds,
+            isSessionOnlyTailoring = true,
         )
+    }
+
+    /**
+     * Matches an active session exercise group to a [TailoredExerciseDiff] by `exerciseId` first
+     * while tracking [consumedSlotIndices], falling back to `slotIndex` only for explicit Coach swaps
+     * when the group has no completed sets yet.
+     *
+     * @param exerciseOrder 0-based group order in the active session.
+     * @param header First [SessionSetEntity] in the active group.
+     * @param hasCompletedSets `true` when at least one set in the group is already completed.
+     * @param diffs Candidate [TailoredExerciseDiff] entries from the plan.
+     * @param consumedSlotIndices Slot indices already matched to earlier groups.
+     */
+    private fun findMatchingTailoredDiff(
+        exerciseOrder: Int,
+        header: SessionSetEntity,
+        hasCompletedSets: Boolean,
+        diffs: List<TailoredExerciseDiff>,
+        consumedSlotIndices: Set<Int>,
+    ): TailoredExerciseDiff? {
+        val byExerciseId = diffs.firstOrNull { candidate ->
+            candidate.slotIndex !in consumedSlotIndices && candidate.exerciseId == header.exerciseId
+        }
+        if (byExerciseId != null) return byExerciseId
+        if (hasCompletedSets) return null
+        return diffs.firstOrNull { candidate ->
+            candidate.slotIndex !in consumedSlotIndices &&
+                candidate.slotIndex == exerciseOrder &&
+                !candidate.swappedFromExerciseName.isNullOrBlank() &&
+                candidate.swappedFromExerciseName.equals(header.exerciseName, ignoreCase = true)
+        }
+    }
+
+    /**
+     * Rewrites uncompleted sets in [groupSets] to match [diff], preserving completed sets, deleting
+     * excess uncompleted sets, and inserting missing uncompleted sets.
+     *
+     * @param sessionId Active workout session identifier.
+     * @param exerciseOrder 0-based order of the exercise block.
+     * @param groupSets Existing sorted sets in the group.
+     * @param diff Matched [TailoredExerciseDiff] to apply.
+     * @param circuitSpec Optional tailored circuit specification aligning main-station rounds/seconds.
+     * @param templateWorkSeconds Baseline template circuit work interval in seconds.
+     * @param setsToUpsert Accumulator of set rows to insert/update.
+     */
+    private suspend fun applyDiffToGroupSets(
+        sessionId: String,
+        exerciseOrder: Int,
+        groupSets: List<SessionSetEntity>,
+        diff: TailoredExerciseDiff,
+        circuitSpec: TailoredCircuitSpec?,
+        templateWorkSeconds: Int,
+        setsToUpsert: MutableList<SessionSetEntity>,
+    ) {
+        val targetSpecs = resolveTailoredDiffSets(diff, circuitSpec, templateWorkSeconds)
+        if (targetSpecs.isEmpty()) return
+        val completedSets = groupSets.filter(SessionSetEntity::isCompleted)
+        val uncompletedSets = groupSets.filterNot(SessionSetEntity::isCompleted)
+        val desiredUncompletedCount = (targetSpecs.size - completedSets.size).coerceAtLeast(EMPTY_COUNT)
+        val keptUncompletedIds = uncompletedSets.take(desiredUncompletedCount).map(SessionSetEntity::setId).toSet()
+
+        uncompletedSets.drop(desiredUncompletedCount).forEach { excessSet ->
+            strengthDao.deleteSetById(excessSet.setId)
+        }
+
+        val surviving = groupSets.filter { it.isCompleted || it.setId in keptUncompletedIds }
+        surviving.forEachIndexed { index, existing ->
+            val targetNumber = index + FIRST_SET_NUMBER
+            if (existing.isCompleted) {
+                if (existing.setNumber != targetNumber) {
+                    setsToUpsert.add(existing.copy(setNumber = targetNumber))
+                }
+            } else {
+                val spec = targetSpecs.getOrNull(index) ?: targetSpecs.last()
+                setsToUpsert.add(
+                    existing.copy(
+                        exerciseId = diff.exerciseId,
+                        exerciseName = diff.exerciseName,
+                        movementPattern = diff.movementPattern.name,
+                        setNumber = targetNumber,
+                        setType = spec.setType.name,
+                        weightLbs = spec.weightLbs,
+                        repsOrSeconds = spec.repsOrSeconds,
+                        isTimedSet = spec.isTimedSet,
+                        targetRir = spec.targetRir,
+                    ),
+                )
+            }
+        }
+
+        val totalDesired = maxOf(targetSpecs.size, completedSets.size)
+        for (index in surviving.size until totalDesired) {
+            val spec = targetSpecs.getOrNull(index) ?: targetSpecs.last()
+            setsToUpsert.add(
+                SessionSetEntity(
+                    setId = AUTO_GENERATE_SET_ID,
+                    sessionId = sessionId,
+                    exerciseOrder = exerciseOrder,
+                    exerciseId = diff.exerciseId,
+                    exerciseName = diff.exerciseName,
+                    movementPattern = diff.movementPattern.name,
+                    setNumber = index + FIRST_SET_NUMBER,
+                    setType = spec.setType.name,
+                    weightLbs = spec.weightLbs,
+                    repsOrSeconds = spec.repsOrSeconds,
+                    isTimedSet = spec.isTimedSet,
+                    rir = null,
+                    isCompleted = false,
+                    completedAtEpochMillis = null,
+                    targetRir = spec.targetRir,
+                ),
+            )
+        }
     }
 
     /**
@@ -496,6 +579,14 @@ class OfflineFirstStrengthRepository(
         strengthDao.completeSetWithRir(setId, clampedRir, clockMillis())
         return true
     }
+
+    /**
+     * Marks [setId] completed only if it is currently uncompleted, returning `true` when updated.
+     *
+     * @param setId Target set primary key.
+     */
+    override suspend fun completeSetIfPending(setId: Long): Boolean =
+        strengthDao.markSetCompletedIfPending(setId, clockMillis()) > EMPTY_COUNT
 
     /**
      * Increments or decrements `weightLbs` on [setId] by [deltaLbs], clamped to `>= 0.0`.
@@ -748,8 +839,7 @@ class OfflineFirstStrengthRepository(
         sessionId: String,
         notes: String,
     ) {
-        val session = strengthDao.getSessionById(sessionId) ?: return
-        strengthDao.upsertSession(session.copy(notes = notes))
+        strengthDao.updateSessionNotes(sessionId, notes)
     }
 
     /**
@@ -780,12 +870,17 @@ class OfflineFirstStrengthRepository(
             completedSetCount = completedSetCount,
             totalVolumeLbs = totalVolumeLbs,
         )
-        val completedSession = session.copy(
+        strengthDao.markSessionCompleted(
+            sessionId = sessionId,
+            status = STATUS_COMPLETED,
+            completedAtMillis = completedAtMillis,
+            hcSessionId = hcSessionId,
+        )
+        val completedSession = strengthDao.getSessionById(sessionId) ?: session.copy(
             status = STATUS_COMPLETED,
             completedAtEpochMillis = completedAtMillis,
             healthConnectSessionId = hcSessionId ?: session.healthConnectSessionId,
         )
-        strengthDao.upsertSession(completedSession)
         return assembleCompletedSummary(completedSession, completedAtMillis, exerciseGroups)
     }
 
@@ -908,19 +1003,21 @@ class OfflineFirstStrengthRepository(
         val exercises = sets
             .groupBy(SessionSetEntity::exerciseOrder)
             .values
-            .map { groupSets ->
+            .mapNotNull { groupSets ->
+                val completedSets = groupSets.filter(SessionSetEntity::isCompleted)
+                if (completedSets.isEmpty()) return@mapNotNull null
                 val header = groupSets.first()
                 StrengthContinuityEngine.PriorSessionExercise(
                     exerciseId = header.exerciseId,
                     exerciseName = header.exerciseName,
                     movementPattern = MovementPattern.fromStoredName(header.movementPattern),
-                    sets = groupSets
-                        .filter(SessionSetEntity::isCompleted)
-                        .map(::toPriorLoggedSet),
+                    sets = completedSets.map(::toPriorLoggedSet),
                 )
             }
             .toMutableList()
-        val presentIds = exercises.mapTo(HashSet()) { it.exerciseId }
+        val presentIds = exercises
+            .filter { exercise -> exercise.sets.isNotEmpty() }
+            .mapTo(HashSet()) { it.exerciseId }
         templateSlots.forEach { slot ->
             if (slot.exerciseId !in presentIds) {
                 loadFallbackPriorExerciseForSlot(slot)?.let { fallback ->
@@ -1008,14 +1105,23 @@ class OfflineFirstStrengthRepository(
     }
 
     /**
-     * Maps [TailoredExerciseDiff] entries from a [TailoredWorkoutPlan] into uncompleted [SessionSetEntity] rows.
+     * Maps [TailoredExerciseDiff] entries from a [TailoredWorkoutPlan] into uncompleted [SessionSetEntity] rows,
+     * aligning main circuit station set counts and work intervals with [circuitSpec] when present.
+     *
+     * @param sessionId Target active workout session identifier.
+     * @param diffs Ordered [TailoredExerciseDiff] prescriptions.
+     * @param circuitSpec Optional [TailoredCircuitSpec] governing rounds and work intervals.
+     * @param templateWorkSeconds Baseline template work interval in seconds.
      */
     private fun buildSetsFromTailoredDiffs(
         sessionId: String,
         diffs: List<TailoredExerciseDiff>,
+        circuitSpec: TailoredCircuitSpec? = null,
+        templateWorkSeconds: Int = ZERO_SECONDS,
     ): List<SessionSetEntity> = buildList {
         diffs.forEach { diff ->
-            diff.prescribedSets.forEach { spec ->
+            val resolvedSpecs = resolveTailoredDiffSets(diff, circuitSpec, templateWorkSeconds)
+            resolvedSpecs.forEach { spec ->
                 add(
                     SessionSetEntity(
                         sessionId = sessionId,
@@ -1035,6 +1141,40 @@ class OfflineFirstStrengthRepository(
                     ),
                 )
             }
+        }
+    }
+
+    /**
+     * Ensures main timed-circuit stations match [TailoredCircuitSpec.prescribedRounds] and
+     * [TailoredCircuitSpec.prescribedWorkSeconds] while preserving finisher station durations.
+     *
+     * @param diff Candidate [TailoredExerciseDiff] slot.
+     * @param circuitSpec Optional [TailoredCircuitSpec] for the circuit session.
+     * @param templateWorkSeconds Baseline work interval configured on the master template.
+     */
+    private fun resolveTailoredDiffSets(
+        diff: TailoredExerciseDiff,
+        circuitSpec: TailoredCircuitSpec?,
+        templateWorkSeconds: Int,
+    ): List<PrescribedSetSpec> {
+        val specs = diff.prescribedSets
+        if (circuitSpec == null || specs.isEmpty()) return specs
+        val firstSpec = specs.first()
+        val isMainStation = firstSpec.isTimedSet &&
+            (firstSpec.repsOrSeconds == circuitSpec.prescribedWorkSeconds ||
+                firstSpec.repsOrSeconds == circuitSpec.previousWorkSeconds ||
+                (templateWorkSeconds > ZERO_SECONDS && firstSpec.repsOrSeconds == templateWorkSeconds))
+        if (!isMainStation) return specs
+        val targetRounds = circuitSpec.prescribedRounds.coerceAtLeast(MIN_SET_COUNT)
+        if (specs.size == targetRounds && firstSpec.repsOrSeconds == circuitSpec.prescribedWorkSeconds) {
+            return specs
+        }
+        return (FIRST_SET_NUMBER..targetRounds).map { setNum ->
+            val templateSpec = specs.getOrNull(setNum - FIRST_SET_NUMBER) ?: specs.last()
+            templateSpec.copy(
+                setNumber = setNum,
+                repsOrSeconds = circuitSpec.prescribedWorkSeconds,
+            )
         }
     }
 
@@ -1160,7 +1300,7 @@ class OfflineFirstStrengthRepository(
      */
     private suspend fun markStructuralChange(session: WorkoutSessionEntity) {
         if (!session.hasStructuralChanges) {
-            strengthDao.upsertSession(session.copy(hasStructuralChanges = true))
+            strengthDao.markSessionStructuralChange(session.sessionId)
         }
     }
 
@@ -1299,10 +1439,12 @@ class OfflineFirstStrengthRepository(
         activeEntity: WorkoutSessionEntity,
         allSets: List<SessionSetEntity>,
     ): ActiveWorkoutSession {
-        val sessionSets = allSets.filter { set -> set.sessionId == activeEntity.sessionId }
+        val sessionSets = allSets
+            .filter { set -> set.sessionId == activeEntity.sessionId }
+            .ifEmpty { strengthDao.getSetsForSession(activeEntity.sessionId) }
         val groups = buildSessionGroupsWithDaoGhosts(activeEntity.sessionId, sessionSets)
         val roundsCount = if (activeEntity.isTimedCircuit && groups.isNotEmpty()) {
-            groups.first().sets.size.coerceAtLeast(MIN_SET_COUNT)
+            groups.maxOf { group -> group.sets.size }.coerceAtLeast(MIN_SET_COUNT)
         } else {
             strengthDao.getTemplateById(activeEntity.sourceTemplateId)?.roundsCount
                 ?: if (activeEntity.isTimedCircuit) DEFAULT_CIRCUIT_ROUNDS else DEFAULT_TEMPLATE_ROUNDS
@@ -1346,8 +1488,8 @@ class OfflineFirstStrengthRepository(
             }
 
     /**
-     * Maps all finished [completedSessions] into [CompletedStrengthWorkoutSummary] models with
-     * chronologically accurate prior-best summaries for AI Coach context.
+     * Maps all finished [completedSessions] into [CompletedStrengthWorkoutSummary] models in a
+     * single chronological pass (`O(sessions log sessions + sets)`) for prior-best ghost labels.
      *
      * @param completedSessions Completed [WorkoutSessionEntity] rows ordered newest first.
      * @param allSets All persisted [SessionSetEntity] rows across sessions.
@@ -1356,85 +1498,58 @@ class OfflineFirstStrengthRepository(
         completedSessions: List<WorkoutSessionEntity>,
         allSets: List<SessionSetEntity>,
     ): List<CompletedStrengthWorkoutSummary> {
+        if (completedSessions.isEmpty()) return emptyList()
         val setsBySession = allSets.groupBy(SessionSetEntity::sessionId)
-        return completedSessions.map { session ->
+        val chronologicalSessions = completedSessions.sortedWith(
+            compareBy<WorkoutSessionEntity> { session ->
+                session.completedAtEpochMillis ?: session.startedAtEpochMillis
+            }.thenBy { session ->
+                setsBySession[session.sessionId]?.minOfOrNull(SessionSetEntity::setId) ?: Long.MAX_VALUE
+            },
+        )
+        val latestGhostByExerciseId = HashMap<String, Pair<Long, SessionSetEntity>>()
+        val summariesBySessionId = HashMap<String, CompletedStrengthWorkoutSummary>(completedSessions.size)
+        chronologicalSessions.forEach { session ->
             val sessionSets = setsBySession[session.sessionId].orEmpty()
-            val completedAtMillis = maxOf(
-                session.completedAtEpochMillis ?: session.startedAtEpochMillis,
-                session.startedAtEpochMillis,
-            )
-            val minSetId = sessionSets.minOfOrNull(SessionSetEntity::setId) ?: Long.MAX_VALUE
+            val sessionEnd = session.completedAtEpochMillis ?: session.startedAtEpochMillis
+            val completedAtMillis = maxOf(sessionEnd, session.startedAtEpochMillis)
             val groups = sortSessionSets(sessionSets)
                 .groupBy(SessionSetEntity::exerciseOrder)
                 .map { (order, groupSets) ->
-                    val ghostLabel = findPriorCompletedGhost(
-                        exerciseId = groupSets.first().exerciseId,
-                        currentSessionId = session.sessionId,
-                        currentCompletedAtMillis = completedAtMillis,
-                        currentMinSetId = minSetId,
-                        completedSessions = completedSessions,
-                        setsBySession = setsBySession,
-                    )
+                    val ghostLabel = latestGhostByExerciseId[groupSets.first().exerciseId]
+                        ?.second
+                        ?.let(::formatGhostEntity)
                     toActiveExerciseGroup(order, groupSets, ghostLabel)
                 }
-            assembleCompletedSummary(session, completedAtMillis, groups)
+            summariesBySessionId[session.sessionId] = assembleCompletedSummary(session, completedAtMillis, groups)
+            recordSessionGhosts(sessionSets, sessionEnd, latestGhostByExerciseId)
         }
+        return completedSessions.map { session -> summariesBySessionId.getValue(session.sessionId) }
     }
 
     /**
-     * Finds the latest completed non-warmup ghost set for [exerciseId] from sessions finished
-     * strictly prior to [currentSessionId].
+     * Updates [latestGhostByExerciseId] with completed non-warmup sets from a finished session.
      *
-     * @param exerciseId Target exercise slug.
-     * @param currentSessionId Session being summarized.
-     * @param currentCompletedAtMillis Completion epoch millis of [currentSessionId].
-     * @param currentMinSetId Lowest `setId` in [currentSessionId] breaking equal-timestamp ties.
-     * @param completedSessions All completed session entities.
-     * @param setsBySession Lookup map of sets keyed by `sessionId`.
+     * @param sessionSets Set rows belonging to a completed workout session.
+     * @param sessionEnd Completion timestamp of the parent session.
+     * @param latestGhostByExerciseId Running map of `(effectiveTimestamp, bestSet)` per `exerciseId`.
      */
-    private fun findPriorCompletedGhost(
-        exerciseId: String,
-        currentSessionId: String,
-        currentCompletedAtMillis: Long,
-        currentMinSetId: Long,
-        completedSessions: List<WorkoutSessionEntity>,
-        setsBySession: Map<String, List<SessionSetEntity>>,
-    ): String? {
-        val bestCandidate = completedSessions
-            .asSequence()
-            .filter { candidate -> candidate.sessionId != currentSessionId }
-            .flatMap { candidate ->
-                val sessionEnd = candidate.completedAtEpochMillis ?: candidate.startedAtEpochMillis
-                setsBySession[candidate.sessionId].orEmpty().asSequence()
-                    .filter { set -> isEligiblePriorGhostSet(set, exerciseId, sessionEnd, currentCompletedAtMillis, currentMinSetId) }
-                    .map { set -> (set.completedAtEpochMillis ?: sessionEnd) to set }
+    private fun recordSessionGhosts(
+        sessionSets: List<SessionSetEntity>,
+        sessionEnd: Long,
+        latestGhostByExerciseId: MutableMap<String, Pair<Long, SessionSetEntity>>,
+    ) {
+        sessionSets.forEach { set ->
+            if (!set.isCompleted || SetType.fromStoredName(set.setType) == SetType.WARMUP) return@forEach
+            val effectiveTime = set.completedAtEpochMillis ?: sessionEnd
+            val existing = latestGhostByExerciseId[set.exerciseId]
+            val shouldReplace = existing == null ||
+                effectiveTime > existing.first ||
+                (effectiveTime == existing.first && set.weightLbs > existing.second.weightLbs)
+            if (shouldReplace) {
+                latestGhostByExerciseId[set.exerciseId] = effectiveTime to set
             }
-            .maxWithOrNull(compareBy<Pair<Long, SessionSetEntity>> { pair -> pair.first }.thenBy { pair -> pair.second.weightLbs })
-            ?.second
-        return bestCandidate?.let(::formatGhostEntity)
-    }
-
-    /**
-     * Checks whether [set] is a completed non-warmup set for [exerciseId] recorded prior to the
-     * target session.
-     *
-     * @param set Candidate [SessionSetEntity] from another completed workout.
-     * @param exerciseId Target exercise identifier.
-     * @param candidateSessionEnd Completion timestamp of [set]'s parent session.
-     * @param currentCompletedAtMillis Completion timestamp of the session being evaluated.
-     * @param currentMinSetId Minimum `setId` of the session being evaluated for same-millisecond ties.
-     */
-    private fun isEligiblePriorGhostSet(
-        set: SessionSetEntity,
-        exerciseId: String,
-        candidateSessionEnd: Long,
-        currentCompletedAtMillis: Long,
-        currentMinSetId: Long,
-    ): Boolean {
-        if (set.exerciseId != exerciseId || !set.isCompleted) return false
-        if (SetType.fromStoredName(set.setType) == SetType.WARMUP) return false
-        if (candidateSessionEnd < currentCompletedAtMillis) return true
-        return candidateSessionEnd == currentCompletedAtMillis && set.setId < currentMinSetId
+        }
     }
 
     /**
@@ -1507,6 +1622,7 @@ class OfflineFirstStrengthRepository(
      */
     private fun toLoggedStrengthSet(entity: SessionSetEntity): LoggedStrengthSet {
         val resolvedSetType = SetType.fromStoredName(entity.setType)
+        val isAssisted = StrengthContinuityEngine.isAssistedMovement(entity.exerciseId, entity.exerciseName)
         return LoggedStrengthSet(
             setId = entity.setId,
             setNumber = entity.setNumber,
@@ -1521,6 +1637,7 @@ class OfflineFirstStrengthRepository(
                 repsOrSeconds = entity.repsOrSeconds,
                 isTimedSet = entity.isTimedSet,
                 setType = resolvedSetType,
+                isAssistedMovement = isAssisted,
             ),
             targetRir = entity.targetRir,
         )

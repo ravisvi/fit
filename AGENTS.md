@@ -6,7 +6,7 @@ These rules apply to **every** task, plan, code change, and refactor in this rep
 
 ## 1. Single-Module Phone Architecture & Active `v0` Scope
 
-Development is **strictly single-module (`:app`, `applicationId = "com.ravi.fit"` on Pixel phone)** and locked to the 8-phase `v0` specification in [`docs/PRD.md`](docs/PRD.md).
+Development is **strictly single-module (`:app`, SimplyFit `sf`, `applicationId = "com.ravi.simplyfit"`, Kotlin namespace `com.ravi.fit` on Pixel phone)** and locked to the 8-phase `v0` specification in [`docs/PRD.md`](docs/PRD.md).
 
 - **No Watch Module:** Do **NOT** maintain or add a Wear OS module (`:wear`), Wear Health Services `ExerciseClient`, or Wear Data Layer (`MessageClient`/`ChannelClient`). **Fitbit Exercise** on the Pixel Watch 3 records live runs and syncs them to **Android Health Connect**.
 - **Allowed `v0` Scope (`:app` Pixel Phone):**

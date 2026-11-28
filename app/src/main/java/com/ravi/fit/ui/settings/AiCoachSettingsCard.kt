@@ -2,6 +2,7 @@ package com.ravi.fit.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -23,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -94,6 +96,11 @@ fun AiCoachSettingsCard(
                         showKeyEditor = false
                     },
                     onClearApiKey = onClearApiKey,
+                    onCancelEdit = if (vaultStatus.isConfigured) {
+                        { showKeyEditor = false }
+                    } else {
+                        null
+                    },
                 )
             }
             HorizontalDivider()
@@ -189,17 +196,19 @@ private fun AiCoachVaultHeader(vaultStatus: ApiKeyVaultStatus) {
 /**
  * Masked password input and save/clear actions for the user's Google AI Studio / Gemini API key.
  *
- * @param vaultStatus Current [ApiKeyVaultStatus] controlling whether `"Clear Key"` is shown.
+ * @param vaultStatus Current [ApiKeyVaultStatus] controlling whether `"Clear"` is shown.
  * @param onSaveApiKey Callback invoked with the trimmed key string.
  * @param onClearApiKey Callback invoked to delete the encrypted on-device key.
+ * @param onCancelEdit Optional callback collapsing the editor when a key is already configured.
  */
 @Composable
 private fun ApiKeyEntrySection(
     vaultStatus: ApiKeyVaultStatus,
     onSaveApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
+    onCancelEdit: (() -> Unit)? = null,
 ) {
-    var keyDraft by rememberSaveable { mutableStateOf("") }
+    var keyDraft by remember { mutableStateOf("") }
     val focusManager = LocalFocusManager.current
     Column(verticalArrangement = Arrangement.spacedBy(InlineGap)) {
         OutlinedTextField(
@@ -223,17 +232,25 @@ private fun ApiKeyEntrySection(
                 }
             },
             onClearClick = onClearApiKey,
+            onCancelClick = onCancelEdit?.let { cancel ->
+                {
+                    focusManager.clearFocus()
+                    keyDraft = ""
+                    cancel()
+                }
+            },
         )
     }
 }
 
 /**
- * Horizontal action button row saving or clearing the encrypted on-device Gemini API key.
+ * Horizontal action button row saving, clearing, or cancelling the encrypted Gemini API key editor.
  *
  * @param canSave Whether `"Save Encrypted Key"` is enabled.
  * @param showClear Whether an encrypted on-device key is present and can be cleared.
  * @param onSaveClick Callback invoked when `"Save Encrypted Key"` is pressed.
  * @param onClearClick Callback invoked when `"Clear"` is pressed.
+ * @param onCancelClick Optional callback invoked when `"Cancel"` is pressed.
  */
 @Composable
 private fun ApiKeyActionButtonsRow(
@@ -241,6 +258,7 @@ private fun ApiKeyActionButtonsRow(
     showClear: Boolean,
     onSaveClick: () -> Unit,
     onClearClick: () -> Unit,
+    onCancelClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -249,21 +267,34 @@ private fun ApiKeyActionButtonsRow(
         Button(
             onClick = onSaveClick,
             enabled = canSave,
+            contentPadding = PaddingValues(horizontal = InnerGap, vertical = CompactGap),
             modifier = Modifier
                 .weight(ROW_FILL_WEIGHT)
                 .defaultMinSize(minHeight = TouchTargetMinHeight)
                 .testTag("save_gemini_key_button"),
         ) {
-            Text(text = "Save Encrypted Key")
+            Text(text = "Save Encrypted Key", maxLines = 1)
         }
         if (showClear) {
             OutlinedButton(
                 onClick = onClearClick,
+                contentPadding = PaddingValues(horizontal = InnerGap, vertical = CompactGap),
                 modifier = Modifier
                     .defaultMinSize(minHeight = TouchTargetMinHeight)
                     .testTag("clear_gemini_key_button"),
             ) {
                 Text(text = "Clear")
+            }
+        }
+        if (onCancelClick != null) {
+            OutlinedButton(
+                onClick = onCancelClick,
+                contentPadding = PaddingValues(horizontal = InnerGap, vertical = CompactGap),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("cancel_api_key_editor_button"),
+            ) {
+                Text(text = "Cancel")
             }
         }
     }

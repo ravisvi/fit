@@ -41,6 +41,9 @@ class HealthConnectManager(
     /**
      * Applies the result of a runtime Health Connect permission request to [permissionState].
      *
+     * Non-empty grants are unioned with existing grants so requesting only missing permissions does
+     * not drop previously granted scopes; an empty result clears grants while preserving availability.
+     *
      * @param grantedPermissions Newly granted Health Connect permission strings returned by the system dialog.
      */
     fun onPermissionsResult(grantedPermissions: Set<String>): HealthPermissionState {
@@ -49,9 +52,14 @@ class HealthConnectManager(
                 currentAvailability = current.availability,
                 grantedPermissions = grantedPermissions,
             )
+            val updatedGrants = if (grantedPermissions.isEmpty()) {
+                emptySet()
+            } else {
+                current.grantedPermissions + grantedPermissions
+            }
             current.copy(
                 availability = updatedAvailability,
-                grantedPermissions = grantedPermissions,
+                grantedPermissions = updatedGrants,
             )
         }
     }

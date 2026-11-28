@@ -22,9 +22,14 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -61,6 +66,21 @@ data class RunsUiState(
 }
 
 /**
+ * Precomputed aerobic analysis snapshot produced off the main thread by [RunsViewModel].
+ *
+ * @property analyzedRuns Deduplicated, analyzed runs ordered newest first.
+ * @property baseBuilderProgress Stage A 60-minute continuous Zone 2 milestone progression summary.
+ * @property polarizationSummary Stage B weekly easy-vs-hard minute distribution summary.
+ * @property currentWeekRunCount Number of runs recorded in the current Monday–Sunday ISO week.
+ */
+private data class AnalyzedRunsSnapshot(
+    val analyzedRuns: List<AnalyzedRun> = emptyList(),
+    val baseBuilderProgress: BaseBuilderProgress = BaseBuilderProgress(),
+    val polarizationSummary: PolarizationSummary = PolarizationSummary(),
+    val currentWeekRunCount: Int = 0,
+)
+
+/**
  * Presentation state holder orchestrating Health Connect run syncing, local [RunTag] / note
  * annotations, and reactive sports-science analysis via [AerobicAnalyzer].
  *
@@ -68,29 +88,36 @@ data class RunsUiState(
  * @property settingsRepository Repository supplying the athlete's configured Zone 2 BPM bounds.
  * @property clockMillis Clock provider returning current UTC epoch milliseconds for week calculations.
  * @property zoneId Local [ZoneId] used to resolve Monday–Sunday ISO training weeks.
+ * @property computeDispatcher Background [CoroutineDispatcher] executing deduplication and [AerobicAnalyzer] work.
  */
 class RunsViewModel(
     private val runRepository: RunRepository,
     private val settingsRepository: SettingsRepository,
     private val clockMillis: () -> Long = System::currentTimeMillis,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
-    /** Continuous stream of [RunsUiState] observed by the Runs hub and run detail destination. */
-    val uiState: StateFlow<RunsUiState> = combine(
+    /** Heavy run deduplication and sports-science analysis pipeline decoupled from sync flags. */
+    private val analysisFlow: Flow<AnalyzedRunsSnapshot> = combine(
         runRepository.rawRunsFlow,
         runRepository.observeAnnotationsMap(),
         settingsRepository.settingsFlow,
+        ::buildAnalyzedRunsSnapshot,
+    )
+        .flowOn(computeDispatcher)
+        .onStart { emit(AnalyzedRunsSnapshot()) }
+
+    /** Continuous stream of [RunsUiState] observed by the Runs hub and run detail destination. */
+    val uiState: StateFlow<RunsUiState> = combine(
+        analysisFlow,
         runRepository.isSyncingFlow,
         runRepository.syncErrorFlow,
-        ::buildRunsUiState,
+        ::assembleRunsUiState,
     ).stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
-        initialValue = buildRunsUiState(
-            rawRuns = runRepository.rawRunsFlow.value,
-            annotationsBySessionId = emptyMap(),
-            settings = UserSettings(),
+        initialValue = RunsUiState(
             isSyncing = runRepository.isSyncingFlow.value,
             syncErrorMessage = runRepository.syncErrorFlow.value,
         ),
@@ -144,36 +171,50 @@ class RunsViewModel(
     }
 
     /**
-     * Deduplicates raw runs, resolves canonical/alias Room annotations, and builds [RunsUiState].
+     * Deduplicates raw runs, resolves canonical/alias Room annotations, and builds [AnalyzedRunsSnapshot].
      *
      * @param rawRuns Unsorted or pre-sorted raw Health Connect run sessions.
      * @param annotationsBySessionId Persisted [RunAnnotationEntity] map keyed by `sessionId`.
      * @param settings Current [UserSettings] providing Zone 2 floor and ceiling BPM bounds.
-     * @param isSyncing Whether a Health Connect run sync is currently in progress.
-     * @param syncErrorMessage Optional error message emitted by the last sync attempt.
      */
-    private fun buildRunsUiState(
+    private fun buildAnalyzedRunsSnapshot(
         rawRuns: List<RawRunRecord>,
         annotationsBySessionId: Map<String, RunAnnotationEntity>,
         settings: UserSettings,
-        isSyncing: Boolean,
-        syncErrorMessage: String?,
-    ): RunsUiState {
+    ): AnalyzedRunsSnapshot {
         val nowMillis = clockMillis()
         val deduplicatedRuns = RunDeduplicator.deduplicateRuns(rawRuns)
         val analyzedRuns = deduplicatedRuns.map { raw ->
             val annotation = resolveRunAnnotation(raw, annotationsBySessionId)
             analyzeSingleRun(raw, annotation, settings)
         }
-        return RunsUiState(
+        return AnalyzedRunsSnapshot(
             analyzedRuns = analyzedRuns,
             baseBuilderProgress = AerobicAnalyzer.computeBaseBuilderProgress(analyzedRuns, nowMillis, zoneId),
             polarizationSummary = AerobicAnalyzer.computeWeeklyPolarization(analyzedRuns, nowMillis, zoneId),
             currentWeekRunCount = countCurrentWeekRuns(analyzedRuns, nowMillis),
-            isSyncing = isSyncing,
-            syncErrorMessage = syncErrorMessage,
         )
     }
+
+    /**
+     * Combines precomputed [AnalyzedRunsSnapshot] metrics with reactive sync status and error flags.
+     *
+     * @param snapshot Precomputed [AnalyzedRunsSnapshot] from the background analysis pipeline.
+     * @param isSyncing Whether a Health Connect run sync is currently in progress.
+     * @param syncErrorMessage Optional error message emitted by the last sync attempt.
+     */
+    private fun assembleRunsUiState(
+        snapshot: AnalyzedRunsSnapshot,
+        isSyncing: Boolean,
+        syncErrorMessage: String?,
+    ): RunsUiState = RunsUiState(
+        analyzedRuns = snapshot.analyzedRuns,
+        baseBuilderProgress = snapshot.baseBuilderProgress,
+        polarizationSummary = snapshot.polarizationSummary,
+        currentWeekRunCount = snapshot.currentWeekRunCount,
+        isSyncing = isSyncing,
+        syncErrorMessage = syncErrorMessage,
+    )
 
     /**
      * Resolves the most recently updated [RunAnnotationEntity] across `raw.sessionId` and all
@@ -257,15 +298,18 @@ class RunsViewModel(
          *
          * @param runRepository Repository providing synced Health Connect runs and annotations.
          * @param settingsRepository Repository providing persisted Zone 2 and stage settings.
+         * @param computeDispatcher Background [CoroutineDispatcher] running aerobic analysis off Main.
          */
         fun factory(
             runRepository: RunRepository,
             settingsRepository: SettingsRepository,
+            computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 RunsViewModel(
                     runRepository = runRepository,
                     settingsRepository = settingsRepository,
+                    computeDispatcher = computeDispatcher,
                 )
             }
         }

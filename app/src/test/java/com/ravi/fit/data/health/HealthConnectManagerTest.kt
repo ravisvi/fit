@@ -392,6 +392,36 @@ class HealthConnectManagerTest {
     }
 
     /**
+     * Verifies B30: a non-empty partial grant from requesting missing scopes unions with
+     * previously granted permissions rather than dropping earlier grants.
+     */
+    @Test
+    fun onPermissionsResult_withIncrementalPartialGrant_unionsWithExistingGrantedPermissions() = runTest {
+        val gateway = FakeHealthConnectGateway(
+            availability = HealthConnectAvailability.AVAILABLE,
+            grantedPermissions = setOf(HealthConnectPermissions.READ_EXERCISE),
+        )
+        val manager = HealthConnectManager(gateway)
+        manager.refreshPermissionState()
+
+        val updated = manager.onPermissionsResult(setOf(HealthConnectPermissions.READ_DISTANCE))
+
+        val expectedGranted = setOf(
+            HealthConnectPermissions.READ_EXERCISE,
+            HealthConnectPermissions.READ_DISTANCE,
+        )
+        assertManagerState(
+            manager = manager,
+            returnedState = updated,
+            expectedAvailability = HealthConnectAvailability.AVAILABLE,
+            expectedGranted = expectedGranted,
+            expectedIsAvailable = true,
+            expectedAllGranted = false,
+            expectedMissing = HealthConnectPermissions.REQUIRED_PERMISSIONS - expectedGranted,
+        )
+    }
+
+    /**
      * Verifies that [returnedState] matches [manager]'s live [HealthConnectManager.permissionState] and expected flags.
      *
      * @param manager Manager holding the reactive [HealthPermissionState] stream.

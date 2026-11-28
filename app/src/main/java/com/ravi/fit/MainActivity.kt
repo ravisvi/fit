@@ -95,6 +95,8 @@ class MainActivity : ComponentActivity() {
                 repository = appContainer.strengthRepository,
                 hapticCueEmitter = appContainer.hapticCueEmitter,
                 coachRepository = appContainer.coachRepository,
+                settingsRepository = appContainer.settingsRepository,
+                apiKeyVault = appContainer.apiKeyVault,
             ),
         )
         FitTheme {

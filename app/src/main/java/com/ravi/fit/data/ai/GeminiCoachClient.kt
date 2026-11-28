@@ -7,6 +7,7 @@ import com.ravi.fit.domain.coach.WorkoutCoachContext
 import java.io.BufferedReader
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.CancellationException
@@ -202,7 +203,8 @@ class GeminiCoachClient(
 
     /**
      * Tries each model in [candidateModels] sequentially, failing over automatically only when a
-     * model returns `404` (retired), `429` (quota exhausted), or `503` (transient high demand).
+     * model times out or returns `404` (retired), `429` (quota exhausted), or `503` (transient high
+     * demand), while retaining the most actionable failure (preferring `429` over secondary `404`).
      *
      * @param candidateModels Ordered distinct list of Gemini model IDs to attempt.
      * @param apiKey Active Gemini API key.
@@ -213,16 +215,21 @@ class GeminiCoachClient(
         apiKey: String,
         requestBody: String,
     ): GeminiCoachResult {
-        var lastFailure: GeminiCoachResult = GeminiCoachResult.Failure(DEFAULT_NETWORK_ERROR)
+        var bestFailure: GeminiCoachResult? = null
+        var bestFailurePriority = Int.MIN_VALUE
         for (candidateModel in candidateModels) {
             val endpointUrl = "$GEMINI_API_BASE_URL/$candidateModel:generateContent"
-            val (outcome, shouldFailover) = executeSingleModelAttempt(endpointUrl, apiKey, requestBody)
-            if (outcome is GeminiCoachResult.Success || !shouldFailover) {
-                return outcome
+            val attempt = executeSingleModelAttempt(endpointUrl, apiKey, requestBody)
+            if (attempt.result is GeminiCoachResult.Success || !attempt.shouldFailover) {
+                return attempt.result
             }
-            lastFailure = outcome
+            val priority = failurePriority(attempt.httpStatusCode)
+            if (bestFailure == null || priority > bestFailurePriority) {
+                bestFailure = attempt.result
+                bestFailurePriority = priority
+            }
         }
-        return lastFailure
+        return bestFailure ?: GeminiCoachResult.Failure(DEFAULT_NETWORK_ERROR)
     }
 
     /**
@@ -236,7 +243,7 @@ class GeminiCoachClient(
         endpointUrl: String,
         apiKey: String,
         requestBody: String,
-    ): Pair<GeminiCoachResult, Boolean> {
+    ): ModelAttemptOutcome {
         return try {
             val (statusCode, rawBody) = transport.postGenerateContent(
                 endpointUrl = endpointUrl,
@@ -245,7 +252,11 @@ class GeminiCoachClient(
             )
             val outcome = parseHttpOutcome(statusCode = statusCode, rawBody = rawBody, apiKey = apiKey)
             val retryNextModel = statusCode in FAILOVER_HTTP_STATUS_CODES
-            outcome to retryNextModel
+            ModelAttemptOutcome(
+                result = outcome,
+                shouldFailover = retryNextModel,
+                httpStatusCode = statusCode,
+            )
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (exception: Exception) {
@@ -255,8 +266,24 @@ class GeminiCoachClient(
             } else {
                 "Network error calling Gemini Coach: $scrubbed"
             }
-            GeminiCoachResult.Failure(message) to false
+            ModelAttemptOutcome(
+                result = GeminiCoachResult.Failure(message),
+                shouldFailover = exception is SocketTimeoutException,
+            )
         }
+    }
+
+    /**
+     * Ranks failover failure priority so an actionable primary `429` quota limit is preserved over
+     * secondary `404` or socket timeout failures on fallback models.
+     *
+     * @param httpStatusCode HTTP status code from the attempt, or `null` on socket timeout.
+     */
+    private fun failurePriority(httpStatusCode: Int?): Int = when (httpStatusCode) {
+        HTTP_RATE_LIMITED -> PRIORITY_RATE_LIMITED
+        HTTP_SERVICE_UNAVAILABLE -> PRIORITY_TRANSIENT_SERVER
+        null -> PRIORITY_NETWORK_FAILURE
+        else -> PRIORITY_OTHER_HTTP
     }
 
     /**
@@ -346,7 +373,8 @@ class GeminiCoachClient(
         JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text)))
 
     /**
-     * Parses a Gemini HTTP response into [GeminiCoachResult.Success] or [GeminiCoachResult.Failure].
+     * Parses a Gemini HTTP response into [GeminiCoachResult.Success] or [GeminiCoachResult.Failure],
+     * rejecting truncated (`MAX_TOKENS`) or policy-blocked (`SAFETY`, `RECITATION`) candidates.
      *
      * @param statusCode HTTP status code returned by `generativelanguage.googleapis.com`.
      * @param rawBody Raw UTF-8 JSON body text.
@@ -360,11 +388,45 @@ class GeminiCoachClient(
         if (statusCode !in HTTP_OK_START..HTTP_OK_END) {
             return GeminiCoachResult.Failure(extractApiErrorMessage(statusCode, rawBody, apiKey))
         }
+        val finishReason = extractCandidateFinishReason(rawBody)
+        if (finishReason in BLOCKED_FINISH_REASONS) {
+            return GeminiCoachResult.Failure(buildBlockedFinishReasonMessage(finishReason))
+        }
         val extractedText = extractCandidateText(rawBody)
         if (extractedText.isBlank()) {
             return GeminiCoachResult.Failure(EMPTY_CANDIDATE_MESSAGE)
         }
         return GeminiCoachResult.Success(extractedText)
+    }
+
+    /**
+     * Extracts `candidates[0].finishReason` in uppercase, or `""` when absent.
+     *
+     * @param rawBody Raw HTTP 200 JSON payload from Gemini.
+     */
+    private fun extractCandidateFinishReason(rawBody: String): String {
+        return try {
+            val candidates = JSONObject(rawBody).optJSONArray("candidates") ?: return ""
+            if (candidates.length() == 0) return ""
+            candidates.getJSONObject(0).optString("finishReason", "").trim().uppercase()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * Maps [finishReason] (`MAX_TOKENS`, `SAFETY`, `RECITATION`) to an athlete-friendly error message.
+     *
+     * @param finishReason Normalized uppercase candidate `finishReason`.
+     */
+    private fun buildBlockedFinishReasonMessage(finishReason: String): String = when (finishReason) {
+        FINISH_REASON_MAX_TOKENS ->
+            "Gemini's reply was cut off at the token limit before finishing. Ask a shorter follow-up or try again."
+        FINISH_REASON_SAFETY ->
+            "Gemini withheld this reply due to safety filters. Try rephrasing your question."
+        FINISH_REASON_RECITATION ->
+            "Gemini withheld this reply due to recitation filters. Try rephrasing your question."
+        else -> EMPTY_CANDIDATE_MESSAGE
     }
 
     /**
@@ -411,7 +473,7 @@ class GeminiCoachClient(
             HTTP_UNAUTHORIZED, HTTP_FORBIDDEN ->
                 "Gemini API key rejected (HTTP $statusCode). Check your key in Settings → AI Coach."
             HTTP_RATE_LIMITED ->
-                "Gemini API quota/rate limit reached (HTTP 429). Try switching model to Gemini 2.5 Flash in Settings."
+                "Gemini API quota/rate limit reached (HTTP 429). Try switching model to Gemini 3 Flash in Settings."
             else -> if (cleanServerMessage.isNotEmpty()) {
                 "Gemini Coach error (HTTP $statusCode): $cleanServerMessage"
             } else {
@@ -449,6 +511,19 @@ class GeminiCoachClient(
     }
 
     /**
+     * Result of a single model invocation carrying failover eligibility and optional HTTP status code.
+     *
+     * @property result Parsed [GeminiCoachResult].
+     * @property shouldFailover `true` when the next candidate model should be attempted.
+     * @property httpStatusCode HTTP response status code, or `null` when an exception occurred.
+     */
+    private data class ModelAttemptOutcome(
+        val result: GeminiCoachResult,
+        val shouldFailover: Boolean,
+        val httpStatusCode: Int? = null,
+    )
+
+    /**
      * Endpoint, model, and error-copy constants for [GeminiCoachClient].
      */
     companion object {
@@ -469,16 +544,29 @@ class GeminiCoachClient(
             "gemini-3.1-flash-lite",
         )
         private val FAILOVER_HTTP_STATUS_CODES: Set<Int> = setOf(404, 429, 503)
+        private const val FINISH_REASON_MAX_TOKENS: String = "MAX_TOKENS"
+        private const val FINISH_REASON_SAFETY: String = "SAFETY"
+        private const val FINISH_REASON_RECITATION: String = "RECITATION"
+        private val BLOCKED_FINISH_REASONS: Set<String> = setOf(
+            FINISH_REASON_MAX_TOKENS,
+            FINISH_REASON_SAFETY,
+            FINISH_REASON_RECITATION,
+        )
         private const val API_ROLE_USER: String = "user"
         private const val API_ROLE_MODEL: String = "model"
         private const val RESPONSE_MIME_TYPE_JSON: String = "application/json"
         private const val COACH_TEMPERATURE: Double = 0.35
-        private const val MAX_OUTPUT_TOKENS: Int = 4096
+        private const val MAX_OUTPUT_TOKENS: Int = 8192
         private const val HTTP_OK_START: Int = 200
         private const val HTTP_OK_END: Int = 299
         private const val HTTP_UNAUTHORIZED: Int = 401
         private const val HTTP_FORBIDDEN: Int = 403
         private const val HTTP_RATE_LIMITED: Int = 429
+        private const val HTTP_SERVICE_UNAVAILABLE: Int = 503
+        private const val PRIORITY_RATE_LIMITED: Int = 3
+        private const val PRIORITY_TRANSIENT_SERVER: Int = 2
+        private const val PRIORITY_OTHER_HTTP: Int = 1
+        private const val PRIORITY_NETWORK_FAILURE: Int = 0
         private const val DEFAULT_NETWORK_ERROR: String =
             "Unable to reach Gemini API. Check your internet connection and try again."
         private const val EMPTY_CANDIDATE_MESSAGE: String =

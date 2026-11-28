@@ -142,6 +142,7 @@ data class CoachChatMessage(
  * @property repsOrSeconds Completed repetitions (or seconds for timed holds/circuits).
  * @property rir Reps-in-Reserve (`0..4`), or `null` for warm-up/timed intervals.
  * @property estimatedOneRepMaxLbs Epley estimated 1RM in pounds when applicable.
+ * @property isTimedSet Optional explicit flag indicating whether [repsOrSeconds] represents seconds.
  */
 data class StrengthSetCoachSummary(
     val setNumber: Int,
@@ -150,6 +151,7 @@ data class StrengthSetCoachSummary(
     val repsOrSeconds: Int,
     val rir: Int? = null,
     val estimatedOneRepMaxLbs: Double? = null,
+    val isTimedSet: Boolean? = null,
 )
 
 /**
@@ -159,12 +161,14 @@ data class StrengthSetCoachSummary(
  * @property movementPattern Biomechanical category (e.g., `"Squat"`, `"Hinge"`, `"Horizontal Push"`).
  * @property sets Completed sets with load, reps/seconds, RIR, and Epley 1RM estimates.
  * @property previousBestSummary Optional prior-session reference (`"Last: 185 lb × 5 @ RIR 2"`).
+ * @property exerciseId Optional canonical exercise slug identifier.
  */
 data class StrengthExerciseCoachSummary(
     val exerciseName: String,
     val movementPattern: String,
     val sets: List<StrengthSetCoachSummary>,
     val previousBestSummary: String? = null,
+    val exerciseId: String = "",
 )
 
 /**

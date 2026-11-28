@@ -38,7 +38,7 @@ object CoachMarkdownFormatter {
     private val NUMBERED_LIST_REGEX = Regex("""^(\s*)(\d+)[.)]\s+(.*)$""")
     private val HORIZONTAL_RULE_REGEX = Regex("""^\s*[-*_]{3,}\s*$""")
     private val PARAGRAPH_SPLIT_REGEX = Regex("""\n\s*\n+""")
-    private val STRAY_HEADING_REGEX = Regex("""^\s*#{1,6}\s*""")
+    private val STRAY_HEADING_REGEX = Regex("""^\s*#{1,6}(?:\s+|$)""")
     private val STRAY_BOUNDARY_STAR_REGEX = Regex("""(?<=^|\s)\*(?=\S)|(?<=\S)\*(?=$|\s)""")
 
     /**
@@ -136,17 +136,24 @@ object CoachMarkdownFormatter {
      */
     private fun AnnotatedString.Builder.appendInlineFormatted(text: String) {
         val plainBuffer = StringBuilder()
+        var plainBufferAtLineStart = true
         var cursor = START_INDEX
         while (cursor < text.length) {
-            val matchedEnd = tryConsumeInlineSpan(text, cursor, plainBuffer)
+            val matchedEnd = tryConsumeInlineSpan(
+                text = text,
+                cursor = cursor,
+                plainBuffer = plainBuffer,
+                plainBufferAtLineStart = plainBufferAtLineStart,
+            )
             if (matchedEnd != NOT_FOUND) {
+                plainBufferAtLineStart = false
                 cursor = matchedEnd
             } else {
                 plainBuffer.append(text[cursor])
                 cursor += SINGLE_LEN
             }
         }
-        flushPlainBuffer(plainBuffer)
+        flushPlainBuffer(plainBuffer, isAtLineStart = plainBufferAtLineStart)
     }
 
     /**
@@ -155,19 +162,21 @@ object CoachMarkdownFormatter {
      * @param text Single line body after block-prefix normalization.
      * @param cursor Current character index inside [text].
      * @param plainBuffer Buffer holding preceding unmatched plain characters to flush before styling.
+     * @param plainBufferAtLineStart Whether [plainBuffer] begins at column 0 of the line.
      * @return Advanced cursor index after consuming the span, or [NOT_FOUND] when unmatched.
      */
     private fun AnnotatedString.Builder.tryConsumeInlineSpan(
         text: String,
         cursor: Int,
         plainBuffer: StringBuilder,
+        plainBufferAtLineStart: Boolean,
     ): Int {
         if (text.startsWith(BOLD_ITALIC_DELIMITER, cursor)) {
             val close = text.indexOf(BOLD_ITALIC_DELIMITER, cursor + TRIPLE_LEN)
             if (close != NOT_FOUND && close > cursor + TRIPLE_LEN) {
-                flushPlainBuffer(plainBuffer)
+                flushPlainBuffer(plainBuffer, isAtLineStart = plainBufferAtLineStart)
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
-                    append(scrubStrayDelimiters(text.substring(cursor + TRIPLE_LEN, close)))
+                    append(scrubStrayDelimiters(text.substring(cursor + TRIPLE_LEN, close), isAtLineStart = false))
                 }
                 return close + TRIPLE_LEN
             }
@@ -175,9 +184,9 @@ object CoachMarkdownFormatter {
         if (text.startsWith(BOLD_DELIMITER, cursor)) {
             val close = text.indexOf(BOLD_DELIMITER, cursor + DOUBLE_LEN)
             if (close != NOT_FOUND) {
-                flushPlainBuffer(plainBuffer)
+                flushPlainBuffer(plainBuffer, isAtLineStart = plainBufferAtLineStart)
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                    append(scrubStrayDelimiters(text.substring(cursor + DOUBLE_LEN, close)))
+                    append(scrubStrayDelimiters(text.substring(cursor + DOUBLE_LEN, close), isAtLineStart = false))
                 }
                 return close + DOUBLE_LEN
             }
@@ -185,7 +194,7 @@ object CoachMarkdownFormatter {
         if (text[cursor] == CODE_CHAR) {
             val close = text.indexOf(CODE_CHAR, cursor + SINGLE_LEN)
             if (close != NOT_FOUND && close > cursor + SINGLE_LEN) {
-                flushPlainBuffer(plainBuffer)
+                flushPlainBuffer(plainBuffer, isAtLineStart = plainBufferAtLineStart)
                 withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) {
                     append(text.substring(cursor + SINGLE_LEN, close))
                 }
@@ -195,9 +204,9 @@ object CoachMarkdownFormatter {
         if (text[cursor] == ITALIC_CHAR && isValidItalicOpener(text, cursor)) {
             val close = findClosingItalicIndex(text, cursor + SINGLE_LEN)
             if (close != NOT_FOUND) {
-                flushPlainBuffer(plainBuffer)
+                flushPlainBuffer(plainBuffer, isAtLineStart = plainBufferAtLineStart)
                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                    append(scrubStrayDelimiters(text.substring(cursor + SINGLE_LEN, close)))
+                    append(scrubStrayDelimiters(text.substring(cursor + SINGLE_LEN, close), isAtLineStart = false))
                 }
                 return close + SINGLE_LEN
             }
@@ -206,7 +215,8 @@ object CoachMarkdownFormatter {
     }
 
     /**
-     * Checks that an `*` at [index] opens an inline italic span (followed by non-whitespace, non-`*`).
+     * Checks that an `*` at [index] opens an inline italic span (not preceded by a letter/digit
+     * like `3*5` and followed by non-whitespace, non-`*`).
      *
      * @param text Single line body after block-prefix normalization.
      * @param index Character index of the candidate opening `*`.
@@ -215,6 +225,8 @@ object CoachMarkdownFormatter {
         text: String,
         index: Int,
     ): Boolean {
+        val prev = text.getOrNull(index - SINGLE_LEN)
+        if (prev != null && prev.isLetterOrDigit()) return false
         val next = text.getOrNull(index + SINGLE_LEN) ?: return false
         return !next.isWhitespace() && next != ITALIC_CHAR
     }
@@ -245,23 +257,38 @@ object CoachMarkdownFormatter {
      * Flushes accumulated plain text from [plainBuffer] after scrubbing stray markdown delimiters.
      *
      * @param plainBuffer Buffer containing unmatched plain characters.
+     * @param isAtLineStart Whether [plainBuffer] starts at the beginning of the line.
      */
-    private fun AnnotatedString.Builder.flushPlainBuffer(plainBuffer: StringBuilder) {
+    private fun AnnotatedString.Builder.flushPlainBuffer(
+        plainBuffer: StringBuilder,
+        isAtLineStart: Boolean,
+    ) {
         if (plainBuffer.isEmpty()) return
-        append(scrubStrayDelimiters(plainBuffer.toString()))
+        append(scrubStrayDelimiters(plainBuffer.toString(), isAtLineStart = isAtLineStart))
         plainBuffer.clear()
     }
 
     /**
-     * Strips unmatched `**`, `***`, leading `###` markers, and stray boundary `*` tokens from [plain].
+     * Strips unmatched `**`, `***`, stray boundary `*`, and leading `###` markers when [isAtLineStart]
+     * is `true` from [plain].
      *
      * @param plain Plain-text slice outside paired markdown spans.
+     * @param isAtLineStart `true` only when [plain] begins at column 0 of the current line.
      */
-    private fun scrubStrayDelimiters(plain: String): String = plain
-        .replace(BOLD_ITALIC_DELIMITER, "")
-        .replace(BOLD_DELIMITER, "")
-        .replace(STRAY_HEADING_REGEX, "")
-        .replace(STRAY_BOUNDARY_STAR_REGEX, "")
+    private fun scrubStrayDelimiters(
+        plain: String,
+        isAtLineStart: Boolean,
+    ): String {
+        val strippedDelimiters = plain
+            .replace(BOLD_ITALIC_DELIMITER, "")
+            .replace(BOLD_DELIMITER, "")
+        val headingScrubbed = if (isAtLineStart) {
+            strippedDelimiters.replace(STRAY_HEADING_REGEX, "")
+        } else {
+            strippedDelimiters
+        }
+        return headingScrubbed.replace(STRAY_BOUNDARY_STAR_REGEX, "")
+    }
 }
 
 /**

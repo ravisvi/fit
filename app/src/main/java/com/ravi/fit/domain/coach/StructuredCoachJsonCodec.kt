@@ -20,6 +20,7 @@ import kotlin.math.roundToInt
 object StructuredCoachJsonCodec {
     private const val MIN_POSITIVE_INT: Int = 1
     private const val WARMUP_RATIO: Double = 0.70
+    private const val ASSISTED_WARMUP_OFFSET_LBS: Double = 15.0
 
     /**
      * Parses a raw Gemini [rawContent] reply into either [ParsedCoachTurn.Debrief] or
@@ -295,8 +296,17 @@ object StructuredCoachJsonCodec {
             fallbackRationale.ifEmpty { baseline.rationale }
         }
         val focusBadge = overrideObj.optString("focusBadge", "").trim().ifEmpty { baseline.focusBadge }
-        val updatedDiffs = refineExerciseDiffs(baseline.exerciseDiffs, overrideObj.optJSONArray("exercises"))
-        val updatedCircuit = refineCircuitSpec(baseline.circuitSpec, overrideObj.optJSONObject("circuit"))
+        val updatedCircuit = refineCircuitSpec(
+            baselineSpec = baseline.circuitSpec,
+            baselineDiffs = baseline.exerciseDiffs,
+            circuitObj = overrideObj.optJSONObject("circuit"),
+        )
+        val refinedDiffs = refineExerciseDiffs(baseline.exerciseDiffs, overrideObj.optJSONArray("exercises"))
+        val updatedDiffs = propagateCircuitSpecToDiffs(
+            diffs = refinedDiffs,
+            baselineSpec = baseline.circuitSpec,
+            updatedCircuit = updatedCircuit,
+        )
         return baseline.copy(
             rationale = rationale,
             focusBadge = focusBadge,
@@ -360,7 +370,12 @@ object StructuredCoachJsonCodec {
         } else {
             null
         }
-        val updatedSets = rescaleSetsForOverride(diff.prescribedSets, refinedTopWeight, refinedRir)
+        val updatedSets = rescaleSetsForOverride(
+            sets = diff.prescribedSets,
+            refinedTopWeight = refinedTopWeight,
+            refinedRir = refinedRir,
+            isAssistedMovement = diff.isAssistedMovement,
+        )
         val summary = StrengthContinuityEngine.formatExerciseDiffSummary(
             previousTopWeightLbs = diff.previousTopWeightLbs,
             prescribedSets = updatedSets,
@@ -375,11 +390,13 @@ object StructuredCoachJsonCodec {
      * @param sets Baseline prescribed sets.
      * @param refinedTopWeight Optional refined top-set load in pounds.
      * @param refinedRir Optional refined working target RIR (`0..4`).
+     * @param isAssistedMovement `true` when machine counterweight assistance applies (`+15 lb` easier warm-up).
      */
     private fun rescaleSetsForOverride(
         sets: List<PrescribedSetSpec>,
         refinedTopWeight: Double?,
         refinedRir: Int?,
+        isAssistedMovement: Boolean = false,
     ): List<PrescribedSetSpec> {
         val hasExplicitTopSet = sets.any { it.setType == SetType.TOP }
         val currentTopWeight = sets.firstOrNull { it.setType == SetType.TOP }?.weightLbs
@@ -393,8 +410,11 @@ object StructuredCoachJsonCodec {
             if (spec.isTimedSet) return@map spec
             val nextWeight = when {
                 refinedTopWeight == null -> spec.weightLbs
-                spec.setType == SetType.WARMUP -> StrengthContinuityEngine.roundToTwoPointFive(refinedTopWeight * WARMUP_RATIO)
+                spec.setType == SetType.WARMUP -> computeRefinedWarmupWeight(refinedTopWeight, isAssistedMovement)
                 spec.setType == SetType.TOP || !hasExplicitTopSet -> refinedTopWeight
+                isAssistedMovement && currentTopWeight != null -> StrengthContinuityEngine.roundToTwoPointFive(
+                    (spec.weightLbs + (refinedTopWeight - currentTopWeight)).coerceAtLeast(0.0),
+                )
                 else -> StrengthContinuityEngine.roundToTwoPointFive(spec.weightLbs * ratio)
             }
             val nextRir = if (spec.setType == SetType.WARMUP) null else (refinedRir ?: spec.targetRir)
@@ -403,26 +423,138 @@ object StructuredCoachJsonCodec {
     }
 
     /**
-     * Applies optional Gemini round/work-duration refinements onto [baselineSpec].
+     * Computes warm-up weight from [refinedTopWeight], adding counterweight assistance for assisted
+     * movements instead of multiplying by `0.70`.
+     *
+     * @param refinedTopWeight Refined top-set load in pounds.
+     * @param isAssistedMovement `true` when counterweight assistance applies.
+     */
+    private fun computeRefinedWarmupWeight(
+        refinedTopWeight: Double,
+        isAssistedMovement: Boolean,
+    ): Double {
+        if (refinedTopWeight <= 0.0) return 0.0
+        return if (isAssistedMovement) {
+            StrengthContinuityEngine.roundToTwoPointFive(refinedTopWeight + ASSISTED_WARMUP_OFFSET_LBS)
+        } else {
+            StrengthContinuityEngine.roundToTwoPointFive(refinedTopWeight * WARMUP_RATIO)
+        }
+    }
+
+    /**
+     * Applies optional Gemini round/work-duration refinements onto [baselineSpec], estimating total
+     * duration dynamically from actual main vs. finisher stations in [baselineDiffs].
      *
      * @param baselineSpec Deterministic circuit specification, or `null` for non-circuit workouts.
+     * @param baselineDiffs Baseline [TailoredExerciseDiff] stations belonging to the circuit.
      * @param circuitObj Optional Gemini JSON object with `rounds` and `workSeconds`.
      */
     private fun refineCircuitSpec(
         baselineSpec: TailoredCircuitSpec?,
+        baselineDiffs: List<TailoredExerciseDiff>,
         circuitObj: JSONObject?,
     ): TailoredCircuitSpec? {
         if (baselineSpec == null || circuitObj == null) return baselineSpec
         val rounds = circuitObj.optInt("rounds", baselineSpec.prescribedRounds).coerceIn(1, 8)
         val workSec = circuitObj.optInt("workSeconds", baselineSpec.prescribedWorkSeconds).coerceIn(20, 90)
-        val estMinutes = ((rounds * (workSec + baselineSpec.prescribedTransitionSeconds) * 5 +
-            (rounds - 1).coerceAtLeast(0) * baselineSpec.prescribedRestSeconds) / 60.0).roundToInt()
+        val hasExplicitMain = baselineDiffs.any { isMainCircuitDiff(it, baselineSpec) }
+        val mainDiffs = if (hasExplicitMain) {
+            baselineDiffs.filter { isMainCircuitDiff(it, baselineSpec) }
+        } else {
+            baselineDiffs.filter { it.prescribedSets.firstOrNull()?.isTimedSet == true }
+        }
+        val mainStationCount = mainDiffs.size.coerceAtLeast(MIN_POSITIVE_INT)
+        val finisherSeconds = if (hasExplicitMain) {
+            baselineDiffs
+                .filterNot { isMainCircuitDiff(it, baselineSpec) }
+                .sumOf { diff -> diff.prescribedSets.firstOrNull()?.repsOrSeconds?.coerceAtLeast(0) ?: 0 }
+        } else {
+            0
+        }
+        val mainCycleSeconds = rounds * (workSec + baselineSpec.prescribedTransitionSeconds) * mainStationCount
+        val restTotalSeconds = (rounds - 1).coerceAtLeast(0) * baselineSpec.prescribedRestSeconds
+        val estMinutes = ((mainCycleSeconds + restTotalSeconds + finisherSeconds) / 60.0)
+            .roundToInt()
             .coerceAtLeast(MIN_POSITIVE_INT)
         return baselineSpec.copy(
             prescribedRounds = rounds,
             prescribedWorkSeconds = workSec,
             estimatedTotalMinutes = estMinutes,
         )
+    }
+
+    /**
+     * Propagates updated circuit `prescribedRounds` and `prescribedWorkSeconds` into main-station
+     * [TailoredExerciseDiff] entries so `TailorWorkoutSheet` rows and cloned sessions match.
+     *
+     * @param diffs Refined [TailoredExerciseDiff] list.
+     * @param baselineSpec Original deterministic [TailoredCircuitSpec], or `null`.
+     * @param updatedCircuit Refined [TailoredCircuitSpec], or `null`.
+     */
+    private fun propagateCircuitSpecToDiffs(
+        diffs: List<TailoredExerciseDiff>,
+        baselineSpec: TailoredCircuitSpec?,
+        updatedCircuit: TailoredCircuitSpec?,
+    ): List<TailoredExerciseDiff> {
+        if (baselineSpec == null || updatedCircuit == null) return diffs
+        val roundsChanged = updatedCircuit.prescribedRounds != baselineSpec.prescribedRounds
+        val workChanged = updatedCircuit.prescribedWorkSeconds != baselineSpec.prescribedWorkSeconds
+        if (!roundsChanged && !workChanged) return diffs
+
+        val targetRounds = updatedCircuit.prescribedRounds.coerceAtLeast(MIN_POSITIVE_INT)
+        val targetWorkSec = updatedCircuit.prescribedWorkSeconds.coerceAtLeast(MIN_POSITIVE_INT)
+        val hasExplicitMain = diffs.any { isMainCircuitDiff(it, baselineSpec) }
+        return diffs.map { diff ->
+            val isMain = if (hasExplicitMain) {
+                isMainCircuitDiff(diff, baselineSpec)
+            } else {
+                diff.prescribedSets.firstOrNull()?.isTimedSet == true
+            }
+            if (!isMain) return@map diff
+            val templateSet = diff.prescribedSets.lastOrNull() ?: PrescribedSetSpec(
+                setNumber = 1,
+                setType = SetType.WORKING,
+                weightLbs = 0.0,
+                repsOrSeconds = targetWorkSec,
+                isTimedSet = true,
+                targetRir = null,
+            )
+            val updatedSets = (1..targetRounds).map { setNum ->
+                val source = diff.prescribedSets.getOrNull(setNum - 1) ?: templateSet
+                source.copy(
+                    setNumber = setNum,
+                    repsOrSeconds = targetWorkSec,
+                    isTimedSet = true,
+                )
+            }
+            val summary = if ((updatedSets.firstOrNull()?.weightLbs ?: 0.0) <= 0.0) {
+                "${targetWorkSec}s × ${updatedSets.size} rounds"
+            } else {
+                StrengthContinuityEngine.formatExerciseDiffSummary(
+                    previousTopWeightLbs = diff.previousTopWeightLbs,
+                    prescribedSets = updatedSets,
+                    isAssistedMovement = diff.isAssistedMovement,
+                )
+            }
+            diff.copy(prescribedSets = updatedSets, summaryBeforeAfter = summary)
+        }
+    }
+
+    /**
+     * Returns `true` when [diff] represents a main circuit station matching [baselineSpec]'s
+     * prescribed work interval and round count.
+     *
+     * @param diff Candidate [TailoredExerciseDiff].
+     * @param baselineSpec Baseline [TailoredCircuitSpec] supplying expected rounds and work seconds.
+     */
+    private fun isMainCircuitDiff(
+        diff: TailoredExerciseDiff,
+        baselineSpec: TailoredCircuitSpec,
+    ): Boolean {
+        val firstSet = diff.prescribedSets.firstOrNull() ?: return false
+        return firstSet.isTimedSet &&
+            firstSet.repsOrSeconds == baselineSpec.prescribedWorkSeconds &&
+            diff.prescribedSets.size == baselineSpec.prescribedRounds
     }
 
     /**

@@ -1,6 +1,8 @@
 package com.ravi.fit.ui.settings
 
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.ravi.fit.data.ai.ApiKeyVault
+import com.ravi.fit.data.ai.SecureApiKeyStore
 import com.ravi.fit.data.health.HealthConnectAvailability
 import com.ravi.fit.data.health.HealthConnectGateway
 import com.ravi.fit.data.health.HealthConnectManager
@@ -11,12 +13,16 @@ import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.settings.adjustCeilingBpm
 import com.ravi.fit.data.settings.adjustFloorBpm
 import com.ravi.fit.data.settings.adjustWeeklyGoal
+import com.ravi.fit.domain.coach.ApiKeySource
+import com.ravi.fit.domain.coach.ApiKeyVaultStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -214,6 +220,56 @@ class SettingsViewModelTest {
     }
 
     /**
+     * Verifies [SettingsViewModel.saveGeminiApiKey] and [SettingsViewModel.clearGeminiApiKey] run
+     * on `ioDispatcher` and update [SettingsUiState.apiKeyVaultStatus].
+     */
+    @Test
+    fun saveAndClearGeminiApiKey_executeOnIoDispatcherAndRefreshVaultStatus() {
+        val ioDispatcher = StandardTestDispatcher()
+        val vault = FakeSettingsApiKeyVault()
+        val viewModel = SettingsViewModel(
+            settingsRepository = FakeSettingsRepository(),
+            healthConnectManager = HealthConnectManager(FakeSettingsHealthConnectGateway()),
+            apiKeyVault = vault,
+            ioDispatcher = ioDispatcher,
+        )
+
+        viewModel.saveGeminiApiKey("fake_settings_token_7890")
+        assertFalse(viewModel.uiState.value.apiKeyVaultStatus.isConfigured)
+
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.apiKeyVaultStatus.isConfigured)
+        assertEquals("••••7890", viewModel.uiState.value.apiKeyVaultStatus.maskedTail)
+
+        viewModel.clearGeminiApiKey()
+        assertTrue(viewModel.uiState.value.apiKeyVaultStatus.isConfigured)
+
+        ioDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.apiKeyVaultStatus.isConfigured)
+        assertEquals(ApiKeySource.NOT_CONFIGURED, viewModel.uiState.value.apiKeyVaultStatus.source)
+    }
+
+    /**
+     * Verifies [SettingsViewModel.saveGeminiApiKey] and [SettingsViewModel.clearGeminiApiKey]
+     * safely catch keystore/I/O failures on `ioDispatcher` without crashing the UI scope.
+     */
+    @Test
+    fun saveAndClearGeminiApiKey_whenVaultThrows_doNotCrashViewModel() {
+        val vault = FakeSettingsApiKeyVault(shouldThrow = true)
+        val viewModel = SettingsViewModel(
+            settingsRepository = FakeSettingsRepository(),
+            healthConnectManager = HealthConnectManager(FakeSettingsHealthConnectGateway()),
+            apiKeyVault = vault,
+            ioDispatcher = mainDispatcherRule.testDispatcher,
+        )
+
+        viewModel.saveGeminiApiKey("fake_settings_token_1111")
+        viewModel.clearGeminiApiKey()
+
+        assertFalse(viewModel.uiState.value.apiKeyVaultStatus.isConfigured)
+    }
+
+    /**
      * Builds an isolated [ViewModelFixture] for a single unit test scenario.
      *
      * @param initialSettings Starting [UserSettings] emitted by [FakeSettingsRepository].
@@ -343,4 +399,34 @@ internal class FakeSettingsHealthConnectGateway(
      * Returns the configured [grantedPermissions] set.
      */
     override suspend fun getGrantedPermissions(): Set<String> = grantedPermissions
+}
+
+/**
+ * In-memory [ApiKeyVault] test double verifying background execution and exception resilience.
+ *
+ * @property shouldThrow When `true`, [saveUserApiKey] and [clearUserApiKey] throw [IllegalStateException].
+ */
+private class FakeSettingsApiKeyVault(
+    private val shouldThrow: Boolean = false,
+) : ApiKeyVault {
+    private var storedKey: String? = null
+    private val mutableStatus = MutableStateFlow(ApiKeyVaultStatus())
+
+    override val statusFlow: StateFlow<ApiKeyVaultStatus> = mutableStatus.asStateFlow()
+
+    override fun resolveActiveApiKey(): String? = storedKey
+
+    override fun saveUserApiKey(rawApiKey: String) {
+        if (shouldThrow) error("Simulated AndroidKeyStore failure")
+        storedKey = rawApiKey.trim().takeIf { it.isNotEmpty() }
+        mutableStatus.value = storedKey?.let { key ->
+            ApiKeyVaultStatus(ApiKeySource.ENCRYPTED_ON_DEVICE, SecureApiKeyStore.maskApiKeyTail(key))
+        } ?: ApiKeyVaultStatus()
+    }
+
+    override fun clearUserApiKey() {
+        if (shouldThrow) error("Simulated AndroidKeyStore failure")
+        storedKey = null
+        mutableStatus.value = ApiKeyVaultStatus()
+    }
 }

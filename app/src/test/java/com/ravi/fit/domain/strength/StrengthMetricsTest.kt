@@ -83,6 +83,55 @@ class StrengthMetricsTest {
         )
         assertEquals(SINGLE_REP, coachContext.exercises.size)
         assertTrue(coachContext.hoursUntilNextRunHint.orEmpty().contains("24–36h"))
+        assertEquals("barbell_squat", coachContext.exercises.single().exerciseId)
+        assertEquals(false, coachContext.exercises.single().sets.single().isTimedSet)
+    }
+
+    /**
+     * Verifies `B19`: assisted counterweight movements return `null` from
+     * [StrengthMetrics.computeEpleyOneRepMaxLbs] and are excluded from
+     * [StrengthMetrics.computeCompletedVolumeLbs].
+     */
+    @Test
+    fun assistedMovements_suppressOneRm_andAreExcludedFromCompletedVolume() {
+        assertNull(
+            StrengthMetrics.computeEpleyOneRepMaxLbs(
+                weightLbs = 40.0,
+                repsOrSeconds = EIGHT_REPS,
+                isTimedSet = false,
+                setType = SetType.WORKING,
+                isAssistedMovement = true,
+            ),
+        )
+
+        val squatGroup = ActiveExerciseGroup(
+            exerciseOrder = 0,
+            exerciseId = "barbell_back_squat",
+            exerciseName = "Barbell Back Squat",
+            movementPattern = MovementPattern.SQUAT,
+            ghostLastPerformance = null,
+            sets = listOf(
+                LoggedStrengthSet(1L, 1, SetType.TOP, SQUAT_TOP_WEIGHT_LBS, FIVE_REPS, false, TARGET_RIR_TWO, true, EXPECTED_180_X_5_EPLEY_1RM),
+            ),
+            showEarlyRirZeroHint = false,
+        )
+        val assistedGroup = ActiveExerciseGroup(
+            exerciseOrder = 1,
+            exerciseId = "assisted_pull_ups",
+            exerciseName = "Assisted Pull-ups",
+            movementPattern = MovementPattern.VERTICAL_PULL,
+            ghostLastPerformance = null,
+            sets = listOf(
+                LoggedStrengthSet(2L, 1, SetType.WORKING, 40.0, EIGHT_REPS, false, TARGET_RIR_TWO, true, null),
+            ),
+            showEarlyRirZeroHint = false,
+        )
+
+        assertEquals(
+            EXPECTED_COMPLETED_VOLUME_LBS,
+            StrengthMetrics.computeCompletedVolumeLbs(listOf(squatGroup, assistedGroup)),
+            FLOAT_DELTA,
+        )
     }
 
     /**

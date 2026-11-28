@@ -61,9 +61,7 @@ class AndroidHealthConnectRunSource(
             appContext,
             AndroidHealthConnectGateway.PROVIDER_PACKAGE_NAME,
         )
-        if (sdkStatus != HealthConnectClient.SDK_AVAILABLE) {
-            return emptyList()
-        }
+        ensureSdkAvailable(sdkStatus)
         val client = HealthConnectClient.getOrCreate(appContext)
         val sessions = readRunningSessions(
             client = client,
@@ -435,5 +433,20 @@ class AndroidHealthConnectRunSource(
 
         /** Unit weight assigned to non-series cumulative records (`DistanceRecord`, `ElevationGainedRecord`). */
         private const val SINGLE_RECORD_WEIGHT: Int = 1
+
+        /** Error message thrown when [HealthConnectClient.getSdkStatus] reports Health Connect unavailable. */
+        internal const val UNAVAILABLE_SDK_MESSAGE: String = "Health Connect is unavailable on this device."
+
+        /**
+         * Verifies [sdkStatus] equals [HealthConnectClient.SDK_AVAILABLE], throwing [IllegalStateException]
+         * otherwise so repository callers preserve cached runs and surface a clear sync error.
+         *
+         * @param sdkStatus Integer status code returned by [HealthConnectClient.getSdkStatus].
+         */
+        internal fun ensureSdkAvailable(sdkStatus: Int) {
+            if (sdkStatus != HealthConnectClient.SDK_AVAILABLE) {
+                throw IllegalStateException(UNAVAILABLE_SDK_MESSAGE)
+            }
+        }
     }
 }

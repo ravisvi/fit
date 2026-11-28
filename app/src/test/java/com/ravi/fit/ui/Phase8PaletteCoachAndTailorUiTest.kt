@@ -533,6 +533,117 @@ class Phase8PaletteCoachAndTailorUiTest {
         assertEquals(3, assistedSlot.targetSets)
     }
 
+    /**
+     * Test 7 (B6): Verifies dismissing a Strength-originated pre-run cue suppresses an older
+     * qualifying run's `Auto cue` behind `"Zone 2 target"` until a newer qualifying run syncs.
+     */
+    @Test
+    fun todayScreen_dismissingStrengthOriginatedRunCueSuppressesOlderAutoCueUntilNewerRunSyncs() {
+        val nowMillis = System.currentTimeMillis()
+        val olderRun = buildQualifyingRun(
+            sessionId = "p8-older-run-b6",
+            title = "Older Zone 2 Run",
+            startEpochMillis = nowMillis - TWO_DAYS_MILLIS,
+        )
+        val runsFeed = mutableListOf(olderRun)
+        val fixture = createPhase8Fixture(
+            rawRuns = runsFeed,
+            initialClockMillis = nowMillis,
+        )
+
+        mountPhase8FitApp(fixture = fixture, darkTheme = true)
+        awaitCondition { fixture.runsViewModel.uiState.value.analyzedRuns.size == 1 }
+
+        fixture.coachViewModel.acceptProposedRunFocus(
+            NextRunFocusCue(
+                sourceSessionId = "strength-session-b6",
+                sourceLabel = "Coach cue ✨",
+                wholeRunCapBpm = 138,
+                openingPaceChip = "Open Km 1–2 ~7:50/km",
+                durabilityGoalChip = "Goal: 24m continuous",
+                summaryLine = "Keep HR capped after heavy lower-body work.",
+                createdAtEpochMillis = nowMillis,
+                isCoachUpgraded = true,
+            ),
+        )
+        awaitCondition { fixture.coachViewModel.uiState.value.activeRunFocusCue != null }
+        composeRule.onNodeWithText("Coach cue ✨").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("today_run_cue_menu_button").performClick()
+        composeRule.onNodeWithText("Dismiss cue").performClick()
+        awaitCondition { fixture.coachViewModel.uiState.value.isRunCueDismissed }
+
+        composeRule.onNodeWithText("Zone 2 target").assertIsDisplayed()
+        composeRule.onAllNodes(hasText("Auto cue ·", substring = true)).assertCountEquals(ZERO_INT)
+
+        fixture.clockHolder.nowMillis += TWO_HOURS_MILLIS
+        val newerRun = buildQualifyingRun(
+            sessionId = "p8-newer-run-b6",
+            title = "Newer Zone 2 Run",
+            startEpochMillis = fixture.clockHolder.nowMillis - ONE_MINUTE_MILLIS,
+        )
+        runsFeed.add(newerRun)
+        fixture.runsViewModel.syncRuns()
+        awaitCondition { fixture.runsViewModel.uiState.value.analyzedRuns.size == 2 }
+
+        composeRule.onAllNodes(hasText("Auto cue ·", substring = true)).onFirst().assertIsDisplayed()
+    }
+
+    /**
+     * Test 8 (B8): Verifies accepting a follow-up `bodyNote`-only delta persists `"Note saved ✓"`
+     * across navigation reopen, and dismissing the active run cue marks the earlier run debrief
+     * badge as `"Superseded"` instead of `"Active on Today ✓"`.
+     */
+    @Test
+    fun workoutCoachCard_persistsBodyNoteBadgeAcrossReopenAndMarksDismissedDebriefSuperseded() {
+        val nowMillis = System.currentTimeMillis()
+        val qualifyingRun = buildQualifyingRun(
+            sessionId = QUALIFYING_RUN_ID,
+            title = "Evening Zone 2 Loop",
+            startEpochMillis = nowMillis - TWO_HOURS_MILLIS,
+        )
+        val fixture = createPhase8Fixture(
+            rawRuns = listOf(qualifyingRun),
+            initialClockMillis = nowMillis,
+            coachReplies = ArrayDeque(listOf(STRUCTURED_RUN_DEBRIEF_JSON, BODY_NOTE_ONLY_FOLLOWUP_JSON)),
+        )
+
+        mountPhase8FitApp(fixture = fixture, darkTheme = true)
+        awaitCondition { fixture.runsViewModel.uiState.value.analyzedRuns.isNotEmpty() }
+
+        composeRule.onNodeWithTag("nav_runs").performClick()
+        composeRule.onNodeWithTag("run_card_$QUALIFYING_RUN_ID").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_analyze_button").performScrollTo().performClick()
+        awaitCondition {
+            fixture.coachViewModel.uiState.value.threadsByWorkoutKey["run:$QUALIFYING_RUN_ID"].orEmpty().size >= TWO_MESSAGES &&
+                fixture.coachViewModel.uiState.value.loadingWorkoutKeys.isEmpty()
+        }
+        composeRule.onNodeWithText("Active on Today ✓").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("coach_question_input").performScrollTo().performTextInput("Calves feel tight today")
+        composeRule.onNodeWithTag("coach_send_button").performClick()
+        awaitCondition {
+            fixture.coachViewModel.uiState.value.threadsByWorkoutKey["run:$QUALIFYING_RUN_ID"].orEmpty().size >= FOUR_MESSAGES &&
+                fixture.coachViewModel.uiState.value.loadingWorkoutKeys.isEmpty()
+        }
+
+        composeRule.onNodeWithText("Save Note").performScrollTo().performClick()
+        composeRule.onNodeWithText("Note saved ✓").performScrollTo().assertIsDisplayed()
+        awaitCondition { fixture.coachViewModel.uiState.value.activeBodyNote != null }
+
+        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("nav_today").performClick()
+        composeRule.onNodeWithTag("today_run_cue_menu_button").performClick()
+        composeRule.onNodeWithText("Dismiss cue").performClick()
+        awaitCondition { fixture.coachViewModel.uiState.value.isRunCueDismissed }
+
+        composeRule.onNodeWithTag("nav_runs").performClick()
+        composeRule.onNodeWithTag("run_card_$QUALIFYING_RUN_ID").performScrollTo().performClick()
+        composeRule.onNodeWithText("Note saved ✓").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Superseded").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Active on Today ✓").assertDoesNotExist()
+    }
+
     private fun seedCompletedHeavySquat(
         fixture: Phase8UiFixture,
         completedAtMillis: Long,
@@ -1018,6 +1129,16 @@ class Phase8PaletteCoachAndTailorUiTest {
               "bodyNote": {
                 "note": "Left knee tight on Km 4",
                 "suggestedRunCapDeltaBpm": -4
+              }
+            }
+        """.trimIndent()
+
+        private val BODY_NOTE_ONLY_FOLLOWUP_JSON = """
+            {
+              "replyMarkdown": "Save a 7-day note to protect your calves this week.",
+              "bodyNote": {
+                "note": "Calves tight on Km 3",
+                "suggestedRunCapDeltaBpm": -3
               }
             }
         """.trimIndent()

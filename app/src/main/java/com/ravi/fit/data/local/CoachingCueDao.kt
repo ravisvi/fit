@@ -40,4 +40,13 @@ interface CoachingCueDao {
      */
     @Query("DELETE FROM coaching_cues WHERE cueKey = :cueKey")
     suspend fun deleteCue(cueKey: String)
+
+    /**
+     * Deletes all coaching cues and cached tailoring variants whose `expiresAtEpochMillis` has
+     * elapsed at or before [nowMillis].
+     *
+     * @param nowMillis Current UTC epoch timestamp in milliseconds.
+     */
+    @Query("DELETE FROM coaching_cues WHERE expiresAtEpochMillis IS NOT NULL AND expiresAtEpochMillis <= :nowMillis")
+    suspend fun deleteExpiredCues(nowMillis: Long)
 }

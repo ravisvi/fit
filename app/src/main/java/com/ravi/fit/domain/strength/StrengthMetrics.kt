@@ -32,21 +32,23 @@ object StrengthMetrics {
 
     /**
      * Computes the Epley estimated one-rep max (`weightLbs * (1 + reps / 30.0)`) for non-timed,
-     * non-warmup weighted sets in `1..20` reps, returning [weightLbs] directly for a `1`-rep set
-     * or `null` when inapplicable (including all [SetType.WARMUP] sets).
+     * non-warmup, non-assisted weighted sets in `1..20` reps, returning [weightLbs] directly for
+     * a `1`-rep set or `null` when inapplicable (including [SetType.WARMUP] and assisted counterweight sets).
      *
      * @param weightLbs External load lifted in pounds.
      * @param repsOrSeconds Completed or target repetitions.
      * @param isTimedSet Whether the set measures seconds rather than repetitions.
      * @param setType Classification tag of the set; warm-up sets never emit a 1RM estimate.
+     * @param isAssistedMovement `true` when [weightLbs] represents machine counterweight assistance.
      */
     fun computeEpleyOneRepMaxLbs(
         weightLbs: Double,
         repsOrSeconds: Int,
         isTimedSet: Boolean,
         setType: SetType = SetType.WORKING,
+        isAssistedMovement: Boolean = false,
     ): Double? {
-        if (setType == SetType.WARMUP) return null
+        if (isAssistedMovement || setType == SetType.WARMUP) return null
         if (isTimedSet || !weightLbs.isFinite() || weightLbs <= 0.0) return null
         if (repsOrSeconds !in SINGLE_REP..MAX_EPLEY_REPS) return null
         if (repsOrSeconds == SINGLE_REP) return weightLbs
@@ -108,12 +110,14 @@ object StrengthMetrics {
     }
 
     /**
-     * Computes total external tonnage (`sum(weightLbs * reps)`) across completed non-timed sets.
+     * Computes total external tonnage (`sum(weightLbs * reps)`) across completed non-timed sets,
+     * excluding assisted counterweight movements (where weight represents machine assistance).
      *
      * @param groups Exercise groups from a workout session.
      */
     fun computeCompletedVolumeLbs(groups: List<ActiveExerciseGroup>): Double =
         groups
+            .filterNot { group -> StrengthContinuityEngine.isAssistedMovement(group.exerciseId, group.exerciseName) }
             .flatMap { group -> group.sets }
             .filter { set -> set.isCompleted && !set.isTimedSet && set.weightLbs > 0.0 && set.repsOrSeconds > 0 }
             .sumOf { set -> set.weightLbs * set.repsOrSeconds }
@@ -182,8 +186,10 @@ object StrengthMetrics {
                     repsOrSeconds = set.repsOrSeconds,
                     rir = set.rir,
                     estimatedOneRepMaxLbs = set.estimatedOneRepMaxLbs,
+                    isTimedSet = set.isTimedSet,
                 )
             },
+            exerciseId = group.exerciseId,
         )
     }
 }

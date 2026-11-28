@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Reactive repository coordinating Health Connect run ingestion and local Room run annotations.
@@ -91,6 +93,9 @@ class OfflineFirstRunRepository(
     /** Latest human-readable sync failure message, or `null` when no sync error is active. */
     override val syncErrorFlow: StateFlow<String?> = _syncErrorFlow.asStateFlow()
 
+    /** Serializes Health Connect syncs so concurrent triggers cannot overlap or overwrite newer runs. */
+    private val syncMutex = Mutex()
+
     /**
      * Maps [RunAnnotationDao.observeAllAnnotations] into an `O(1)` lookup map keyed by `sessionId`.
      */
@@ -102,30 +107,32 @@ class OfflineFirstRunRepository(
 
     /**
      * Queries [runSource] over the trailing [lookbackDays] window, updating [rawRunsFlow],
-     * [isSyncingFlow], and [syncErrorFlow] safely without swallowing coroutine cancellation.
+     * [isSyncingFlow], and [syncErrorFlow] safely under [syncMutex] without swallowing cancellation.
      *
      * @param lookbackDays Number of trailing days of run history to load (clamped to at least `1`).
      */
     override suspend fun syncRecentRuns(lookbackDays: Long) {
         val sanitizedDays = lookbackDays.coerceAtLeast(MIN_LOOKBACK_DAYS)
-        val endTimeMillis = clockMillis()
-        val startTimeMillis = (endTimeMillis - TimeUnit.DAYS.toMillis(sanitizedDays))
-            .coerceAtLeast(MIN_EPOCH_MILLIS)
+        syncMutex.withLock {
+            val endTimeMillis = clockMillis()
+            val startTimeMillis = (endTimeMillis - TimeUnit.DAYS.toMillis(sanitizedDays))
+                .coerceAtLeast(MIN_EPOCH_MILLIS)
 
-        _isSyncingFlow.value = true
-        _syncErrorFlow.value = null
-        try {
-            val fetchedRuns = runSource.readRuns(
-                startTimeMillis = startTimeMillis,
-                endTimeMillis = endTimeMillis,
-            )
-            _rawRunsFlow.value = fetchedRuns.sortedByDescending { run -> run.startTimeEpochMillis }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (exception: Exception) {
-            _syncErrorFlow.value = resolveSyncErrorMessage(exception)
-        } finally {
-            _isSyncingFlow.value = false
+            _isSyncingFlow.value = true
+            _syncErrorFlow.value = null
+            try {
+                val fetchedRuns = runSource.readRuns(
+                    startTimeMillis = startTimeMillis,
+                    endTimeMillis = endTimeMillis,
+                )
+                _rawRunsFlow.value = fetchedRuns.sortedByDescending { run -> run.startTimeEpochMillis }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (exception: Exception) {
+                _syncErrorFlow.value = resolveSyncErrorMessage(exception)
+            } finally {
+                _isSyncingFlow.value = false
+            }
         }
     }
 

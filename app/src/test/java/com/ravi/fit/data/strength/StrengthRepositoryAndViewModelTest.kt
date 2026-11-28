@@ -4,13 +4,49 @@ import android.content.Context
 import android.os.Looper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.ravi.fit.data.ai.ApiKeyVault
+import com.ravi.fit.data.ai.CoachHttpTransport
+import com.ravi.fit.data.ai.GeminiCoachClient
+import com.ravi.fit.data.ai.OfflineFirstCoachRepository
+import com.ravi.fit.data.ai.SecureApiKeyStore
+import com.ravi.fit.data.local.CoachingCueEntity
 import com.ravi.fit.data.local.FitDatabase
+import com.ravi.fit.data.settings.RunningStage
+import com.ravi.fit.data.settings.SettingsRepository
+import com.ravi.fit.data.settings.UserSettings
+import com.ravi.fit.data.settings.adjustCeilingBpm
+import com.ravi.fit.data.settings.adjustFloorBpm
+import com.ravi.fit.data.settings.adjustWeeklyGoal
+import com.ravi.fit.domain.coach.ApiKeySource
+import com.ravi.fit.domain.coach.ApiKeyVaultStatus
+import com.ravi.fit.domain.coach.CoachingCueKeys
+import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.NextStrengthFocusCue
+import com.ravi.fit.domain.coach.ProposedStrengthSwap
+import com.ravi.fit.domain.coach.RunCoachContext
+import com.ravi.fit.domain.coach.StructuredCoachJsonCodec
+import com.ravi.fit.domain.strength.CircuitPhase
+import com.ravi.fit.domain.strength.LayoffTier
+import com.ravi.fit.domain.strength.LegsReadiness
 import com.ravi.fit.domain.strength.MovementPattern
+import com.ravi.fit.domain.strength.PrescribedSetSpec
 import com.ravi.fit.domain.strength.SetType
+import com.ravi.fit.domain.strength.StrengthContinuityEngine
+import com.ravi.fit.domain.strength.TailoredExerciseDiff
+import com.ravi.fit.domain.strength.TailoredWorkoutPlan
+import com.ravi.fit.domain.strength.TimeBudget
 import com.ravi.fit.ui.strength.HapticCueEmitter
 import com.ravi.fit.ui.strength.StrengthViewModel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -272,6 +308,486 @@ class StrengthRepositoryAndViewModelTest {
     }
 
     /**
+     * B1: Verifies stale/unmatched Coach swaps do not hijack `startWorkout` into a tailored session,
+     * while matched swaps launch a tailored session and clear from `coaching_cues` on completion.
+     */
+    @Test
+    fun startWorkout_ignoresUnmatchedSwap_andClearsMatchedSwapAfterCompletion() = runTest {
+        val transport = RecordingTestCoachTransport()
+        val coachRepo = createCoachRepository(transport)
+        val viewModel = StrengthViewModel(
+            repository = repository,
+            hapticCueEmitter = HapticCueEmitter {},
+            tickDelayMillis = MANUAL_TICK_DISABLED,
+            coachRepository = coachRepo,
+        )
+        awaitCondition { viewModel.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
+
+        coachRepo.acceptProposedStrengthSwap(
+            ProposedStrengthSwap(
+                templateId = StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT,
+                fromExerciseId = "nonexistent_exercise",
+                toExerciseId = "front_squat",
+                reason = "Unmatched stale swap",
+                createdAtEpochMillis = nowMillis,
+            ),
+        )
+        assertNotNull(
+            database.coachingCueDao().getCue(CoachingCueKeys.strengthSwapKey(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT)),
+        )
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        viewModel.startWorkout(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT)
+        awaitCondition { viewModel.uiState.value.activeSession != null }
+        val unmatchedSession = viewModel.uiState.value.activeSession!!
+        assertFalse(unmatchedSession.isSessionOnlyTailoring)
+        assertEquals("barbell_back_squat", unmatchedSession.exerciseGroups.first().exerciseId)
+        viewModel.discardActiveWorkout()
+        awaitCondition { viewModel.uiState.value.activeSession == null }
+
+        coachRepo.acceptProposedStrengthSwap(
+            ProposedStrengthSwap(
+                templateId = StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT,
+                fromExerciseId = "barbell_back_squat",
+                toExerciseId = "front_squat",
+                reason = "Swap barbell squat to front squat today",
+                createdAtEpochMillis = nowMillis,
+            ),
+        )
+        awaitCondition {
+            viewModel.uiState.value.continuityByTemplateId[StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT]
+                ?.defaultSafePlan?.exerciseDiffs?.any { !it.swappedFromExerciseName.isNullOrBlank() } == true
+        }
+
+        viewModel.startWorkout(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT)
+        awaitCondition { viewModel.uiState.value.activeSession != null }
+        val swappedSession = viewModel.uiState.value.activeSession!!
+        assertTrue(swappedSession.isSessionOnlyTailoring)
+        assertEquals("front_squat", swappedSession.exerciseGroups.first().exerciseId)
+
+        nowMillis += WORKOUT_DURATION_MILLIS
+        viewModel.completeWorkout(updateMasterTemplate = false)
+        awaitCondition {
+            viewModel.uiState.value.activeSession == null &&
+                viewModel.uiState.value.selectedCoachSessionId != null
+        }
+        assertNull(
+            database.coachingCueDao().getCue(CoachingCueKeys.strengthSwapKey(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT)),
+        )
+    }
+
+    /**
+     * B2: Verifies `applyTailoredPlanToActiveSession` preserves manually swapped exercises instead of
+     * overwriting by slot index, applies explicit Coach swaps onto uncompleted sets with updated
+     * exercise metadata, and avoids colliding when duplicate exercises appear in the same workout.
+     */
+    @Test
+    fun applyTailoredPlanToActiveSession_respectsManualSwaps_appliesCoachSwaps_andHandlesDuplicates() = runTest {
+        repository.ensureSeeded()
+        val exercises = repository.exercisesFlow.first()
+        val inclinePress = exercises.first { it.exerciseId == "incline_dumbbell_bench_press" }
+        val frontSquat = exercises.first { it.exerciseId == "front_squat" }
+
+        val sessionId = repository.startSessionFromTemplate(StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH)!!
+        repository.swapExercise(sessionId, FIRST_GROUP_ORDER, inclinePress)
+        val beforeTailor = repository.activeSessionFlow.first()!!
+        val manualOriginalWeight = beforeTailor.exerciseGroups.first().sets.first().weightLbs
+
+        val mismatchedPlan = TailoredWorkoutPlan(
+            templateId = StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH,
+            templateTitle = "Heavy Benchpress Based",
+            isTimedCircuit = false,
+            layoffTier = LayoffTier.NORMAL_1_10D,
+            daysSinceSameTemplate = null,
+            contextPillText = "Normal",
+            rationale = "Test",
+            focusBadge = "Tailored",
+            legsReadiness = LegsReadiness.NORMAL,
+            timeBudget = TimeBudget.FULL,
+            exerciseDiffs = listOf(
+                TailoredExerciseDiff(
+                    slotIndex = FIRST_GROUP_ORDER,
+                    exerciseId = "barbell_bench_press",
+                    exerciseName = "Barbell Bench Press",
+                    movementPattern = MovementPattern.HORIZONTAL_PUSH,
+                    isAssistedMovement = false,
+                    previousTopWeightLbs = null,
+                    prescribedSets = listOf(
+                        PrescribedSetSpec(1, SetType.TOP, 225.0, 5, false, 2),
+                    ),
+                    summaryBeforeAfter = "225 lb × 5",
+                ),
+            ),
+        )
+        repository.applyTailoredPlanToActiveSession(mismatchedPlan)
+        val afterManualGuard = repository.activeSessionFlow.first()!!
+        assertEquals("incline_dumbbell_bench_press", afterManualGuard.exerciseGroups.first().exerciseId)
+        assertEquals(manualOriginalWeight, afterManualGuard.exerciseGroups.first().sets.first().weightLbs, WEIGHT_DELTA)
+        repository.discardSession(sessionId)
+
+        val squatSessionId = repository.startSessionFromTemplate(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT)!!
+        val coachSwapPlan = TailoredWorkoutPlan(
+            templateId = StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT,
+            templateTitle = "Heavy Squat Based",
+            isTimedCircuit = false,
+            layoffTier = LayoffTier.NORMAL_1_10D,
+            daysSinceSameTemplate = null,
+            contextPillText = "Normal",
+            rationale = "Coach swap",
+            focusBadge = "Tailored",
+            legsReadiness = LegsReadiness.NORMAL,
+            timeBudget = TimeBudget.FULL,
+            exerciseDiffs = listOf(
+                TailoredExerciseDiff(
+                    slotIndex = FIRST_GROUP_ORDER,
+                    exerciseId = frontSquat.exerciseId,
+                    exerciseName = frontSquat.name,
+                    movementPattern = frontSquat.movementPattern,
+                    isAssistedMovement = false,
+                    previousTopWeightLbs = null,
+                    prescribedSets = listOf(
+                        PrescribedSetSpec(1, SetType.WORKING, 115.0, 6, false, 2),
+                    ),
+                    summaryBeforeAfter = "115 lb × 6",
+                    swappedFromExerciseName = "Barbell Back Squat",
+                ),
+            ),
+        )
+        repository.applyTailoredPlanToActiveSession(coachSwapPlan)
+        val afterCoachSwap = repository.activeSessionFlow.first()!!
+        assertEquals(frontSquat.exerciseId, afterCoachSwap.exerciseGroups.first().exerciseId)
+        assertEquals(frontSquat.name, afterCoachSwap.exerciseGroups.first().exerciseName)
+        assertEquals(115.0, afterCoachSwap.exerciseGroups.first().sets.first().weightLbs, WEIGHT_DELTA)
+        repository.discardSession(squatSessionId)
+
+        val dupSessionId = repository.startSessionFromTemplate(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT)!!
+        val squatDef = exercises.first { it.exerciseId == "barbell_back_squat" }
+        repository.addExerciseToSession(dupSessionId, squatDef)
+        val dupSession = repository.activeSessionFlow.first()!!
+        val duplicateGroupOrder = dupSession.exerciseGroups.last().exerciseOrder
+        val dupPlan = TailoredWorkoutPlan(
+            templateId = StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT,
+            templateTitle = "Heavy Squat Based",
+            isTimedCircuit = false,
+            layoffTier = LayoffTier.NORMAL_1_10D,
+            daysSinceSameTemplate = null,
+            contextPillText = "Normal",
+            rationale = "Duplicate test",
+            focusBadge = "Tailored",
+            legsReadiness = LegsReadiness.NORMAL,
+            timeBudget = TimeBudget.FULL,
+            exerciseDiffs = listOf(
+                TailoredExerciseDiff(
+                    slotIndex = FIRST_GROUP_ORDER,
+                    exerciseId = "barbell_back_squat",
+                    exerciseName = "Barbell Back Squat",
+                    movementPattern = MovementPattern.SQUAT,
+                    isAssistedMovement = false,
+                    previousTopWeightLbs = null,
+                    prescribedSets = listOf(PrescribedSetSpec(1, SetType.WORKING, 155.0, 5, false, 2)),
+                    summaryBeforeAfter = "155 lb × 5",
+                ),
+                TailoredExerciseDiff(
+                    slotIndex = duplicateGroupOrder,
+                    exerciseId = "barbell_back_squat",
+                    exerciseName = "Barbell Back Squat",
+                    movementPattern = MovementPattern.SQUAT,
+                    isAssistedMovement = false,
+                    previousTopWeightLbs = null,
+                    prescribedSets = listOf(PrescribedSetSpec(1, SetType.WORKING, 95.0, 10, false, 3)),
+                    summaryBeforeAfter = "95 lb × 10",
+                ),
+            ),
+        )
+        repository.applyTailoredPlanToActiveSession(dupPlan)
+        val afterDup = repository.activeSessionFlow.first()!!
+        assertEquals(155.0, afterDup.exerciseGroups.first().sets.first().weightLbs, WEIGHT_DELTA)
+        assertEquals(95.0, afterDup.exerciseGroups.last().sets.first().weightLbs, WEIGHT_DELTA)
+    }
+
+    /**
+     * B4 & B12c: Verifies `openTailorSheet` skips Gemini refinement when no API key is configured,
+     * and forwards Settings `coachModel` + `athleteProfileSummary` when an API key is ready.
+     */
+    @Test
+    fun openTailorSheet_gatesOnApiKey_andForwardsSettingsModelAndProfile() = runTest {
+        val transport = RecordingTestCoachTransport()
+        val unconfiguredVault = InMemoryTestApiKeyVault(null)
+        val customProfile = "Marathon Zone 2 builder targeting 45m continuous easy effort."
+        val settingsRepo = InMemoryTestSettingsRepository(
+            UserSettings(
+                coachModel = GeminiCoachModel.GEMINI_2_5_FLASH,
+                athleteProfileSummary = customProfile,
+            ),
+        )
+        val coachRepo = OfflineFirstCoachRepository(
+            coachMessageDao = database.coachMessageDao(),
+            geminiCoachClient = GeminiCoachClient(apiKeyVault = unconfiguredVault, transport = transport),
+            clockMillis = { nowMillis },
+            coachingCueDao = database.coachingCueDao(),
+        )
+        val unconfiguredVm = StrengthViewModel(
+            repository = repository,
+            hapticCueEmitter = HapticCueEmitter {},
+            tickDelayMillis = MANUAL_TICK_DISABLED,
+            coachRepository = coachRepo,
+            settingsRepository = settingsRepo,
+            apiKeyVault = unconfiguredVault,
+        )
+        awaitCondition { unconfiguredVm.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
+
+        unconfiguredVm.openTailorSheet(StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(unconfiguredVm.uiState.value.tailorSheet.isOpen)
+        assertFalse(unconfiguredVm.uiState.value.tailorSheet.isRefiningWithCoach)
+        assertEquals(0, transport.callCount)
+        unconfiguredVm.closeTailorSheet()
+
+        val configuredVault = InMemoryTestApiKeyVault("test-token-1234")
+        val configuredCoachRepo = OfflineFirstCoachRepository(
+            coachMessageDao = database.coachMessageDao(),
+            geminiCoachClient = GeminiCoachClient(apiKeyVault = configuredVault, transport = transport),
+            clockMillis = { nowMillis },
+            coachingCueDao = database.coachingCueDao(),
+        )
+        val configuredVm = StrengthViewModel(
+            repository = repository,
+            hapticCueEmitter = HapticCueEmitter {},
+            tickDelayMillis = MANUAL_TICK_DISABLED,
+            coachRepository = configuredCoachRepo,
+            settingsRepository = settingsRepo,
+            apiKeyVault = configuredVault,
+        )
+        awaitCondition { configuredVm.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
+
+        configuredVm.openTailorSheet(StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH)
+        awaitCondition { !configuredVm.uiState.value.tailorSheet.isRefiningWithCoach && transport.callCount == SINGLE_CALL }
+        assertTrue(transport.lastEndpointUrl.contains(GeminiCoachModel.GEMINI_2_5_FLASH.modelId))
+        assertTrue(transport.lastRequestJsonBody.contains(customProfile))
+    }
+
+    /**
+     * B11: Verifies `nudgeTailorSlotWeight` never accumulates negative drift past the `0.0 lb` floor
+     * and preserves the exact clamped delta across readiness chip switches.
+     */
+    @Test
+    fun nudgeTailorSlotWeight_clampsAtZeroWithoutNegativeDrift() = runTest {
+        val viewModel = createSeededViewModel()
+        viewModel.openTailorSheet(StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH)
+        awaitCondition { viewModel.uiState.value.tailorSheet.isOpen }
+
+        // Slot 2 is Face Pulls (35.0 lb default). Nudge down 16 times (-40.0 requested -> clamped at -35.0).
+        val facePullSlotIndex = 2
+        repeat(16) {
+            viewModel.nudgeTailorSlotWeight(facePullSlotIndex, -2.5)
+        }
+        awaitCondition {
+            viewModel.uiState.value.tailorSheet.activePlan!!.exerciseDiffs[facePullSlotIndex]
+                .prescribedSets.first().weightLbs == 0.0
+        }
+
+        // Single +2.5 lb nudge must rise immediately to 2.5 lb (no accumulated -5.0 debt).
+        viewModel.nudgeTailorSlotWeight(facePullSlotIndex, 2.5)
+        awaitCondition {
+            viewModel.uiState.value.tailorSheet.activePlan!!.exerciseDiffs[facePullSlotIndex]
+                .prescribedSets.first().weightLbs == 2.5
+        }
+
+        viewModel.selectTailorLegsReadiness(LegsReadiness.SORE_PROTECT_RUN)
+        awaitCondition {
+            viewModel.uiState.value.tailorSheet.legsReadiness == LegsReadiness.SORE_PROTECT_RUN
+        }
+        assertEquals(
+            2.5,
+            viewModel.uiState.value.tailorSheet.activePlan!!.exerciseDiffs[facePullSlotIndex]
+                .prescribedSets.first().weightLbs,
+            WEIGHT_DELTA,
+        )
+    }
+
+    /**
+     * B14 & B15: Verifies guided circuit transitions out of `WORK` auto-complete the pending set in
+     * Room, and skipping a phase while paused preserves `isPaused = true`.
+     */
+    @Test
+    fun guidedCircuit_autoCompletesWorkSetOnTransition_andPreservesPausedOnSkip() = runTest {
+        val viewModel = createSeededViewModel()
+        viewModel.startWorkout(StrengthSeedCatalog.TEMPLATE_HOME_CIRCUIT)
+        awaitCondition { viewModel.uiState.value.activeSession != null }
+        val stationZeroSetZeroId = viewModel.uiState.value.activeSession!!.exerciseGroups.first().sets.first().setId
+
+        viewModel.startGuidedCircuit()
+        awaitCondition { viewModel.uiState.value.circuitPlayer.isActive }
+        val workSeconds = viewModel.uiState.value.circuitPlayer.remainingSeconds
+        repeat(workSeconds) {
+            viewModel.stepGuidedCircuitDownOneSecond()
+        }
+        awaitCondition {
+            viewModel.uiState.value.circuitPlayer.phase == CircuitPhase.TRANSITION &&
+                viewModel.uiState.value.activeSession!!.exerciseGroups.first().sets.first().isCompleted
+        }
+        assertEquals(stationZeroSetZeroId, viewModel.uiState.value.activeSession!!.exerciseGroups.first().sets.first().setId)
+
+        viewModel.togglePauseGuidedCircuit()
+        awaitCondition { viewModel.uiState.value.circuitPlayer.isPaused }
+        viewModel.skipGuidedCircuitPhase()
+        awaitCondition { viewModel.uiState.value.circuitPlayer.phase == CircuitPhase.WORK }
+        assertTrue(viewModel.uiState.value.circuitPlayer.isPaused)
+    }
+
+    /**
+     * B17: Verifies an exercise skipped (0 completed sets) in the newest session for a template
+     * falls back to the prior completed session's weight rather than resetting to template defaults.
+     */
+    @Test
+    fun startSessionFromTemplate_skippedExerciseFallsBackToPriorCompletedSession() = runTest {
+        repository.ensureSeeded()
+        val s1Id = repository.startSessionFromTemplate(StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH)!!
+        val s1 = repository.activeSessionFlow.first()!!
+        val s1FacePullSet = s1.exerciseGroups.last().sets.first()
+        repository.setExactWeight(s1FacePullSet.setId, 55.0)
+        repository.toggleSetCompleted(s1FacePullSet.setId)
+        nowMillis += WORKOUT_DURATION_MILLIS
+        repository.finishSession(s1Id, updateMasterTemplate = false)
+
+        // Session 2: complete Bench Press only; skip Face Pulls (0 completed sets).
+        val s2Id = repository.startSessionFromTemplate(StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH)!!
+        val s2 = repository.activeSessionFlow.first()!!
+        repository.toggleSetCompleted(s2.exerciseGroups.first().sets.first().setId)
+        nowMillis += WORKOUT_DURATION_MILLIS
+        repository.finishSession(s2Id, updateMasterTemplate = false)
+
+        // Session 3: Face Pulls must fall back to Session 1's 55.0 lb, not seed 35.0 lb.
+        repository.startSessionFromTemplate(StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH)!!
+        val s3 = repository.activeSessionFlow.first()!!
+        assertEquals(55.0, s3.exerciseGroups.last().sets.first().weightLbs, WEIGHT_DELTA)
+    }
+
+    /**
+     * B18: Verifies concurrent `startSessionFromTemplate` calls serialize through `sessionStartMutex`
+     * and return a single shared `sessionId` without inserting duplicate `ACTIVE` sessions.
+     */
+    @Test
+    fun startSessionFromTemplate_concurrentCallsReturnSingleActiveSession() = runTest {
+        repository.ensureSeeded()
+        val firstCall = async { repository.startSessionFromTemplate(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT) }
+        val secondCall = async { repository.startSessionFromTemplate(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT) }
+        val firstId = firstCall.await()
+        val secondId = secondCall.await()
+        assertNotNull(firstId)
+        assertEquals(firstId, secondId)
+    }
+
+    /**
+     * B22: Verifies checking off a set or selecting RIR in a timed-circuit session does not
+     * auto-start the straight-set rest timer.
+     */
+    @Test
+    fun timedCircuitSetCompletion_doesNotAutoStartRestTimer() = runTest {
+        val viewModel = createSeededViewModel()
+        viewModel.startWorkout(StrengthSeedCatalog.TEMPLATE_HOME_CIRCUIT)
+        awaitCondition { viewModel.uiState.value.activeSession?.isTimedCircuit == true }
+
+        val firstSetId = viewModel.uiState.value.activeSession!!.exerciseGroups.first().sets.first().setId
+        viewModel.toggleSetCompleted(firstSetId)
+        awaitCondition {
+            viewModel.uiState.value.activeSession!!.exerciseGroups.first().sets.first().isCompleted
+        }
+        assertFalse(viewModel.uiState.value.restTimer.isRunning)
+
+        val secondSetId = viewModel.uiState.value.activeSession!!.exerciseGroups[1].sets.first().setId
+        viewModel.selectRir(secondSetId, 2)
+        awaitCondition {
+            viewModel.uiState.value.activeSession!!.exerciseGroups[1].sets.first().isCompleted
+        }
+        assertFalse(viewModel.uiState.value.restTimer.isRunning)
+    }
+
+    /**
+     * B24: Verifies `matchStrengthFocusCue` matches persisted cues keyed by display title
+     * (e.g., `"Heavy Squat Based"`) to the canonical `"heavy_squat"` template via normalization.
+     */
+    @Test
+    fun matchStrengthFocusCue_normalizesTitleCasedTemplateId() = runTest {
+        val coachRepo = createCoachRepository(RecordingTestCoachTransport())
+        val viewModel = StrengthViewModel(
+            repository = repository,
+            hapticCueEmitter = HapticCueEmitter {},
+            tickDelayMillis = MANUAL_TICK_DISABLED,
+            coachRepository = coachRepo,
+        )
+        awaitCondition { viewModel.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
+
+        val cue = NextStrengthFocusCue(
+            templateId = "Heavy Squat Based",
+            sourceSessionId = "prior-squat-1",
+            headline = "Pause bottom reps cleanly",
+            loadAdjustmentHint = "Hold 185 lb × 5 @ RIR 2",
+            createdAtEpochMillis = nowMillis,
+        )
+        database.coachingCueDao().upsertCue(
+            CoachingCueEntity(
+                cueKey = CoachingCueKeys.strengthFocusKey("heavy_squat"),
+                category = CoachingCueKeys.CATEGORY_STRENGTH_FOCUS,
+                payloadJson = StructuredCoachJsonCodec.encodeNextStrengthFocus(cue),
+                sourceWorkoutKey = "strength:prior-squat-1",
+                updatedAtEpochMillis = nowMillis,
+                expiresAtEpochMillis = null,
+                isDismissed = false,
+            ),
+        )
+        awaitCondition {
+            viewModel.uiState.value.continuityByTemplateId[StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT]
+                ?.lastSummaryLine == "Hold 185 lb × 5 @ RIR 2"
+        }
+    }
+
+    /**
+     * Verifies mid-session tailoring does not swap an exercise group that already has completed sets
+     * when `diff.swappedFromExerciseName` matches that completed exercise.
+     */
+    @Test
+    fun applyTailoredPlanToActiveSession_blocksSwapWhenExerciseHasCompletedSets() = runTest {
+        repository.ensureSeeded()
+        val sessionId = repository.startSessionFromTemplate(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT)!!
+        val initial = repository.activeSessionFlow.first()!!
+        val squatGroup = initial.exerciseGroups.first()
+        repository.toggleSetCompleted(squatGroup.sets.first().setId)
+
+        val templates = repository.templatesFlow.first()
+        val squatTemplate = templates.first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT }
+        val basePlan = StrengthContinuityEngine.buildTailoredPlan(
+            template = squatTemplate,
+            completedSessions = emptyList(),
+            nowEpochMillis = nowMillis,
+        )
+        val swappedDiff = basePlan.exerciseDiffs.first().copy(
+            exerciseId = "leg_press",
+            exerciseName = "Leg Press",
+            swappedFromExerciseName = squatGroup.exerciseName,
+        )
+        val planWithSwap = basePlan.copy(
+            exerciseDiffs = listOf(swappedDiff) + basePlan.exerciseDiffs.drop(1),
+        )
+
+        repository.applyTailoredPlanToActiveSession(planWithSwap)
+        val updated = repository.activeSessionFlow.first()!!
+        assertEquals(squatGroup.exerciseId, updated.exerciseGroups.first().exerciseId)
+        assertEquals(squatGroup.exerciseName, updated.exerciseGroups.first().exerciseName)
+    }
+
+    private fun createCoachRepository(transport: CoachHttpTransport): OfflineFirstCoachRepository =
+        OfflineFirstCoachRepository(
+            coachMessageDao = database.coachMessageDao(),
+            geminiCoachClient = GeminiCoachClient(
+                apiKeyVault = InMemoryTestApiKeyVault("test-token-1234"),
+                transport = transport,
+            ),
+            clockMillis = { nowMillis },
+            coachingCueDao = database.coachingCueDao(),
+        )
+
+    /**
      * Invokes [StrengthViewModel.createCustomExercise] and awaits persistence of [expectedSlug].
      *
      * @param viewModel Active [StrengthViewModel] under test.
@@ -384,5 +900,106 @@ private class RecordingStrengthGateway : HealthConnectStrengthGateway {
     ): String {
         writeCount += 1
         return "hc-$clientRecordId"
+    }
+}
+
+/**
+ * In-memory [SettingsRepository] for deterministic ViewModel tailoring unit tests.
+ *
+ * @param initialSettings Initial [UserSettings] snapshot.
+ */
+private class InMemoryTestSettingsRepository(
+    initialSettings: UserSettings = UserSettings(),
+) : SettingsRepository {
+    private val state = MutableStateFlow(initialSettings)
+
+    override val settingsFlow: Flow<UserSettings> = state.asStateFlow()
+
+    override suspend fun updateFloorBpm(deltaBpm: Int) {
+        state.update { adjustFloorBpm(it, deltaBpm) }
+    }
+
+    override suspend fun updateCeilingBpm(deltaBpm: Int) {
+        state.update { adjustCeilingBpm(it, deltaBpm) }
+    }
+
+    override suspend fun resetZoneToDefault() {
+        state.update { it.copy(zone2FloorBpm = UserSettings.DEFAULT_FLOOR_BPM, zone2CeilingBpm = UserSettings.DEFAULT_CEILING_BPM) }
+    }
+
+    override suspend fun updateWeeklyGoal(deltaSessions: Int) {
+        state.update { adjustWeeklyGoal(it, deltaSessions) }
+    }
+
+    override suspend fun updateRunningStage(stage: RunningStage) {
+        state.update { it.copy(runningStage = stage) }
+    }
+
+    override suspend fun updateCoachModel(model: GeminiCoachModel) {
+        state.update { it.copy(coachModel = model) }
+    }
+
+    override suspend fun updateAthleteProfileSummary(profileSummary: String) {
+        val clean = profileSummary.trim().ifEmpty { RunCoachContext.DEFAULT_ATHLETE_PROFILE }
+        state.update { it.copy(athleteProfileSummary = clean) }
+    }
+}
+
+/**
+ * In-memory [ApiKeyVault] supplying a non-secret test token without AndroidKeyStore hardware.
+ *
+ * @param initialKey Optional initial non-secret test token.
+ */
+private class InMemoryTestApiKeyVault(
+    initialKey: String?,
+) : ApiKeyVault {
+    private var storedKey: String? = initialKey
+    private val mutableStatus = MutableStateFlow(computeStatus())
+
+    override val statusFlow: StateFlow<ApiKeyVaultStatus> = mutableStatus.asStateFlow()
+
+    override fun resolveActiveApiKey(): String? = storedKey
+
+    override fun saveUserApiKey(rawApiKey: String) {
+        storedKey = rawApiKey.trim().takeIf(String::isNotEmpty)
+        mutableStatus.value = computeStatus()
+    }
+
+    override fun clearUserApiKey() {
+        storedKey = null
+        mutableStatus.value = computeStatus()
+    }
+
+    private fun computeStatus(): ApiKeyVaultStatus {
+        val key = storedKey ?: return ApiKeyVaultStatus()
+        return ApiKeyVaultStatus(ApiKeySource.ENCRYPTED_ON_DEVICE, SecureApiKeyStore.maskApiKeyTail(key))
+    }
+}
+
+/**
+ * Recording [CoachHttpTransport] capturing outbound endpoint URLs and JSON payloads.
+ */
+private class RecordingTestCoachTransport : CoachHttpTransport {
+    var callCount: Int = 0
+    var lastEndpointUrl: String = ""
+    var lastRequestJsonBody: String = ""
+
+    override suspend fun postGenerateContent(
+        endpointUrl: String,
+        apiKey: String,
+        requestJsonBody: String,
+    ): Pair<Int, String> {
+        callCount += 1
+        lastEndpointUrl = endpointUrl
+        lastRequestJsonBody = requestJsonBody
+        val part = JSONObject().put("text", "{}")
+        val content = JSONObject().put("role", "model").put("parts", JSONArray().put(part))
+        val candidate = JSONObject().put("content", content)
+        val body = JSONObject().put("candidates", JSONArray().put(candidate)).toString()
+        return HTTP_OK to body
+    }
+
+    companion object {
+        private const val HTTP_OK: Int = 200
     }
 }

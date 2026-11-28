@@ -1,5 +1,6 @@
 package com.ravi.fit.data.runs
 
+import androidx.health.connect.client.HealthConnectClient
 import com.ravi.fit.data.local.RunAnnotationDao
 import com.ravi.fit.data.local.RunAnnotationEntity
 import com.ravi.fit.domain.aerobic.RawRunRecord
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -126,6 +128,75 @@ class OfflineFirstRunRepositoryTest {
         assertFalse(fixture.repository.isSyncingFlow.value)
         assertNull(fixture.repository.syncErrorFlow.value)
         assertEquals(listOf(preservedRun), fixture.repository.rawRunsFlow.value)
+    }
+
+    /**
+     * Verifies B27: overlapping [OfflineFirstRunRepository.syncRecentRuns] calls serialize through
+     * the repository `Mutex`, preventing early `isSyncingFlow` resets or stale overwrites.
+     */
+    @Test
+    fun syncRecentRuns_serializesConcurrentCallsWithMutex() = runTest {
+        val fixture = createFixture(initialClockMillis = FIXED_NOW_MILLIS)
+        val staleRun = createRawRun("run-stale", startMillis = 1_700_000_000_000L)
+        val newerRun = createRawRun("run-fresh", startMillis = 1_700_086_400_000L)
+        val gate = CompletableDeferred<Unit>()
+        fixture.runSource.runsToReturn = listOf(staleRun)
+        fixture.runSource.readGate = gate
+
+        val firstSync = launch { fixture.repository.syncRecentRuns(lookbackDays = 7L) }
+        runCurrent()
+        assertTrue(fixture.repository.isSyncingFlow.value)
+        assertEquals(1, fixture.runSource.readCallCount)
+
+        val secondSync = launch { fixture.repository.syncRecentRuns(lookbackDays = 14L) }
+        runCurrent()
+        assertEquals(1, fixture.runSource.readCallCount)
+        assertTrue(fixture.repository.isSyncingFlow.value)
+
+        fixture.runSource.runsToReturn = listOf(newerRun)
+        fixture.runSource.readGate = null
+        gate.complete(Unit)
+        advanceUntilIdle()
+        firstSync.join()
+        secondSync.join()
+
+        assertEquals(2, fixture.runSource.readCallCount)
+        assertFalse(fixture.repository.isSyncingFlow.value)
+        assertNull(fixture.repository.syncErrorFlow.value)
+        assertEquals(listOf(newerRun), fixture.repository.rawRunsFlow.value)
+    }
+
+    /**
+     * Verifies B32: [AndroidHealthConnectRunSource.ensureSdkAvailable] throws [IllegalStateException]
+     * when Health Connect is unavailable so [OfflineFirstRunRepository] preserves cached runs.
+     */
+    @Test
+    fun ensureSdkAvailable_whenSdkUnavailable_throwsIllegalStateExceptionAndRepositoryPreservesRuns() = runTest {
+        AndroidHealthConnectRunSource.ensureSdkAvailable(HealthConnectClient.SDK_AVAILABLE)
+
+        val unavailableStatuses = listOf(
+            HealthConnectClient.SDK_UNAVAILABLE,
+            HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED,
+        )
+        unavailableStatuses.forEach { status ->
+            try {
+                AndroidHealthConnectRunSource.ensureSdkAvailable(status)
+                fail("Expected IllegalStateException for Health Connect status $status")
+            } catch (expected: IllegalStateException) {
+                assertEquals(AndroidHealthConnectRunSource.UNAVAILABLE_SDK_MESSAGE, expected.message)
+            }
+        }
+
+        val fixture = createFixture(initialClockMillis = FIXED_NOW_MILLIS)
+        val cachedRun = createRawRun("cached-run", startMillis = 1_700_050_000_000L)
+        fixture.runSource.runsToReturn = listOf(cachedRun)
+        fixture.repository.syncRecentRuns()
+
+        fixture.runSource.failure = IllegalStateException(AndroidHealthConnectRunSource.UNAVAILABLE_SDK_MESSAGE)
+        fixture.repository.syncRecentRuns()
+
+        assertEquals(AndroidHealthConnectRunSource.UNAVAILABLE_SDK_MESSAGE, fixture.repository.syncErrorFlow.value)
+        assertEquals(listOf(cachedRun), fixture.repository.rawRunsFlow.value)
     }
 
     /**
@@ -265,6 +336,10 @@ private class FakeHealthConnectRunSource(
     var lastEndTimeMillis: Long? = null
         private set
 
+    /** Total number of times [readRuns] was entered. */
+    var readCallCount: Int = 0
+        private set
+
     /**
      * Records `[startTimeMillis, endTimeMillis]`, awaits [readGate] if present, throws [failure] if set,
      * and otherwise returns [runsToReturn].
@@ -273,6 +348,7 @@ private class FakeHealthConnectRunSource(
      * @param endTimeMillis Inclusive upper epoch bound in milliseconds.
      */
     override suspend fun readRuns(startTimeMillis: Long, endTimeMillis: Long): List<RawRunRecord> {
+        readCallCount += 1
         lastStartTimeMillis = startTimeMillis
         lastEndTimeMillis = endTimeMillis
         readGate?.await()

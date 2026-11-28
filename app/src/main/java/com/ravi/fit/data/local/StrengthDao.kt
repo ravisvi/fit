@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -118,6 +119,81 @@ interface StrengthDao {
     suspend fun upsertSession(session: WorkoutSessionEntity)
 
     /**
+     * Atomically inserts [session] together with its initial [sets] inside a single Room
+     * transaction so reactive observers never observe an active session with zero sets.
+     *
+     * @param session Newly created active [WorkoutSessionEntity].
+     * @param sets Initial [SessionSetEntity] rows belonging to [session].
+     */
+    @Transaction
+    suspend fun insertSessionWithSets(
+        session: WorkoutSessionEntity,
+        sets: List<SessionSetEntity>,
+    ) {
+        upsertSession(session)
+        if (sets.isNotEmpty()) {
+            insertSets(sets)
+        }
+    }
+
+    /**
+     * Atomically updates only `notes` on [sessionId] without clobbering concurrent status or interval edits.
+     *
+     * @param sessionId Target workout session identifier.
+     * @param notes Updated athlete notes text.
+     */
+    @Query("UPDATE workout_sessions SET notes = :notes WHERE sessionId = :sessionId")
+    suspend fun updateSessionNotes(sessionId: String, notes: String)
+
+    /**
+     * Atomically flags `hasStructuralChanges = 1` on [sessionId] when not already marked.
+     *
+     * @param sessionId Target workout session identifier.
+     */
+    @Query("UPDATE workout_sessions SET hasStructuralChanges = 1 WHERE sessionId = :sessionId AND hasStructuralChanges = 0")
+    suspend fun markSessionStructuralChange(sessionId: String)
+
+    /**
+     * Atomically updates session-only interval overrides on [sessionId] without overwriting notes or status.
+     *
+     * @param sessionId Target workout session identifier.
+     * @param workSeconds Updated work interval in seconds.
+     * @param transitionSeconds Updated transition interval in seconds.
+     * @param restSeconds Updated rest interval in seconds.
+     * @param isSessionOnlyTailoring Whether session-only tailoring is active.
+     */
+    @Query(
+        "UPDATE workout_sessions SET workSeconds = :workSeconds, transitionSeconds = :transitionSeconds, " +
+            "restSeconds = :restSeconds, isSessionOnlyTailoring = :isSessionOnlyTailoring WHERE sessionId = :sessionId",
+    )
+    suspend fun updateSessionTailoredIntervals(
+        sessionId: String,
+        workSeconds: Int,
+        transitionSeconds: Int,
+        restSeconds: Int,
+        isSessionOnlyTailoring: Boolean,
+    )
+
+    /**
+     * Atomically marks [sessionId] completed with [status], [completedAtMillis], and optional [hcSessionId].
+     *
+     * @param sessionId Target workout session identifier.
+     * @param status Completed status string.
+     * @param completedAtMillis Completion UTC epoch milliseconds.
+     * @param hcSessionId Optional Health Connect session ID to persist when non-null.
+     */
+    @Query(
+        "UPDATE workout_sessions SET status = :status, completedAtEpochMillis = :completedAtMillis, " +
+            "healthConnectSessionId = COALESCE(:hcSessionId, healthConnectSessionId) WHERE sessionId = :sessionId",
+    )
+    suspend fun markSessionCompleted(
+        sessionId: String,
+        status: String,
+        completedAtMillis: Long,
+        hcSessionId: String?,
+    )
+
+    /**
      * Deletes a [WorkoutSessionEntity] by [sessionId] (used when discarding an active session).
      *
      * @param sessionId Session identifier to remove.
@@ -191,6 +267,16 @@ interface StrengthDao {
      */
     @Query("UPDATE session_sets SET rir = :rir, isCompleted = 1, completedAtEpochMillis = :completedAtMillis WHERE setId = :setId")
     suspend fun completeSetWithRir(setId: Long, rir: Int, completedAtMillis: Long)
+
+    /**
+     * Atomically marks [setId] completed (`isCompleted = 1`) only when it is still pending (`isCompleted = 0`),
+     * returning the number of updated rows (`1` if transitioned, `0` otherwise).
+     *
+     * @param setId Primary key of the set row.
+     * @param completedAtMillis Completion UTC epoch timestamp in milliseconds.
+     */
+    @Query("UPDATE session_sets SET isCompleted = 1, completedAtEpochMillis = :completedAtMillis WHERE setId = :setId AND isCompleted = 0")
+    suspend fun markSetCompletedIfPending(setId: Long, completedAtMillis: Long): Int
 
     /**
      * Deletes a single [SessionSetEntity] by [setId].

@@ -1,8 +1,15 @@
 package com.ravi.fit.data.ai
 
+import android.content.Context
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
 import com.ravi.fit.data.local.CoachMessageDao
 import com.ravi.fit.data.local.CoachMessageEntity
+import com.ravi.fit.data.local.CoachingCueEntity
+import com.ravi.fit.data.local.FitDatabase
 import com.ravi.fit.data.settings.RunningStage
+import com.ravi.fit.data.strength.StrengthSeedCatalog
 import com.ravi.fit.domain.aerobic.AnalyzedRun
 import com.ravi.fit.domain.aerobic.BaseBuilderProgress
 import com.ravi.fit.domain.aerobic.RunTag
@@ -10,8 +17,26 @@ import com.ravi.fit.domain.aerobic.ZoneBreakdown
 import com.ravi.fit.domain.coach.ApiKeySource
 import com.ravi.fit.domain.coach.ApiKeyVaultStatus
 import com.ravi.fit.domain.coach.CoachRole
+import com.ravi.fit.domain.coach.CoachingCueKeys
+import com.ravi.fit.domain.coach.CrossModalBodyNote
+import com.ravi.fit.domain.coach.ProposedStrengthSwap
 import com.ravi.fit.domain.coach.RunCoachContext
+import com.ravi.fit.domain.strength.LayoffTier
+import com.ravi.fit.domain.strength.LegsReadiness
+import com.ravi.fit.domain.strength.MovementPattern
+import com.ravi.fit.domain.strength.PrescribedSetSpec
+import com.ravi.fit.domain.strength.SetType
+import com.ravi.fit.domain.strength.TailoredExerciseDiff
+import com.ravi.fit.domain.strength.TailoredVariantsBundle
+import com.ravi.fit.domain.strength.TailoredWorkoutPlan
+import com.ravi.fit.domain.strength.TimeBudget
+import com.ravi.fit.domain.strength.WorkoutTemplate
+import com.ravi.fit.ui.coach.CoachMarkdownFormatter
+import java.io.File
 import java.io.IOException
+import java.net.SocketTimeoutException
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +45,8 @@ import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -118,7 +145,220 @@ class GeminiCoachClientTest {
         )
         val quotaResult = rateLimitedClient.generateCoachReply(sampleRunContext(), emptyList(), "Help", "gemini-2.5-pro")
         assertTrue((quotaResult as GeminiCoachResult.Failure).userMessage.contains("429"))
+        assertTrue(quotaResult.userMessage.contains("Gemini 3 Flash"))
         assertEquals("••••2345", SecureApiKeyStore.maskApiKeyTail(fakeSecret))
+    }
+
+    /**
+     * Verifies B36: `buildGenerateContentJson` sends `maxOutputTokens = 8192` and `generateCoachReply`
+     * rejects `MAX_TOKENS`, `SAFETY`, and `RECITATION` candidates as failures rather than storing
+     * truncated JSON as `Success`.
+     */
+    @Test
+    fun generateCoachReply_sets8192TokenBudgetAndRejectsBlockedOrTruncatedFinishReasons() = runTest {
+        val vault = FakeApiKeyVault(activeKey = "test_key_finish_reason_1234")
+        val client = GeminiCoachClient(
+            apiKeyVault = vault,
+            transport = RecordingCoachHttpTransport(responseCode = HTTP_OK, responseBody = buildGeminiJsonReply("ok")),
+        )
+        val requestJson = JSONObject(
+            client.buildGenerateContentJson(sampleRunContext(), emptyList(), "Analyze"),
+        )
+        assertEquals(8192, requestJson.getJSONObject("generationConfig").getInt("maxOutputTokens"))
+
+        listOf("MAX_TOKENS", "SAFETY", "RECITATION").forEach { reason ->
+            val transport = RecordingCoachHttpTransport(
+                responseCode = HTTP_OK,
+                responseBody = """{"candidates":[{"finishReason":"$reason","content":{"role":"model","parts":[{"text":"{\"headline\":\"partial"}]}}]}""",
+            )
+            val failingClient = GeminiCoachClient(apiKeyVault = vault, transport = transport)
+            val outcome = failingClient.generateCoachReply(sampleRunContext(), emptyList(), "Analyze", "gemini-3-flash-preview")
+            assertTrue("Expected failure for finishReason=$reason", outcome is GeminiCoachResult.Failure)
+        }
+    }
+
+    /**
+     * Verifies B37: `SocketTimeoutException` triggers failover to the next candidate model, and
+     * a primary HTTP `429` failure is preserved over a secondary HTTP `404` during failover.
+     */
+    @Test
+    fun generateCoachReply_failsOverOnSocketTimeoutAndPreserves429OverSecondary404() = runTest {
+        val vault = FakeApiKeyVault(activeKey = "test_key_failover_5678")
+        val timeoutThenSuccessTransport = SequencedCoachHttpTransport(
+            outcomes = ArrayDeque(
+                listOf(
+                    Result.failure(SocketTimeoutException("Read timed out")),
+                    Result.success(HTTP_OK to buildGeminiJsonReply("Recovered on fallback model.")),
+                ),
+            ),
+        )
+        val timeoutClient = GeminiCoachClient(apiKeyVault = vault, transport = timeoutThenSuccessTransport)
+        val timeoutOutcome = timeoutClient.generateCoachReply(sampleRunContext(), emptyList(), "Help", "gemini-4-hydrogen")
+        assertTrue(timeoutOutcome is GeminiCoachResult.Success)
+        assertEquals(2, timeoutThenSuccessTransport.callCount)
+
+        val rateLimitThen404Transport = SequencedCoachHttpTransport(
+            outcomes = ArrayDeque(
+                listOf(
+                    Result.success(HTTP_TOO_MANY_REQUESTS to "{}"),
+                    Result.success(HTTP_NOT_FOUND to "{}"),
+                    Result.success(HTTP_NOT_FOUND to "{}"),
+                ),
+            ),
+        )
+        val failoverClient = GeminiCoachClient(apiKeyVault = vault, transport = rateLimitThen404Transport)
+        val failoverOutcome = failoverClient.generateCoachReply(sampleRunContext(), emptyList(), "Help", "gemini-4-hydrogen")
+        assertTrue(failoverOutcome is GeminiCoachResult.Failure)
+        assertTrue((failoverOutcome as GeminiCoachResult.Failure).userMessage.contains("429"))
+    }
+
+    /**
+     * Verifies B34: [SecureApiKeyStore] writes atomically without leaving `.tmp` files, preserves the
+     * encrypted key file across transient `IOException` failures, and deletes the blob + refreshes
+     * `statusFlow` on unrecoverable crypto corruption (`AEADBadTagException`, etc.).
+     */
+    @Test
+    fun secureApiKeyStore_writesAtomicallyPreservesTransientIoAndDeletesCorruptKeysRefreshingStatus() {
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val noBackupFile = File(appContext.noBackupFilesDir, "fit_gemini_api_key.enc")
+        val tempFile = File(appContext.noBackupFilesDir, "fit_gemini_api_key.enc.tmp")
+        noBackupFile.delete()
+        tempFile.delete()
+
+        var decryptError: Throwable? = null
+        val store = SecureApiKeyStore(
+            context = appContext,
+            defaultBuildConfigKey = "",
+            encryptBlob = { plain -> ByteArray(16) { 1 } to plain.encodeToByteArray() },
+            decryptBlob = { _, cipher ->
+                decryptError?.let { throw it }
+                cipher.decodeToString()
+            },
+        )
+
+        store.saveUserApiKey("test_secure_store_key_9999")
+        assertTrue(noBackupFile.isFile)
+        assertFalse(tempFile.exists())
+        assertEquals(ApiKeySource.ENCRYPTED_ON_DEVICE, store.statusFlow.value.source)
+        assertEquals("••••9999", store.statusFlow.value.maskedTail)
+
+        decryptError = IOException("Transient filesystem stall")
+        assertNull(store.resolveActiveApiKey())
+        assertTrue("Transient IOException must not delete key file", noBackupFile.isFile)
+
+        listOf(
+            AEADBadTagException("Corrupt GCM tag"),
+            KeyPermanentlyInvalidatedException("Biometric/lockscreen reset"),
+            UnrecoverableKeyException("Missing alias"),
+        ).forEach { corruption ->
+            decryptError = null
+            store.saveUserApiKey("test_secure_store_key_8888")
+            assertEquals(ApiKeySource.ENCRYPTED_ON_DEVICE, store.statusFlow.value.source)
+
+            decryptError = corruption
+            assertNull(store.resolveActiveApiKey())
+            assertFalse("Unrecoverable ${corruption::class.simpleName} must delete corrupt file", noBackupFile.isFile)
+            assertEquals(ApiKeySource.NOT_CONFIGURED, store.statusFlow.value.source)
+        }
+    }
+
+    /**
+     * Verifies B1 & B9: `acceptProposedStrengthSwap` writes a 7-day expiry, `tailorWorkoutWithGemini`
+     * invalidates cache when `modelId`, `activeBodyNote`, or baseline sets change, and
+     * `CoachingCueDao.deleteExpiredCues` purges expired cache rows.
+     */
+    @Test
+    fun coachRepository_setsSwapExpiryKeysTailorCacheByContextAndPurgesExpiredRows() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, FitDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val cueDao = db.coachingCueDao()
+            var nowMillis = FIXED_CLOCK_MILLIS
+            val transport = RecordingCoachHttpTransport(
+                responseCode = HTTP_OK,
+                responseBody = buildGeminiJsonReply(TAILOR_VARIANTS_REPLY_JSON),
+            )
+            val repo = OfflineFirstCoachRepository(
+                coachMessageDao = db.coachMessageDao(),
+                geminiCoachClient = GeminiCoachClient(FakeApiKeyVault("test_tailor_key_4321"), transport),
+                clockMillis = { nowMillis },
+                coachingCueDao = cueDao,
+            )
+
+            repo.acceptProposedStrengthSwap(
+                ProposedStrengthSwap(
+                    templateId = "Heavy Squat Based",
+                    fromExerciseId = "barbell_back_squat",
+                    toExerciseId = "goblet_squats",
+                    reason = "Protect knee",
+                    createdAtEpochMillis = nowMillis,
+                ),
+            )
+            val swapEntity = cueDao.getCue(CoachingCueKeys.strengthSwapKey(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT))
+            assertNotNull(swapEntity)
+            assertEquals(nowMillis + CoachingCueKeys.BODY_NOTE_TTL_MILLIS, swapEntity!!.expiresAtEpochMillis)
+
+            val template = StrengthSeedCatalog.defaultTemplates().first()
+            val baselineNormal = sampleTailoredPlan(template = template, topWeightLbs = 185.0, setCount = 2)
+            val baselines = mapOf(
+                TailoredVariantsBundle.KEY_FRESH to baselineNormal,
+                TailoredVariantsBundle.KEY_NORMAL to baselineNormal,
+                TailoredVariantsBundle.KEY_SORE to baselineNormal,
+                TailoredVariantsBundle.KEY_EXPRESS_30M to baselineNormal,
+            )
+
+            assertNotNull(repo.tailorWorkoutWithGemini(template, baselines, "s1", "gemini-4-hydrogen"))
+            assertEquals(1, transport.callCount)
+            assertNotNull(repo.tailorWorkoutWithGemini(template, baselines, "s1", "gemini-4-hydrogen"))
+            assertEquals(1, transport.callCount)
+
+            // Model switch misses cache
+            assertNotNull(repo.tailorWorkoutWithGemini(template, baselines, "s1", "gemini-3-flash-preview"))
+            assertEquals(2, transport.callCount)
+
+            // Body note change misses cache
+            repo.saveBodyNote(
+                CrossModalBodyNote(
+                    note = "Left shoulder tight",
+                    suggestedRunCapDeltaBpm = 0,
+                    createdAtEpochMillis = nowMillis,
+                    expiresAtEpochMillis = nowMillis + CoachingCueKeys.BODY_NOTE_TTL_MILLIS,
+                ),
+            )
+            assertNotNull(repo.tailorWorkoutWithGemini(template, baselines, "s1", "gemini-3-flash-preview"))
+            assertEquals(3, transport.callCount)
+
+            // Baseline edit misses cache
+            val editedNormal = sampleTailoredPlan(template = template, topWeightLbs = 195.0, setCount = 3)
+            val editedBaselines = baselines + (TailoredVariantsBundle.KEY_NORMAL to editedNormal)
+            assertNotNull(repo.tailorWorkoutWithGemini(template, editedBaselines, "s1", "gemini-3-flash-preview"))
+            assertEquals(4, transport.callCount)
+
+            // Advance past 24h TTL: expired cache rows are ignored and purged by deleteExpiredCues
+            nowMillis += TWO_DAYS_MILLIS
+            assertNotNull(repo.tailorWorkoutWithGemini(template, editedBaselines, "s1", "gemini-3-flash-preview"))
+            assertEquals(5, transport.callCount)
+            val remainingTailorRows = cueDao.observeAllCues().first().filter {
+                it.category == CoachingCueKeys.CATEGORY_TAILORED_VARIANTS
+            }
+            assertEquals(1, remainingTailorRows.size)
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
+     * Verifies B40: [CoachMarkdownFormatter.format] leaves `3*5 reps, 2*8` multiplication stars
+     * intact and only strips stray `#` markers at line start rather than mid-chunk `#1` / `###`.
+     */
+    @Test
+    fun coachMarkdownFormatter_preservesMultiplicationOperatorsAndMidLineHashes() {
+        val raw = "Target **#1**: hit 3*5 reps, 2*8 back-off ### notes\n###"
+        val formatted = CoachMarkdownFormatter.format(raw)
+        assertTrue(formatted.text.contains("Target #1: hit 3*5 reps, 2*8 back-off ### notes"))
+        assertFalse(formatted.text.trimEnd().endsWith("###"))
     }
 
     /**
@@ -127,7 +367,48 @@ class GeminiCoachClientTest {
      * @param text Assistant reply text.
      */
     private fun buildGeminiJsonReply(text: String): String =
-        """{"candidates":[{"content":{"role":"model","parts":[{"text":"$text"}]}}]}"""
+        """{"candidates":[{"content":{"role":"model","parts":[{"text":${JSONObject.quote(text)}}]}}]}"""
+
+    /**
+     * Builds a baseline [TailoredWorkoutPlan] fixture for tailoring cache-key tests.
+     */
+    private fun sampleTailoredPlan(
+        template: WorkoutTemplate,
+        topWeightLbs: Double,
+        setCount: Int,
+    ): TailoredWorkoutPlan = TailoredWorkoutPlan(
+        templateId = template.templateId,
+        templateTitle = template.title,
+        isTimedCircuit = false,
+        layoffTier = LayoffTier.NORMAL_1_10D,
+        daysSinceSameTemplate = 4,
+        contextPillText = "4d since Bench",
+        rationale = "Baseline",
+        focusBadge = "Normal",
+        legsReadiness = LegsReadiness.NORMAL,
+        timeBudget = TimeBudget.FULL,
+        exerciseDiffs = listOf(
+            TailoredExerciseDiff(
+                slotIndex = 0,
+                exerciseId = "barbell_bench_press",
+                exerciseName = "Barbell Bench Press",
+                movementPattern = MovementPattern.HORIZONTAL_PUSH,
+                isAssistedMovement = false,
+                previousTopWeightLbs = topWeightLbs,
+                prescribedSets = List(setCount) { index ->
+                    PrescribedSetSpec(
+                        setNumber = index + 1,
+                        setType = if (index == 0) SetType.TOP else SetType.WORKING,
+                        weightLbs = topWeightLbs,
+                        repsOrSeconds = 5,
+                        isTimedSet = false,
+                        targetRir = 2,
+                    )
+                },
+                summaryBeforeAfter = "$topWeightLbs lb × 5",
+            ),
+        ),
+    )
 
     /**
      * Creates a minimal [RunCoachContext] fixture for transport and repository tests.
@@ -160,8 +441,10 @@ class GeminiCoachClientTest {
      */
     companion object {
         private const val HTTP_OK: Int = 200
+        private const val HTTP_NOT_FOUND: Int = 404
         private const val HTTP_TOO_MANY_REQUESTS: Int = 429
         private const val FIXED_CLOCK_MILLIS: Long = 1_795_650_000_000L
+        private const val TWO_DAYS_MILLIS: Long = 2L * 86_400_000L
         private const val SAMPLE_DURATION_SEC: Long = 1_800L
         private const val SAMPLE_DISTANCE_METERS: Double = 3_600.0
         private const val SAMPLE_PACE_SEC: Int = 500
@@ -171,6 +454,39 @@ class GeminiCoachClientTest {
         private const val CEILING_BPM: Int = 144
         private const val EXPECTED_THREE_TURNS_IN_SECOND_CALL: Int = 3
         private const val EXPECTED_FOUR_PERSISTED_MESSAGES: Int = 4
+        private val TAILOR_VARIANTS_REPLY_JSON = """
+            {
+              "rationale": "Hold loads smooth today.",
+              "variants": {
+                "fresh": {"focusBadge": "Fresh", "exercises": [{"exerciseId": "barbell_bench_press", "topWeightLbs": 190.0, "targetRir": 2}]},
+                "normal": {"focusBadge": "Normal", "exercises": [{"exerciseId": "barbell_bench_press", "topWeightLbs": 185.0, "targetRir": 2}]},
+                "sore": {"focusBadge": "Protect Legs", "exercises": [{"exerciseId": "barbell_bench_press", "topWeightLbs": 180.0, "targetRir": 3}]},
+                "express30": {"focusBadge": "Express 30m", "exercises": [{"exerciseId": "barbell_bench_press", "topWeightLbs": 185.0, "targetRir": 2}]}
+              }
+            }
+        """.trimIndent()
+    }
+}
+
+/**
+ * Sequential [CoachHttpTransport] returning or throwing pre-configured outcomes in order.
+ *
+ * @property outcomes FIFO queue of [Result] pairs `(httpStatus, body)`.
+ */
+private class SequencedCoachHttpTransport(
+    private val outcomes: ArrayDeque<Result<Pair<Int, String>>>,
+) : CoachHttpTransport {
+    /** Total requests received. */
+    var callCount: Int = 0
+
+    override suspend fun postGenerateContent(
+        endpointUrl: String,
+        apiKey: String,
+        requestJsonBody: String,
+    ): Pair<Int, String> {
+        callCount += 1
+        val next = outcomes.removeFirst()
+        return next.getOrThrow()
     }
 }
 

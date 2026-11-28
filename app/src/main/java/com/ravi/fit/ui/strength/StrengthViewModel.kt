@@ -1,18 +1,23 @@
 package com.ravi.fit.ui.strength
 
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.ravi.fit.data.ai.ApiKeyVault
 import com.ravi.fit.data.ai.CoachRepository
+import com.ravi.fit.data.ai.GeminiCoachClient
 import com.ravi.fit.data.local.CoachingCueEntity
+import com.ravi.fit.data.settings.SettingsRepository
 import com.ravi.fit.data.strength.StrengthRepository
 import com.ravi.fit.data.strength.StrengthSeedCatalog
 import com.ravi.fit.domain.coach.CoachingCueKeys
 import com.ravi.fit.domain.coach.CrossModalBodyNote
 import com.ravi.fit.domain.coach.NextStrengthFocusCue
 import com.ravi.fit.domain.coach.ProposedStrengthSwap
+import com.ravi.fit.domain.coach.RunCoachContext
 import com.ravi.fit.domain.coach.StructuredCoachJsonCodec
 import com.ravi.fit.domain.strength.ActiveWorkoutSession
 import com.ravi.fit.domain.strength.CircuitPhase
@@ -24,12 +29,14 @@ import com.ravi.fit.domain.strength.LayoffTier
 import com.ravi.fit.domain.strength.LegsReadiness
 import com.ravi.fit.domain.strength.MovementPattern
 import com.ravi.fit.domain.strength.RestTimerState
+import com.ravi.fit.domain.strength.SetType
 import com.ravi.fit.domain.strength.StrengthContinuityEngine
 import com.ravi.fit.domain.strength.StrengthHubViewState
 import com.ravi.fit.domain.strength.TailorSheetUiState
 import com.ravi.fit.domain.strength.TailoredExerciseDiff
 import com.ravi.fit.domain.strength.TailoredVariantsBundle
 import com.ravi.fit.domain.strength.TailoredWorkoutPlan
+import com.ravi.fit.domain.strength.TemplateContinuityStatus
 import com.ravi.fit.domain.strength.TemplateStudioDraft
 import com.ravi.fit.domain.strength.TemplateStudioDraftReducer
 import com.ravi.fit.domain.strength.TimeBudget
@@ -42,7 +49,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -57,12 +67,18 @@ import kotlinx.coroutines.launch
  * @property hapticCueEmitter Haptics-only [HapticCueEmitter] buzzing on timer completion (zero audio focus).
  * @property tickDelayMillis Coroutine tick interval in milliseconds (`1000L` in production).
  * @property coachRepository Optional [CoachRepository] providing persisted cues and background Gemini tailoring.
+ * @property settingsRepository Optional [SettingsRepository] supplying Gemini model and athlete profile settings.
+ * @property apiKeyVault Optional [ApiKeyVault] checking whether a Gemini API key is configured before refining.
+ * @property monotonicClockMillis Monotonic elapsed-millisecond clock anchoring wall-clock rest and circuit timers.
  */
 class StrengthViewModel(
     private val repository: StrengthRepository,
     private val hapticCueEmitter: HapticCueEmitter = HapticCueEmitter {},
     private val tickDelayMillis: Long = DEFAULT_TICK_MILLIS,
     private val coachRepository: CoachRepository? = null,
+    private val settingsRepository: SettingsRepository? = null,
+    private val apiKeyVault: ApiKeyVault? = null,
+    private val monotonicClockMillis: () -> Long = { SystemClock.elapsedRealtime() },
 ) : ViewModel() {
 
     private val restTimerFlow = MutableStateFlow(RestTimerState())
@@ -70,28 +86,40 @@ class StrengthViewModel(
     private val selectedCoachSessionIdFlow = MutableStateFlow<String?>(null)
     private val studioDraftFlow = MutableStateFlow<TemplateStudioDraft?>(null)
     private val circuitPlayerFlow = MutableStateFlow(CircuitPlayerState())
-    private val tailorSheetFlow = MutableStateFlow(TailorSheetUiState())
+    private val tailorStateFlow = MutableStateFlow(TailorInternalState())
     private val sessionFocusFlow = MutableStateFlow<SessionFocusOverlay?>(null)
     private val coachingCuesFlow = coachRepository
         ?.observeCoachingCues()
         ?.onStart { emit(emptyList()) }
         ?: flowOf(emptyList())
-    private val manualNudgeDeltas = mutableMapOf<Int, Double>()
     private var latestCoachingCues: List<CoachingCueEntity> = emptyList()
     private var timerJob: Job? = null
     private var circuitJob: Job? = null
     private var tailorRefineJob: Job? = null
+    private var restTimerEndElapsedMillis: Long = 0L
+    private var circuitPhaseEndElapsedMillis: Long = 0L
+
+    private val catalogAndContinuityFlow = combine(
+        repository.templatesFlow.onStart { emit(emptyList()) },
+        repository.archivedTemplatesFlow.onStart { emit(emptyList()) },
+        repository.exercisesFlow.onStart { emit(emptyList()) },
+        repository.completedSessionsFlow.onStart { emit(emptyList()) },
+        coachingCuesFlow,
+    ) { templates, archivedTemplates, exercises, completedSessions, cues ->
+        latestCoachingCues = cues
+        CatalogAndContinuitySnapshot(
+            templates = templates,
+            archivedTemplates = archivedTemplates,
+            exercises = exercises,
+            completedSessions = completedSessions,
+            continuityByTemplateId = computeContinuityMap(templates, exercises, completedSessions, cues),
+        )
+    }.distinctUntilChanged()
 
     /** Combined stream of [StrengthHubViewState] observed by `StrengthHubScreen`. */
     val uiState: StateFlow<StrengthHubViewState> = combine(
-        combine(
-            repository.templatesFlow.onStart { emit(emptyList()) },
-            repository.archivedTemplatesFlow.onStart { emit(emptyList()) },
-            repository.exercisesFlow.onStart { emit(emptyList()) },
-            repository.activeSessionFlow.onStart { emit(null) },
-            repository.completedSessionsFlow.onStart { emit(emptyList()) },
-            ::CatalogAndSessionSnapshot,
-        ),
+        catalogAndContinuityFlow,
+        repository.activeSessionFlow.onStart { emit(null) },
         combine(
             restTimerFlow,
             finishPromptFlow,
@@ -101,8 +129,7 @@ class StrengthViewModel(
             ::EphemeralUiSnapshot,
         ),
         combine(
-            coachingCuesFlow,
-            tailorSheetFlow,
+            tailorStateFlow.map { state -> state.sheet }.distinctUntilChanged(),
             sessionFocusFlow,
             ::TailoringUiSnapshot,
         ),
@@ -121,8 +148,8 @@ class StrengthViewModel(
 
     /**
      * Clones [templateId] into a mutable live workout session and closes any open studio draft.
-     * When an accepted Coach exercise swap exists for [templateId], launches the continuity
-     * session-only plan so the accepted swap is honored on normal `"Start Workout"` too.
+     * Launches the continuity session-only plan only when an accepted Coach exercise swap
+     * actually matched a slot inside `status.defaultSafePlan`.
      *
      * @param templateId Master [WorkoutTemplate] identifier to start.
      */
@@ -130,11 +157,9 @@ class StrengthViewModel(
         studioDraftFlow.value = null
         sessionFocusFlow.value = null
         val status = uiState.value.continuityByTemplateId[templateId]
-        val template = (uiState.value.templates + uiState.value.archivedTemplates)
-            .firstOrNull { candidate -> candidate.templateId == templateId }
-        val hasAcceptedSwap = template != null &&
-            matchAcceptedStrengthSwap(template, decodeAcceptedStrengthSwaps(latestCoachingCues)) != null
-        if (hasAcceptedSwap && status != null) {
+        val hasMatchedPlanSwap = status != null &&
+            status.defaultSafePlan.exerciseDiffs.any { diff -> !diff.swappedFromExerciseName.isNullOrBlank() }
+        if (hasMatchedPlanSwap) {
             launchTailoredSession(status.defaultSafePlan)
             return
         }
@@ -165,9 +190,9 @@ class StrengthViewModel(
      */
     fun startSafeDefaultWorkout(templateId: String) {
         val status = uiState.value.continuityByTemplateId[templateId]
-        val needsProtectivePlan = status?.layoffTier == LayoffTier.RE_ENTRY_11_20D ||
-            status?.layoffTier == LayoffTier.RAMP_BACK_21D_PLUS
-        if (!needsProtectivePlan || status == null) {
+        if (status == null ||
+            (status.layoffTier != LayoffTier.RE_ENTRY_11_20D && status.layoffTier != LayoffTier.RAMP_BACK_21D_PLUS)
+        ) {
             startWorkout(templateId)
             return
         }
@@ -190,7 +215,6 @@ class StrengthViewModel(
         val template = (snapshot.templates + snapshot.archivedTemplates)
             .firstOrNull { candidate -> candidate.templateId == templateId } ?: return
         tailorRefineJob?.cancel()
-        manualNudgeDeltas.clear()
         val nowMillis = System.currentTimeMillis()
         val cueContext = resolveTemplateCueContext(template, latestCoachingCues, nowMillis)
         val exerciseLibrary = snapshot.exercises.ifEmpty { StrengthSeedCatalog.defaultExercises() }
@@ -203,18 +227,23 @@ class StrengthViewModel(
             acceptedSwap = cueContext.acceptedSwap,
             exerciseLibrary = exerciseLibrary,
         )
-        tailorSheetFlow.value = TailorSheetUiState(
-            isOpen = true,
-            template = template,
-            legsReadiness = LegsReadiness.NORMAL,
-            timeBudget = TimeBudget.FULL,
-            variants = baselineVariants,
-            activePlan = baselineVariants[TailoredVariantsBundle.KEY_NORMAL],
-            isRefiningWithCoach = coachRepository != null,
-            coachAdjustedCount = 0,
-            isApplyToActiveSession = applyToActiveSession,
+        val isKeyReady = apiKeyVault == null || apiKeyVault.statusFlow.value.isConfigured
+        val shouldRefineWithCoach = coachRepository != null && isKeyReady
+        tailorStateFlow.value = TailorInternalState(
+            sheet = TailorSheetUiState(
+                isOpen = true,
+                template = template,
+                legsReadiness = LegsReadiness.NORMAL,
+                timeBudget = TimeBudget.FULL,
+                variants = baselineVariants,
+                activePlan = baselineVariants[TailoredVariantsBundle.KEY_NORMAL],
+                isRefiningWithCoach = shouldRefineWithCoach,
+                coachAdjustedCount = 0,
+                isApplyToActiveSession = applyToActiveSession,
+            ),
+            nudgeDeltas = emptyMap(),
         )
-        if (coachRepository == null) return
+        if (!shouldRefineWithCoach) return
         val lastSessionId = snapshot.completedSessions
             .firstOrNull { summary -> summary.sourceTemplateId == templateId }
             ?.sessionId ?: NO_PRIOR_SESSION_ID
@@ -230,8 +259,7 @@ class StrengthViewModel(
      */
     fun closeTailorSheet() {
         tailorRefineJob?.cancel()
-        manualNudgeDeltas.clear()
-        tailorSheetFlow.value = TailorSheetUiState()
+        tailorStateFlow.value = TailorInternalState()
     }
 
     /**
@@ -241,17 +269,19 @@ class StrengthViewModel(
      * @param readiness Selected [LegsReadiness] option.
      */
     fun selectTailorLegsReadiness(readiness: LegsReadiness) {
-        tailorSheetFlow.update { current ->
-            val template = current.template ?: return@update current
+        tailorStateFlow.update { current ->
+            val template = current.sheet.template ?: return@update current
             val basePlan = resolvePlanForSelection(
                 template = template,
-                variants = current.variants,
+                variants = current.sheet.variants,
                 readiness = readiness,
-                budget = current.timeBudget,
+                budget = current.sheet.timeBudget,
             )
             current.copy(
-                legsReadiness = readiness,
-                activePlan = applyManualNudgesToPlan(basePlan),
+                sheet = current.sheet.copy(
+                    legsReadiness = readiness,
+                    activePlan = applyManualNudgesToPlan(basePlan, current.nudgeDeltas),
+                ),
             )
         }
     }
@@ -263,24 +293,27 @@ class StrengthViewModel(
      * @param budget Selected [TimeBudget] option.
      */
     fun selectTailorTimeBudget(budget: TimeBudget) {
-        tailorSheetFlow.update { current ->
-            val template = current.template ?: return@update current
+        tailorStateFlow.update { current ->
+            val template = current.sheet.template ?: return@update current
             val basePlan = resolvePlanForSelection(
                 template = template,
-                variants = current.variants,
-                readiness = current.legsReadiness,
+                variants = current.sheet.variants,
+                readiness = current.sheet.legsReadiness,
                 budget = budget,
             )
             current.copy(
-                timeBudget = budget,
-                activePlan = applyManualNudgesToPlan(basePlan),
+                sheet = current.sheet.copy(
+                    timeBudget = budget,
+                    activePlan = applyManualNudgesToPlan(basePlan, current.nudgeDeltas),
+                ),
             )
         }
     }
 
     /**
      * Nudges non-timed prescribed weights for [slotIndex] inside [TailorWorkoutSheet] by [deltaLbs],
-     * rounded to `2.5 lb`, clamped `>= 0.0`, and updating `summaryBeforeAfter`.
+     * rounded to `2.5 lb`, clamped `>= 0.0` without accumulating negative drift past the `0.0 lb`
+     * floor, and updating `summaryBeforeAfter`.
      *
      * @param slotIndex 0-based slot index inside the active [TailoredWorkoutPlan].
      * @param deltaLbs Signed weight adjustment in pounds (e.g., `-2.5` or `+2.5`).
@@ -290,14 +323,30 @@ class StrengthViewModel(
         deltaLbs: Double,
     ) {
         if (!deltaLbs.isFinite()) return
-        tailorSheetFlow.update { current ->
-            val plan = current.activePlan ?: return@update current
-            if (plan.exerciseDiffs.none { diff -> diff.slotIndex == slotIndex }) return@update current
-            manualNudgeDeltas[slotIndex] = (manualNudgeDeltas[slotIndex] ?: 0.0) + deltaLbs
-            val updatedDiffs = plan.exerciseDiffs.map { diff ->
-                if (diff.slotIndex == slotIndex) applyWeightDeltaToDiff(diff, deltaLbs) else diff
+        tailorStateFlow.update { current ->
+            val sheet = current.sheet
+            val template = sheet.template ?: return@update current
+            val plan = sheet.activePlan ?: return@update current
+            val targetDiff = plan.exerciseDiffs.firstOrNull { diff -> diff.slotIndex == slotIndex }
+                ?: return@update current
+            val effectiveStep = computeEffectiveSlotNudgeStep(targetDiff, deltaLbs)
+            if (abs(effectiveStep) < WEIGHT_EPSILON) return@update current
+            val nextSlotDelta = (current.nudgeDeltas[slotIndex] ?: 0.0) + effectiveStep
+            val nextNudges = if (abs(nextSlotDelta) < WEIGHT_EPSILON) {
+                current.nudgeDeltas - slotIndex
+            } else {
+                current.nudgeDeltas + (slotIndex to nextSlotDelta)
             }
-            current.copy(activePlan = plan.copy(exerciseDiffs = updatedDiffs))
+            val basePlan = resolvePlanForSelection(
+                template = template,
+                variants = sheet.variants,
+                readiness = sheet.legsReadiness,
+                budget = sheet.timeBudget,
+            )
+            current.copy(
+                sheet = sheet.copy(activePlan = applyManualNudgesToPlan(basePlan, nextNudges)),
+                nudgeDeltas = nextNudges,
+            )
         }
     }
 
@@ -306,7 +355,7 @@ class StrengthViewModel(
      * sets in the live workout or starting a new session-only tailored workout.
      */
     fun confirmTailoredWorkout() {
-        val sheet = tailorSheetFlow.value
+        val sheet = tailorStateFlow.value.sheet
         val plan = sheet.activePlan ?: return
         val applyToActive = sheet.isApplyToActiveSession
         closeTailorSheet()
@@ -369,7 +418,8 @@ class StrengthViewModel(
      * @param rir Selected RIR integer (`0..4`).
      */
     fun selectRir(setId: Long, rir: Int) {
-        val targetSet = uiState.value.activeSession
+        val activeSession = uiState.value.activeSession
+        val targetSet = activeSession
             ?.exerciseGroups
             ?.asSequence()
             ?.flatMap { group -> group.sets.asSequence() }
@@ -378,8 +428,9 @@ class StrengthViewModel(
         viewModelScope.launch {
             if (isUncompletedInSession) {
                 val completed = repository.completeSetWithRir(setId, rir)
-                val restSec = uiState.value.activeSession?.restSeconds ?: DEFAULT_REST_SECONDS
-                if (completed && restSec > 0) {
+                val currentSession = uiState.value.activeSession ?: activeSession
+                val restSec = currentSession?.restSeconds ?: DEFAULT_REST_SECONDS
+                if (completed && currentSession?.isTimedCircuit != true && restSec > 0) {
                     startQuickTimer(REST_TIMER_LABEL, restSec)
                 }
             } else {
@@ -398,15 +449,17 @@ class StrengthViewModel(
     }
 
     /**
-     * Toggles [setId]'s completion state and automatically starts the rest timer when checked off.
+     * Toggles [setId]'s completion state and automatically starts the rest timer on straight-set
+     * workouts when checked off.
      *
      * @param setId Target set primary key.
      */
     fun toggleSetCompleted(setId: Long) {
         viewModelScope.launch {
             val markedDone = repository.toggleSetCompleted(setId)
-            val restSec = uiState.value.activeSession?.restSeconds ?: DEFAULT_REST_SECONDS
-            if (markedDone && restSec > 0) {
+            val activeSession = uiState.value.activeSession
+            val restSec = activeSession?.restSeconds ?: DEFAULT_REST_SECONDS
+            if (markedDone && activeSession?.isTimedCircuit != true && restSec > 0) {
                 startQuickTimer(REST_TIMER_LABEL, restSec)
             }
         }
@@ -748,10 +801,11 @@ class StrengthViewModel(
         timerJob?.cancel()
         restTimerFlow.value = RestTimerState(true, label, safeSeconds, safeSeconds)
         if (tickDelayMillis <= 0L) return
+        restTimerEndElapsedMillis = monotonicClockMillis() + safeSeconds * MILLIS_PER_SECOND
         timerJob = viewModelScope.launch {
             while (restTimerFlow.value.isRunning && restTimerFlow.value.remainingSeconds > 0) {
                 delay(tickDelayMillis)
-                stepTimerDownOneSecond()
+                stepTimerFromWallClock()
             }
         }
     }
@@ -765,10 +819,31 @@ class StrengthViewModel(
         val nextRemaining = current.remainingSeconds - 1
         if (nextRemaining <= 0) {
             timerJob?.cancel()
+            restTimerEndElapsedMillis = 0L
             restTimerFlow.value = RestTimerState()
             hapticCueEmitter.triggerTimerCompletedBuzz()
         } else {
             restTimerFlow.value = current.copy(remainingSeconds = nextRemaining)
+        }
+    }
+
+    /**
+     * Recomputes rest timer remaining seconds from [monotonicClockMillis] so background/doze never drifts.
+     */
+    private fun stepTimerFromWallClock() {
+        val current = restTimerFlow.value
+        if (!current.isRunning) return
+        val remainingMillis = restTimerEndElapsedMillis - monotonicClockMillis()
+        if (remainingMillis <= 0L) {
+            timerJob?.cancel()
+            restTimerEndElapsedMillis = 0L
+            restTimerFlow.value = RestTimerState()
+            hapticCueEmitter.triggerTimerCompletedBuzz()
+        } else {
+            val nextRemaining = ceilMillisToSeconds(remainingMillis)
+            if (nextRemaining != current.remainingSeconds) {
+                restTimerFlow.value = current.copy(remainingSeconds = nextRemaining)
+            }
         }
     }
 
@@ -779,11 +854,16 @@ class StrengthViewModel(
      */
     fun addTimerSeconds(extraSeconds: Int) {
         restTimerFlow.update { current ->
-            if (!current.isRunning) current
-            else {
+            if (!current.isRunning) {
+                current
+            } else {
                 val updated = (current.remainingSeconds + extraSeconds).coerceAtLeast(MIN_TIMER_SECONDS)
                 current.copy(remainingSeconds = updated, totalSeconds = maxOf(current.totalSeconds, updated))
             }
+        }
+        val latest = restTimerFlow.value
+        if (latest.isRunning) {
+            restTimerEndElapsedMillis = monotonicClockMillis() + latest.remainingSeconds * MILLIS_PER_SECOND
         }
     }
 
@@ -792,6 +872,7 @@ class StrengthViewModel(
      */
     fun skipTimer() {
         timerJob?.cancel()
+        restTimerEndElapsedMillis = 0L
         restTimerFlow.value = RestTimerState()
     }
 
@@ -827,16 +908,23 @@ class StrengthViewModel(
      */
     fun addGuidedCircuitSeconds(extraSeconds: Int) {
         circuitPlayerFlow.update { current -> CircuitPlayerReducer.addSeconds(current, extraSeconds) }
+        val latest = circuitPlayerFlow.value
+        if (latest.isActive && !latest.isPaused && latest.phase != CircuitPhase.COMPLETED) {
+            circuitPhaseEndElapsedMillis = monotonicClockMillis() + latest.remainingSeconds * MILLIS_PER_SECOND
+        }
     }
 
     /**
-     * Immediately advances the guided circuit player to the next station, transition, or round.
+     * Immediately advances the guided circuit player to the next station, transition, or round,
+     * preserving the ticker loop if running and unpaused.
      */
     fun skipGuidedCircuitPhase() {
         val session = uiState.value.activeSession ?: return
         val next = CircuitPlayerReducer.advancePhase(circuitPlayerFlow.value, session)
         circuitPlayerFlow.value = next
-        if (next.phase == CircuitPhase.COMPLETED) {
+        if (next.isActive && !next.isPaused && next.phase != CircuitPhase.COMPLETED) {
+            launchCircuitTickerIfActive()
+        } else {
             circuitJob?.cancel()
         }
     }
@@ -846,19 +934,21 @@ class StrengthViewModel(
      */
     fun stopGuidedCircuit() {
         circuitJob?.cancel()
+        circuitPhaseEndElapsedMillis = 0L
         circuitPlayerFlow.value = CircuitPlayerReducer.stop()
     }
 
     /**
      * Advances the guided circuit countdown by one second, emitting a haptics-only buzz on every
-     * phase transition without requesting audio focus.
+     * phase transition and auto-completing the finished `WORK` set without requesting audio focus.
      */
     internal fun stepGuidedCircuitDownOneSecond() {
         val session = uiState.value.activeSession ?: return
-        val outcome = CircuitPlayerReducer.stepOneSecond(circuitPlayerFlow.value, session)
+        val previousState = circuitPlayerFlow.value
+        val outcome = CircuitPlayerReducer.stepOneSecond(previousState, session)
         circuitPlayerFlow.value = outcome.state
         if (outcome.didTransitionPhase) {
-            hapticCueEmitter.triggerTimerCompletedBuzz()
+            handleCircuitPhaseTransition(previousState, session)
         }
         if (!outcome.state.isActive || outcome.state.phase == CircuitPhase.COMPLETED) {
             circuitJob?.cancel()
@@ -866,11 +956,63 @@ class StrengthViewModel(
     }
 
     /**
-     * Launches the 1-second coroutine ticker driving the guided circuit player when active.
+     * Updates the guided circuit countdown against [monotonicClockMillis] so background/doze never drifts.
+     */
+    private fun stepGuidedCircuitFromWallClock() {
+        val session = uiState.value.activeSession ?: return
+        val previousState = circuitPlayerFlow.value
+        if (!previousState.isActive || previousState.isPaused || previousState.phase == CircuitPhase.COMPLETED) return
+        val remainingMillis = circuitPhaseEndElapsedMillis - monotonicClockMillis()
+        if (remainingMillis > 0L) {
+            val nextRemaining = ceilMillisToSeconds(remainingMillis)
+            if (nextRemaining != previousState.remainingSeconds) {
+                circuitPlayerFlow.value = previousState.copy(remainingSeconds = nextRemaining)
+            }
+            return
+        }
+        val nextState = CircuitPlayerReducer.advancePhase(previousState, session)
+        circuitPlayerFlow.value = nextState
+        handleCircuitPhaseTransition(previousState, session)
+        if (!nextState.isActive || nextState.phase == CircuitPhase.COMPLETED) {
+            circuitPhaseEndElapsedMillis = 0L
+            circuitJob?.cancel()
+        } else {
+            circuitPhaseEndElapsedMillis = monotonicClockMillis() + nextState.remainingSeconds * MILLIS_PER_SECOND
+        }
+    }
+
+    /**
+     * Emits the haptics-only transition buzz and marks the just-finished `WORK` station set
+     * completed in Room when still pending.
+     *
+     * @param previousState [CircuitPlayerState] prior to the transition.
+     * @param session Active timed-circuit [ActiveWorkoutSession].
+     */
+    private fun handleCircuitPhaseTransition(
+        previousState: CircuitPlayerState,
+        session: ActiveWorkoutSession,
+    ) {
+        hapticCueEmitter.triggerTimerCompletedBuzz()
+        if (previousState.phase != CircuitPhase.WORK) return
+        val finishedSet = session.exerciseGroups
+            .getOrNull(previousState.currentStationIndex)
+            ?.sets
+            ?.getOrNull(previousState.currentRound - 1)
+            ?: return
+        viewModelScope.launch {
+            repository.completeSetIfPending(finishedSet.setId)
+        }
+    }
+
+    /**
+     * Launches the wall-clock-anchored coroutine ticker driving the guided circuit player when active.
      */
     private fun launchCircuitTickerIfActive() {
         circuitJob?.cancel()
+        val initial = circuitPlayerFlow.value
+        if (!initial.isActive || initial.isPaused || initial.phase == CircuitPhase.COMPLETED) return
         if (tickDelayMillis <= 0L) return
+        circuitPhaseEndElapsedMillis = monotonicClockMillis() + initial.remainingSeconds * MILLIS_PER_SECOND
         circuitJob = viewModelScope.launch {
             while (
                 circuitPlayerFlow.value.isActive &&
@@ -878,7 +1020,7 @@ class StrengthViewModel(
                 circuitPlayerFlow.value.phase != CircuitPhase.COMPLETED
             ) {
                 delay(tickDelayMillis)
-                stepGuidedCircuitDownOneSecond()
+                stepGuidedCircuitFromWallClock()
             }
         }
     }
@@ -918,6 +1060,7 @@ class StrengthViewModel(
         viewModelScope.launch {
             val summary = repository.finishSession(sessionId, updateMasterTemplate)
             if (summary != null) {
+                coachRepository?.clearAcceptedStrengthSwap(summary.sourceTemplateId)
                 selectedCoachSessionIdFlow.value = summary.sessionId
             }
         }
@@ -978,36 +1121,44 @@ class StrengthViewModel(
     ) {
         val repo = coachRepository ?: return
         tailorRefineJob = viewModelScope.launch {
+            val settings = settingsRepository?.settingsFlow?.firstOrNull()
+            val modelId = settings?.coachModel?.modelId ?: GeminiCoachClient.DEFAULT_MODEL_ID
+            val athleteProfileSummary = settings?.athleteProfileSummary ?: RunCoachContext.DEFAULT_ATHLETE_PROFILE
             val bundle = try {
                 repo.tailorWorkoutWithGemini(
                     template = template,
                     baselineVariants = baselineVariants,
                     lastSessionId = lastSessionId,
+                    modelId = modelId,
+                    athleteProfileSummary = athleteProfileSummary,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 null
             }
-            tailorSheetFlow.update { current ->
-                if (!current.isOpen || current.template?.templateId != template.templateId) {
+            tailorStateFlow.update { current ->
+                val sheet = current.sheet
+                if (!sheet.isOpen || sheet.template?.templateId != template.templateId) {
                     return@update current
                 }
                 if (bundle == null) {
-                    return@update current.copy(isRefiningWithCoach = false)
+                    return@update current.copy(sheet = sheet.copy(isRefiningWithCoach = false))
                 }
-                val mergedVariants = current.variants + bundle.variants
+                val mergedVariants = sheet.variants + bundle.variants
                 val basePlan = resolvePlanForSelection(
                     template = template,
                     variants = mergedVariants,
-                    readiness = current.legsReadiness,
-                    budget = current.timeBudget,
+                    readiness = sheet.legsReadiness,
+                    budget = sheet.timeBudget,
                 )
                 current.copy(
-                    variants = mergedVariants,
-                    activePlan = applyManualNudgesToPlan(basePlan),
-                    isRefiningWithCoach = false,
-                    coachAdjustedCount = countCoachAdjustments(baselineVariants, bundle.variants),
+                    sheet = sheet.copy(
+                        variants = mergedVariants,
+                        activePlan = applyManualNudgesToPlan(basePlan, current.nudgeDeltas),
+                        isRefiningWithCoach = false,
+                        coachAdjustedCount = countCoachAdjustments(baselineVariants, bundle.variants),
+                    ),
                 )
             }
         }
@@ -1054,14 +1205,39 @@ class StrengthViewModel(
     }
 
     /**
-     * Re-applies accumulated manual `±2.5 lb` slot nudges onto [plan].
+     * Computes the actual clamped `2.5 lb` step applied on [diff] for [deltaLbs] so negative
+     * manual nudges never accumulate past the `0.0 lb` floor.
+     *
+     * @param diff Current previewed [TailoredExerciseDiff].
+     * @param deltaLbs Requested signed pound adjustment.
+     */
+    private fun computeEffectiveSlotNudgeStep(
+        diff: TailoredExerciseDiff,
+        deltaLbs: Double,
+    ): Double {
+        val nonTimedSets = diff.prescribedSets.filterNot { spec -> spec.isTimedSet }
+        val focusSet = nonTimedSets.firstOrNull { spec -> spec.setType == SetType.TOP }
+            ?: nonTimedSets.firstOrNull { spec -> spec.setType != SetType.WARMUP }
+            ?: nonTimedSets.firstOrNull()
+            ?: return 0.0
+        val referenceWeight = focusSet.weightLbs
+        val adjustedWeight = StrengthContinuityEngine.roundToTwoPointFive((referenceWeight + deltaLbs).coerceAtLeast(0.0))
+        return adjustedWeight - referenceWeight
+    }
+
+    /**
+     * Re-applies accumulated manual `±2.5 lb` slot nudges in [nudgeDeltas] onto [plan].
      *
      * @param plan Base or Gemini-refined [TailoredWorkoutPlan].
+     * @param nudgeDeltas Immutable map of `slotIndex -> signed pound adjustment`.
      */
-    private fun applyManualNudgesToPlan(plan: TailoredWorkoutPlan): TailoredWorkoutPlan {
-        if (manualNudgeDeltas.isEmpty()) return plan
+    private fun applyManualNudgesToPlan(
+        plan: TailoredWorkoutPlan,
+        nudgeDeltas: Map<Int, Double>,
+    ): TailoredWorkoutPlan {
+        if (nudgeDeltas.isEmpty()) return plan
         val nudgedDiffs = plan.exerciseDiffs.map { diff ->
-            val delta = manualNudgeDeltas[diff.slotIndex] ?: 0.0
+            val delta = nudgeDeltas[diff.slotIndex] ?: 0.0
             if (abs(delta) < WEIGHT_EPSILON) diff else applyWeightDeltaToDiff(diff, delta)
         }
         return plan.copy(exerciseDiffs = nudgedDiffs)
@@ -1128,29 +1304,30 @@ class StrengthViewModel(
     }
 
     /**
-     * Assembles [StrengthHubViewState] from repository streams, continuity cues, and ephemeral UI state.
+     * Computes [TemplateContinuityStatus] keyed by `templateId` from repository snapshots and cues.
      *
-     * @param snapshot Grouped repository flows.
-     * @param ephemeral Grouped timer, prompt, coach selection, and studio draft state.
-     * @param tailoring Grouped Room coaching cues, open tailor sheet, and session focus overlay.
+     * @param templates Ordered active master templates.
+     * @param exercises Available exercise library entries.
+     * @param completedSessions Completed workout summaries newest first.
+     * @param cues Persisted coaching cues from Room.
      */
-    private fun assembleViewState(
-        snapshot: CatalogAndSessionSnapshot,
-        ephemeral: EphemeralUiSnapshot,
-        tailoring: TailoringUiSnapshot,
-    ): StrengthHubViewState {
-        latestCoachingCues = tailoring.coachingCues
+    private fun computeContinuityMap(
+        templates: List<WorkoutTemplate>,
+        exercises: List<ExerciseDefinition>,
+        completedSessions: List<CompletedStrengthWorkoutSummary>,
+        cues: List<CoachingCueEntity>,
+    ): Map<String, TemplateContinuityStatus> {
         val nowMillis = System.currentTimeMillis()
-        val bodyNote = decodeActiveBodyNote(tailoring.coachingCues, nowMillis)
-        val focusCues = decodeStrengthFocusCues(tailoring.coachingCues)
-        val acceptedSwaps = decodeAcceptedStrengthSwaps(tailoring.coachingCues)
-        val exerciseLibrary = snapshot.exercises.ifEmpty { StrengthSeedCatalog.defaultExercises() }
-        val continuityMap = snapshot.templates.associate { template ->
+        val bodyNote = decodeActiveBodyNote(cues, nowMillis)
+        val focusCues = decodeStrengthFocusCues(cues)
+        val acceptedSwaps = decodeAcceptedStrengthSwaps(cues, nowMillis)
+        val exerciseLibrary = exercises.ifEmpty { StrengthSeedCatalog.defaultExercises() }
+        return templates.associate { template ->
             val templateCue = matchStrengthFocusCue(template, focusCues)
             val acceptedSwap = matchAcceptedStrengthSwap(template, acceptedSwaps)
             template.templateId to StrengthContinuityEngine.evaluateTemplateStatus(
                 template = template,
-                completedSessions = snapshot.completedSessions,
+                completedSessions = completedSessions,
                 nowEpochMillis = nowMillis,
                 nextStrengthFocus = templateCue,
                 bodyNote = bodyNote,
@@ -1158,7 +1335,23 @@ class StrengthViewModel(
                 exerciseLibrary = exerciseLibrary,
             )
         }
-        val decoratedSession = snapshot.activeSession?.let { session ->
+    }
+
+    /**
+     * Assembles [StrengthHubViewState] cheaply without recomputing continuity statuses on timer ticks.
+     *
+     * @param snapshot Grouped catalog and precomputed continuity statuses.
+     * @param activeSession Current live workout session, if any.
+     * @param ephemeral Grouped timer, prompt, coach selection, and studio draft state.
+     * @param tailoring Open tailor sheet and session focus overlay pair.
+     */
+    private fun assembleViewState(
+        snapshot: CatalogAndContinuitySnapshot,
+        activeSession: ActiveWorkoutSession?,
+        ephemeral: EphemeralUiSnapshot,
+        tailoring: TailoringUiSnapshot,
+    ): StrengthHubViewState {
+        val decoratedSession = activeSession?.let { session ->
             val focus = tailoring.sessionFocus
             if (focus != null && (focus.sessionId == null || focus.sessionId == session.sessionId)) {
                 session.copy(sessionFocusCue = focus.cue, sessionFocusBadge = focus.badge)
@@ -1177,7 +1370,7 @@ class StrengthViewModel(
             selectedCoachSessionId = ephemeral.selectedCoachId ?: snapshot.completedSessions.firstOrNull()?.sessionId,
             studioDraft = ephemeral.studioDraft,
             circuitPlayer = ephemeral.circuitPlayer,
-            continuityByTemplateId = continuityMap,
+            continuityByTemplateId = snapshot.continuityByTemplateId,
             tailorSheet = tailoring.tailorSheet,
         )
     }
@@ -1197,7 +1390,7 @@ class StrengthViewModel(
     ): TemplateCueContext {
         val bodyNote = decodeActiveBodyNote(cues, nowMillis)
         val focusCue = matchStrengthFocusCue(template, decodeStrengthFocusCues(cues))
-        val acceptedSwap = matchAcceptedStrengthSwap(template, decodeAcceptedStrengthSwaps(cues))
+        val acceptedSwap = matchAcceptedStrengthSwap(template, decodeAcceptedStrengthSwaps(cues, nowMillis))
         return TemplateCueContext(focusCue = focusCue, bodyNote = bodyNote, acceptedSwap = acceptedSwap)
     }
 
@@ -1213,14 +1406,22 @@ class StrengthViewModel(
             .toList()
 
     /**
-     * Decodes all active, non-dismissed accepted [ProposedStrengthSwap] cues from [cues] with
-     * canonical normalized `templateId` slugs.
+     * Decodes all active, non-dismissed, non-expired accepted [ProposedStrengthSwap] cues from [cues]
+     * with canonical normalized `templateId` slugs.
      *
      * @param cues Persisted Room [CoachingCueEntity] list.
+     * @param nowMillis Current UTC epoch timestamp in milliseconds for expiry filtering.
      */
-    private fun decodeAcceptedStrengthSwaps(cues: List<CoachingCueEntity>): List<ProposedStrengthSwap> =
+    private fun decodeAcceptedStrengthSwaps(
+        cues: List<CoachingCueEntity>,
+        nowMillis: Long,
+    ): List<ProposedStrengthSwap> =
         cues.asSequence()
-            .filter { entity -> !entity.isDismissed && entity.category == CoachingCueKeys.CATEGORY_STRENGTH_SWAP }
+            .filter { entity ->
+                !entity.isDismissed &&
+                    entity.category == CoachingCueKeys.CATEGORY_STRENGTH_SWAP &&
+                    (entity.expiresAtEpochMillis == null || entity.expiresAtEpochMillis > nowMillis)
+            }
             .mapNotNull { entity ->
                 StructuredCoachJsonCodec.decodeProposedStrengthSwap(entity.payloadJson)?.let { swap ->
                     val rawTemplateId = swap.templateId.ifBlank {
@@ -1272,12 +1473,12 @@ class StrengthViewModel(
         template: WorkoutTemplate,
         cues: List<NextStrengthFocusCue>,
     ): NextStrengthFocusCue? {
-        val titleSlug = template.title
-            .lowercase()
-            .replace(Regex("[^a-z0-9]+"), "_")
-            .trim('_')
+        val normalizedId = CoachingCueKeys.normalizeTemplateId(template.templateId)
+        val normalizedTitle = CoachingCueKeys.normalizeTemplateId(template.title)
         return cues.firstOrNull { cue ->
-            cue.templateId == template.templateId || cue.templateId == titleSlug
+            val normalizedCueId = CoachingCueKeys.normalizeTemplateId(cue.templateId)
+            normalizedCueId.isNotEmpty() &&
+                (normalizedCueId == normalizedId || normalizedCueId == normalizedTitle)
         }
     }
 
@@ -1300,20 +1501,39 @@ class StrengthViewModel(
         .firstOrNull { note -> note.expiresAtEpochMillis > nowMillis }
 
     /**
-     * Internal holder grouping the five repository streams inside `combine`.
+     * Converts positive remaining milliseconds into rounded-up whole seconds (`>= 1`).
+     *
+     * @param remainingMillis Positive remaining duration in milliseconds.
+     */
+    private fun ceilMillisToSeconds(remainingMillis: Long): Int =
+        ((remainingMillis + MILLIS_PER_SECOND - 1L) / MILLIS_PER_SECOND).toInt().coerceAtLeast(MIN_TIMER_SECONDS)
+
+    /**
+     * Atomic internal state for [TailorWorkoutSheet] pairing the UI state with immutable manual nudges.
+     *
+     * @property sheet Exposed [TailorSheetUiState] rendered in Compose.
+     * @property nudgeDeltas Accumulated signed pound nudges keyed by `slotIndex`.
+     */
+    private data class TailorInternalState(
+        val sheet: TailorSheetUiState = TailorSheetUiState(),
+        val nudgeDeltas: Map<Int, Double> = emptyMap(),
+    )
+
+    /**
+     * Internal holder grouping repository catalog streams and precomputed continuity statuses.
      *
      * @property templates Ordered active master workout templates.
      * @property archivedTemplates Archived workout templates.
      * @property exercises Available exercise definitions.
-     * @property activeSession Current live workout session, if any.
      * @property completedSessions Recent finished workouts.
+     * @property continuityByTemplateId Precomputed [TemplateContinuityStatus] map keyed by `templateId`.
      */
-    private data class CatalogAndSessionSnapshot(
+    private data class CatalogAndContinuitySnapshot(
         val templates: List<WorkoutTemplate>,
         val archivedTemplates: List<WorkoutTemplate>,
         val exercises: List<ExerciseDefinition>,
-        val activeSession: ActiveWorkoutSession?,
         val completedSessions: List<CompletedStrengthWorkoutSummary>,
+        val continuityByTemplateId: Map<String, TemplateContinuityStatus>,
     )
 
     /**
@@ -1334,14 +1554,12 @@ class StrengthViewModel(
     )
 
     /**
-     * Internal holder grouping persisted coaching cues, open tailor sheet state, and active session focus.
+     * Internal holder grouping open tailor sheet state and active session focus.
      *
-     * @property coachingCues Persisted Room [CoachingCueEntity] records.
      * @property tailorSheet Active [TailorSheetUiState] modal state.
      * @property sessionFocus Ephemeral focus cue & badge attached to a tailored live session.
      */
     private data class TailoringUiSnapshot(
-        val coachingCues: List<CoachingCueEntity>,
         val tailorSheet: TailorSheetUiState,
         val sessionFocus: SessionFocusOverlay?,
     )
@@ -1364,6 +1582,7 @@ class StrengthViewModel(
      */
     companion object {
         private const val DEFAULT_TICK_MILLIS: Long = 1_000L
+        private const val MILLIS_PER_SECOND: Long = 1_000L
         private const val DEFAULT_REST_SECONDS: Int = 90
         private const val MIN_TIMER_SECONDS: Int = 1
         private const val REST_TIMER_LABEL: String = "Rest Timer"
@@ -1372,22 +1591,29 @@ class StrengthViewModel(
         private const val WEIGHT_EPSILON: Double = 0.01
 
         /**
-         * Creates a [ViewModelProvider.Factory] wired to [repository], [hapticCueEmitter], and optional [coachRepository].
+         * Creates a [ViewModelProvider.Factory] wired to [repository], [hapticCueEmitter], and optional
+         * [coachRepository], [settingsRepository], and [apiKeyVault].
          *
          * @param repository Shared [StrengthRepository] instance.
          * @param hapticCueEmitter Haptics-only [HapticCueEmitter] instance.
          * @param coachRepository Optional [CoachRepository] providing cues and Gemini workout tailoring.
+         * @param settingsRepository Optional [SettingsRepository] providing Coach model and athlete profile.
+         * @param apiKeyVault Optional [ApiKeyVault] checking API key readiness before refinement.
          */
         fun factory(
             repository: StrengthRepository,
             hapticCueEmitter: HapticCueEmitter,
             coachRepository: CoachRepository? = null,
+            settingsRepository: SettingsRepository? = null,
+            apiKeyVault: ApiKeyVault? = null,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 StrengthViewModel(
                     repository = repository,
                     hapticCueEmitter = hapticCueEmitter,
                     coachRepository = coachRepository,
+                    settingsRepository = settingsRepository,
+                    apiKeyVault = apiKeyVault,
                 )
             }
         }

@@ -13,6 +13,9 @@ import com.ravi.fit.data.settings.SettingsRepository
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.domain.coach.ApiKeyVaultStatus
 import com.ravi.fit.domain.coach.GeminiCoachModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -41,11 +44,13 @@ data class SettingsUiState(
  * @property settingsRepository Repository backing persisted Zone 2, weekly goal, stage, and coach preferences.
  * @property healthConnectManager Coordinator managing Health Connect availability and permission state.
  * @property apiKeyVault Optional encrypted [ApiKeyVault] storing the Gemini API key on device.
+ * @property ioDispatcher Coroutine dispatcher executing blocking AndroidKeyStore vault operations.
  */
 class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
     private val healthConnectManager: HealthConnectManager,
     private val apiKeyVault: ApiKeyVault? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     private val fallbackVaultFlow = MutableStateFlow(ApiKeyVaultStatus())
@@ -146,19 +151,31 @@ class SettingsViewModel(
     }
 
     /**
-     * Encrypts and stores [rawApiKey] in [apiKeyVault] without ever writing it to DataStore or logs.
+     * Encrypts and stores [rawApiKey] in [apiKeyVault] off the main thread without writing to DataStore or logs.
      *
      * @param rawApiKey Raw Gemini API key pasted by the user.
      */
     fun saveGeminiApiKey(rawApiKey: String) {
-        apiKeyVault?.saveUserApiKey(rawApiKey)
+        val vault = apiKeyVault ?: return
+        viewModelScope.launch(ioDispatcher) {
+            runCatching { vault.saveUserApiKey(rawApiKey) }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                }
+        }
     }
 
     /**
-     * Deletes any user-saved encrypted Gemini API key from [apiKeyVault].
+     * Deletes any user-saved encrypted Gemini API key from [apiKeyVault] off the main thread.
      */
     fun clearGeminiApiKey() {
-        apiKeyVault?.clearUserApiKey()
+        val vault = apiKeyVault ?: return
+        viewModelScope.launch(ioDispatcher) {
+            runCatching { vault.clearUserApiKey() }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                }
+        }
     }
 
     /**

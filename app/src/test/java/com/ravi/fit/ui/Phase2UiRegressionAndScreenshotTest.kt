@@ -269,6 +269,7 @@ class Phase2UiRegressionAndScreenshotTest {
             settingsRepository = settingsRepository,
             clockMillis = { FIXED_NOW_EPOCH_MILLIS },
             zoneId = UTC_ZONE,
+            computeDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
         ).also { vm -> vm.syncRuns() }
 
         return Phase2UiFixture(settingsViewModel, runsViewModel, runRepository)

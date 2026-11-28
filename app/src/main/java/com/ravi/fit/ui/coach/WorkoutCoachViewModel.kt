@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
  * @property activeRunFocusCue Active Coach-authored [NextRunFocusCue] unless dismissed, or `null`.
  * @property isRunCueDismissed `true` when the athlete dismissed the active pre-run cue.
  * @property dismissedRunWorkoutKey Workout key (`"run:<sessionId>"`) whose cue was dismissed, if any.
+ * @property dismissedRunCueUpdatedAtMillis Timestamp when the active pre-run cue was dismissed, if any.
  * @property strengthFocusByTemplateId Active [NextStrengthFocusCue] suggestions keyed by `templateId`.
  * @property acceptedSwapsByTemplateId Athlete-accepted [ProposedStrengthSwap]s keyed by `templateId`.
  * @property activeBodyNote Unexpired 7-day [CrossModalBodyNote] shared across Running and Strength.
@@ -63,6 +64,7 @@ data class CoachUiState(
     val activeRunFocusCue: NextRunFocusCue? = null,
     val isRunCueDismissed: Boolean = false,
     val dismissedRunWorkoutKey: String? = null,
+    val dismissedRunCueUpdatedAtMillis: Long? = null,
     val strengthFocusByTemplateId: Map<String, NextStrengthFocusCue> = emptyMap(),
     val acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap> = emptyMap(),
     val activeBodyNote: CrossModalBodyNote? = null,
@@ -104,6 +106,7 @@ data class CoachUiState(
  * @property activeRunFocusCue Active Coach [NextRunFocusCue], or `null` when absent or dismissed.
  * @property isRunCueDismissed `true` when the persisted run cue is marked dismissed.
  * @property dismissedRunWorkoutKey Dismissed run workout key (`"run:<sessionId>"`), if any.
+ * @property dismissedRunCueUpdatedAtMillis Epoch timestamp when the dismissed run cue was updated, if any.
  * @property strengthFocusByTemplateId Active strength focus cues indexed by `templateId`.
  * @property acceptedSwapsByTemplateId Accepted strength swap proposals indexed by `templateId`.
  * @property activeBodyNote Active non-expired 7-day [CrossModalBodyNote], if any.
@@ -112,6 +115,7 @@ private data class DecodedCoachingCues(
     val activeRunFocusCue: NextRunFocusCue? = null,
     val isRunCueDismissed: Boolean = false,
     val dismissedRunWorkoutKey: String? = null,
+    val dismissedRunCueUpdatedAtMillis: Long? = null,
     val strengthFocusByTemplateId: Map<String, NextStrengthFocusCue> = emptyMap(),
     val acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap> = emptyMap(),
     val activeBodyNote: CrossModalBodyNote? = null,
@@ -310,6 +314,7 @@ class CoachViewModel(
             activeRunFocusCue = decodedCues.activeRunFocusCue,
             isRunCueDismissed = decodedCues.isRunCueDismissed,
             dismissedRunWorkoutKey = decodedCues.dismissedRunWorkoutKey,
+            dismissedRunCueUpdatedAtMillis = decodedCues.dismissedRunCueUpdatedAtMillis,
             strengthFocusByTemplateId = decodedCues.strengthFocusByTemplateId,
             acceptedSwapsByTemplateId = decodedCues.acceptedSwapsByTemplateId,
             activeBodyNote = decodedCues.activeBodyNote,
@@ -317,7 +322,7 @@ class CoachViewModel(
     }
 
     /**
-     * Decodes [entities] into typed closed-loop cues, filtering expired 7-day body notes.
+     * Decodes [entities] into typed closed-loop cues, filtering expired 7-day body notes and swaps.
      *
      * @param entities Raw [CoachingCueEntity] rows observed from Room.
      * @param nowMillis Reference UTC epoch timestamp in milliseconds for expiry filtering.
@@ -330,6 +335,7 @@ class CoachViewModel(
         var runCue: NextRunFocusCue? = null
         var isRunDismissed = false
         var dismissedRunKey: String? = null
+        var dismissedRunUpdatedAtMillis: Long? = null
         val strengthFocus = LinkedHashMap<String, NextStrengthFocusCue>()
         val acceptedSwaps = LinkedHashMap<String, ProposedStrengthSwap>()
         var bodyNote: CrossModalBodyNote? = null
@@ -341,6 +347,7 @@ class CoachViewModel(
                     if (entity.isDismissed) {
                         isRunDismissed = true
                         dismissedRunKey = entity.sourceWorkoutKey
+                        dismissedRunUpdatedAtMillis = entity.updatedAtEpochMillis
                         runCue = null
                     } else {
                         runCue = StructuredCoachJsonCodec.decodeNextRunFocus(entity.payloadJson)
@@ -356,12 +363,15 @@ class CoachViewModel(
                     }
                 }
                 entity.category == CoachingCueKeys.CATEGORY_STRENGTH_SWAP && !entity.isDismissed -> {
-                    StructuredCoachJsonCodec.decodeProposedStrengthSwap(entity.payloadJson)?.let { swap ->
-                        val rawKey = swap.templateId.ifBlank {
-                            entity.cueKey.removePrefix(STRENGTH_SWAP_KEY_PREFIX)
+                    val entityExpired = entity.expiresAtEpochMillis?.let { it <= nowMillis } == true
+                    if (!entityExpired) {
+                        StructuredCoachJsonCodec.decodeProposedStrengthSwap(entity.payloadJson)?.let { swap ->
+                            val rawKey = swap.templateId.ifBlank {
+                                entity.cueKey.removePrefix(STRENGTH_SWAP_KEY_PREFIX)
+                            }
+                            val normalizedKey = CoachingCueKeys.normalizeTemplateId(rawKey)
+                            if (normalizedKey.isNotBlank()) acceptedSwaps.putIfAbsent(normalizedKey, swap)
                         }
-                        val normalizedKey = CoachingCueKeys.normalizeTemplateId(rawKey)
-                        if (normalizedKey.isNotBlank()) acceptedSwaps.putIfAbsent(normalizedKey, swap)
                     }
                 }
                 entity.category == CoachingCueKeys.CATEGORY_BODY_NOTE && !entity.isDismissed -> {
@@ -379,6 +389,7 @@ class CoachViewModel(
             activeRunFocusCue = runCue,
             isRunCueDismissed = isRunDismissed,
             dismissedRunWorkoutKey = dismissedRunKey,
+            dismissedRunCueUpdatedAtMillis = dismissedRunUpdatedAtMillis,
             strengthFocusByTemplateId = strengthFocus,
             acceptedSwapsByTemplateId = acceptedSwaps,
             activeBodyNote = bodyNote,

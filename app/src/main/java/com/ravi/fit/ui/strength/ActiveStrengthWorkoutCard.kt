@@ -321,6 +321,7 @@ fun ActiveStrengthWorkoutCard(
                 callbacks = callbacks,
             )
             ActiveSessionBottomControls(
+                sessionId = session.sessionId,
                 notes = session.notes,
                 availableExercises = availableExercises,
                 showAddPicker = showAddPicker,
@@ -1444,6 +1445,7 @@ private fun SetRirSelectorRow(
  * Bottom controls of [ActiveStrengthWorkoutCard] containing `+ Add Exercise`, session notes input,
  * the conditional structural-change template prompt, and Finish / Discard buttons.
  *
+ * @param sessionId Stable session identifier scoping local IME draft state across sessions.
  * @param notes Current workout session notes text.
  * @param availableExercises Exercise library shown inside [ExercisePickerSheet] when [showAddPicker] is `true`.
  * @param showAddPicker Whether the modal [ExercisePickerSheet] is open.
@@ -1455,6 +1457,7 @@ private fun SetRirSelectorRow(
  */
 @Composable
 private fun ActiveSessionBottomControls(
+    sessionId: String,
     notes: String,
     availableExercises: List<ExerciseDefinition>,
     showAddPicker: Boolean,
@@ -1464,6 +1467,7 @@ private fun ActiveSessionBottomControls(
     onRequestDiscard: () -> Unit,
     callbacks: StrengthLoggerCallbacks,
 ) {
+    var notesDraft by rememberSaveable(sessionId) { mutableStateOf(notes) }
     Column(verticalArrangement = Arrangement.spacedBy(ExerciseInnerSpacing)) {
         HorizontalDivider()
         OutlinedButton(
@@ -1483,8 +1487,11 @@ private fun ActiveSessionBottomControls(
             )
         }
         OutlinedTextField(
-            value = notes,
-            onValueChange = callbacks.onUpdateNotes,
+            value = notesDraft,
+            onValueChange = { updated ->
+                notesDraft = updated
+                callbacks.onUpdateNotes(updated)
+            },
             label = { Text(text = "Session Notes") },
             maxLines = SESSION_NOTES_MAX_LINES,
             modifier = Modifier.fillMaxWidth().testTag("strength_session_notes_input"),

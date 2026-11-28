@@ -399,7 +399,7 @@ fun RunDetailScreen(
             showJumpToCoach = coachContent != null,
             onSelectTag = { tag ->
                 selectedTag = tag
-                onSaveAnnotation(tag, notesDraft)
+                onSaveAnnotation(tag, run.notes)
             },
             onJumpToCoach = {
                 coroutineScope.launch {
@@ -1360,7 +1360,7 @@ fun RunClassificationAndNotesCard(
             feedback = feedback,
             onSelectTag = { tag ->
                 onSelectedTagChange?.invoke(tag) ?: run { internalSelectedTag = tag }
-                onSaveAnnotation(tag, activeNotes)
+                onSaveAnnotation(tag, run.notes)
             },
             onNotesChange = { updated ->
                 onNotesDraftChange?.invoke(updated) ?: run { internalNotesDraft = updated }

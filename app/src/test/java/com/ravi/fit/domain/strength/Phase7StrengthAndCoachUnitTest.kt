@@ -207,6 +207,168 @@ class Phase7StrengthAndCoachUnitTest {
     }
 
     /**
+     * Verifies `B13` & `B15`: [CircuitPlayerReducer] uses per-station `sets` duration (e.g., `20s`
+     * core finishers vs. `45s` main stations), skips stations whose `sets.size < round`, and
+     * preserves `isPaused` across `advancePhase` transitions.
+     */
+    @Test
+    fun circuitPlayerReducer_respectsStationDurationSkipsExhaustedRoundsAndPreservesPause() {
+        val mixedSession = ActiveWorkoutSession(
+            sessionId = "circuit-b13-b15",
+            sourceTemplateId = StrengthSeedCatalog.TEMPLATE_HOME_CIRCUIT,
+            title = "Home Full Body (Timed Circuit)",
+            isTimedCircuit = true,
+            workSeconds = 45,
+            transitionSeconds = 10,
+            restSeconds = 30,
+            startedAtEpochMillis = INITIAL_EPOCH_MILLIS,
+            hasStructuralChanges = false,
+            notes = "",
+            roundsCount = 3,
+            exerciseGroups = listOf(
+                ActiveExerciseGroup(
+                    exerciseOrder = 0,
+                    exerciseId = "goblet_squats",
+                    exerciseName = "Goblet Squats",
+                    movementPattern = MovementPattern.SQUAT,
+                    ghostLastPerformance = null,
+                    sets = listOf(
+                        LoggedStrengthSet(1L, 1, SetType.WORKING, 35.0, 45, true, null, false, null),
+                        LoggedStrengthSet(2L, 2, SetType.WORKING, 35.0, 45, true, null, false, null),
+                        LoggedStrengthSet(3L, 3, SetType.WORKING, 35.0, 45, true, null, false, null),
+                    ),
+                    showEarlyRirZeroHint = false,
+                ),
+                ActiveExerciseGroup(
+                    exerciseOrder = 1,
+                    exerciseId = "hollow_body_hold",
+                    exerciseName = "Hollow Body Hold",
+                    movementPattern = MovementPattern.CORE,
+                    ghostLastPerformance = null,
+                    sets = listOf(
+                        LoggedStrengthSet(4L, 1, SetType.WORKING, 0.0, 20, true, null, false, null),
+                        LoggedStrengthSet(5L, 2, SetType.WORKING, 0.0, 20, true, null, false, null),
+                    ),
+                    showEarlyRirZeroHint = false,
+                ),
+            ),
+        )
+
+        var state = CircuitPlayerReducer.start(mixedSession)
+        assertEquals(45, state.remainingSeconds)
+        assertEquals("Jump Rope / Transition • Hollow Body Hold", state.nextStationName)
+
+        // Pause and advance: pause state must remain true across transitions (B15).
+        state = CircuitPlayerReducer.togglePause(state)
+        assertTrue(state.isPaused)
+        state = CircuitPlayerReducer.advancePhase(state, mixedSession)
+        assertEquals(CircuitPhase.TRANSITION, state.phase)
+        assertTrue(state.isPaused)
+
+        state = CircuitPlayerReducer.advancePhase(state, mixedSession)
+        assertEquals(CircuitPhase.WORK, state.phase)
+        assertEquals("Hollow Body Hold", state.currentStationName)
+        assertEquals(20, state.remainingSeconds)
+        assertTrue(state.isPaused)
+
+        // Round 1 -> Round Rest -> Round 2 -> Hollow Body Hold -> Round Rest -> Round 3
+        state = CircuitPlayerReducer.advancePhase(state, mixedSession)
+        assertEquals(CircuitPhase.ROUND_REST, state.phase)
+        assertTrue(state.isPaused)
+
+        state = CircuitPlayerReducer.advancePhase(state, mixedSession)
+        assertEquals(2, state.currentRound)
+        assertEquals(45, state.remainingSeconds)
+        state = CircuitPlayerReducer.advancePhase(state, mixedSession) // TRANSITION
+        state = CircuitPlayerReducer.advancePhase(state, mixedSession) // Hollow Body Hold round 2
+        assertEquals(20, state.remainingSeconds)
+        state = CircuitPlayerReducer.advancePhase(state, mixedSession) // ROUND_REST
+        state = CircuitPlayerReducer.advancePhase(state, mixedSession) // Round 3 Goblet Squats
+        assertEquals(3, state.currentRound)
+        assertEquals("Goblet Squats", state.currentStationName)
+        assertNull(state.nextStationName)
+        assertTrue(state.isPaused)
+
+        // Advancing from Round 3 Goblet Squats completes directly without running 2-set Hollow Body Hold a 3rd time.
+        state = CircuitPlayerReducer.advancePhase(state, mixedSession)
+        assertEquals(CircuitPhase.COMPLETED, state.phase)
+    }
+
+    /**
+     * Verifies final-review edge cases: [TemplateStudioDraftReducer.toggleTimedCircuit] converts
+     * rep-based slots into timed slots when switching Strength -> Timed Circuit, and
+     * [CircuitPlayerReducer] reads round-specific timed durations while falling back to
+     * `session.workSeconds` for non-timed sets.
+     */
+    @Test
+    fun templateStudioToggleTimedCircuit_andCircuitPlayerRepFallback_handleEdgeCases() {
+        val strengthDraft = TemplateStudioDraftReducer.newBlankDraft().copy(
+            slots = listOf(
+                TemplateExerciseSlot(
+                    exerciseId = "goblet_squats",
+                    exerciseName = "Goblet Squats",
+                    movementPattern = MovementPattern.SQUAT,
+                    targetSets = 3,
+                    targetRepsOrSeconds = 10,
+                    defaultWeightLbs = 35.0,
+                    isTimed = false,
+                    includeWarmupSet = true,
+                    includeTopSet = true,
+                ),
+            ),
+        )
+        val circuitDraft = TemplateStudioDraftReducer.toggleTimedCircuit(strengthDraft, isTimedCircuit = true)
+        val convertedSlot = circuitDraft.slots.single()
+        assertTrue(convertedSlot.isTimed)
+        assertEquals(45, convertedSlot.targetRepsOrSeconds)
+        assertFalse(convertedSlot.includeWarmupSet)
+        assertFalse(convertedSlot.includeTopSet)
+
+        val repAndVariableRoundSession = buildTwoRoundCircuitSession().copy(
+            workSeconds = 40,
+            roundsCount = 2,
+            exerciseGroups = listOf(
+                ActiveExerciseGroup(
+                    exerciseOrder = 0,
+                    exerciseId = "goblet_squats",
+                    exerciseName = "Goblet Squats",
+                    movementPattern = MovementPattern.SQUAT,
+                    ghostLastPerformance = null,
+                    sets = listOf(
+                        LoggedStrengthSet(1L, 1, SetType.WORKING, 35.0, 10, false, null, false, null),
+                        LoggedStrengthSet(2L, 2, SetType.WORKING, 35.0, 10, false, null, false, null),
+                    ),
+                    showEarlyRirZeroHint = false,
+                ),
+                ActiveExerciseGroup(
+                    exerciseOrder = 1,
+                    exerciseId = "plank_hold",
+                    exerciseName = "Plank Hold",
+                    movementPattern = MovementPattern.CORE,
+                    ghostLastPerformance = null,
+                    sets = listOf(
+                        LoggedStrengthSet(3L, 1, SetType.WORKING, 0.0, 30, true, null, false, null),
+                        LoggedStrengthSet(4L, 2, SetType.WORKING, 0.0, 55, true, null, false, null),
+                    ),
+                    showEarlyRirZeroHint = false,
+                ),
+            ),
+        )
+        var player = CircuitPlayerReducer.start(repAndVariableRoundSession)
+        // Rep-based station (isTimedSet = false, 10 reps) must fall back to session.workSeconds (40s).
+        assertEquals(40, player.remainingSeconds)
+        player = CircuitPlayerReducer.advancePhase(player, repAndVariableRoundSession) // TRANSITION
+        player = CircuitPlayerReducer.advancePhase(player, repAndVariableRoundSession) // Round 1 Plank (30s)
+        assertEquals(30, player.remainingSeconds)
+        player = CircuitPlayerReducer.advancePhase(player, repAndVariableRoundSession) // ROUND_REST
+        player = CircuitPlayerReducer.advancePhase(player, repAndVariableRoundSession) // Round 2 Goblet Squats (40s)
+        assertEquals(40, player.remainingSeconds)
+        player = CircuitPlayerReducer.advancePhase(player, repAndVariableRoundSession) // TRANSITION
+        player = CircuitPlayerReducer.advancePhase(player, repAndVariableRoundSession) // Round 2 Plank (55s)
+        assertEquals(55, player.remainingSeconds)
+    }
+
+    /**
      * Verifies [CoachMarkdownFormatter.format] strips raw `**` markers, emits [FontWeight.Bold]
      * spans on bold phrases, and normalizes `- ` and `* ` bullets to `• `.
      */

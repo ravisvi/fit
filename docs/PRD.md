@@ -1,6 +1,6 @@
-# Product Requirements Document (PRD) — Personal Hybrid Fitness Coach (`:app` Pixel Phone)
+# Product Requirements Document (PRD) — SimplyFit (`sf`) Personal Hybrid Fitness Coach (`:app` Pixel Phone)
 
-> **Status:** In Progress (`V0-01` through `V0-07` Shipped; `V0-08` Active — Semantic Palette, Closed-Loop AI Coach & Smart Workout Tailoring)  
+> **Status:** In Progress (`V0-01` through `V0-08` Shipped; Renamed to **SimplyFit (`sf`)**, `applicationId = "com.ravi.simplyfit"`)  
 > **Target Hardware:** Google Pixel 11 Pro (App Host) + Pixel Watch 3 (Fitbit Native Run Sensor)  
 > **Dev Environment:** Apple Silicon MacBook Air (macOS), Android Studio, `adb`
 

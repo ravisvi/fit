@@ -1,6 +1,8 @@
 package com.ravi.fit.ui.strength
 
 import android.content.Context
+import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibratorManager
 
@@ -34,7 +36,15 @@ class AndroidVibrationCueEmitter(
         val vibrator = manager.defaultVibrator
         if (!vibrator.hasVibrator()) return
         val effect = VibrationEffect.createWaveform(PULSE_TIMINGS_MILLIS, PULSE_AMPLITUDES, NO_REPEAT_INDEX)
-        vibrator.vibrate(effect)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val attributes = VibrationAttributes.Builder()
+                .setUsage(VibrationAttributes.USAGE_ALARM)
+                .build()
+            vibrator.vibrate(effect, attributes)
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(effect)
+        }
     }
 
     /**

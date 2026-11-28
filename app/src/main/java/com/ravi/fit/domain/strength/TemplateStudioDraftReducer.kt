@@ -33,6 +33,12 @@ object TemplateStudioDraftReducer {
     private const val MAX_SLOT_REPS_OR_SECONDS: Int = 300
     private const val MIN_SLOT_WEIGHT_LBS: Double = 0.0
     private const val WEIGHT_ROUND_FACTOR: Double = 10.0
+    private val NATURALLY_TIMED_EXERCISE_IDS: Set<String> = setOf(
+        "hollow_body_hold",
+        "plank_reach_outs",
+        "farmers_carries",
+        "suitcase_carries",
+    )
 
     /**
      * Builds an initial empty [TemplateStudioDraft] for creating a brand-new routine.
@@ -69,13 +75,36 @@ object TemplateStudioDraftReducer {
     ): TemplateStudioDraft {
         if (draft.isTimedCircuit == isTimedCircuit) return draft
         if (!isTimedCircuit) {
+            val remappedSlots = draft.slots.map { slot ->
+                if (slot.isTimed && !isNaturallyTimedSlot(slot)) {
+                    slot.copy(
+                        isTimed = false,
+                        targetRepsOrSeconds = DEFAULT_SLOT_REPS,
+                    )
+                } else {
+                    slot
+                }
+            }
             return draft.copy(
                 isTimedCircuit = false,
                 workSeconds = NO_CIRCUIT_SECONDS,
                 transitionSeconds = NO_CIRCUIT_SECONDS,
                 restSeconds = DEFAULT_STRAIGHT_REST_SECONDS,
                 roundsCount = STRAIGHT_SET_ROUNDS,
+                slots = remappedSlots,
             )
+        }
+        val circuitSlots = draft.slots.map { slot ->
+            if (!slot.isTimed) {
+                slot.copy(
+                    isTimed = true,
+                    targetRepsOrSeconds = DEFAULT_CIRCUIT_WORK_SECONDS,
+                    includeWarmupSet = false,
+                    includeTopSet = false,
+                )
+            } else {
+                slot
+            }
         }
         return draft.copy(
             isTimedCircuit = true,
@@ -83,8 +112,22 @@ object TemplateStudioDraftReducer {
             transitionSeconds = DEFAULT_CIRCUIT_TRANSITION_SECONDS,
             restSeconds = DEFAULT_CIRCUIT_REST_SECONDS,
             roundsCount = DEFAULT_CIRCUIT_ROUNDS,
+            slots = circuitSlots,
         )
     }
+
+    /**
+     * Returns `true` when [slot] represents an inherently isometric hold or loaded carry that
+     * remains timed even in straight-set strength mode.
+     *
+     * @param slot Template exercise slot to inspect.
+     */
+    private fun isNaturallyTimedSlot(slot: TemplateExerciseSlot): Boolean =
+        slot.exerciseId in NATURALLY_TIMED_EXERCISE_IDS ||
+            slot.exerciseName.contains("Hold", ignoreCase = true) ||
+            slot.exerciseName.contains("Plank", ignoreCase = true) ||
+            slot.exerciseName.contains("Carry", ignoreCase = true) ||
+            slot.exerciseName.contains("Carries", ignoreCase = true)
 
     /**
      * Adjusts `restSeconds` on [draft] by [deltaSeconds], clamped into `15..300s`.

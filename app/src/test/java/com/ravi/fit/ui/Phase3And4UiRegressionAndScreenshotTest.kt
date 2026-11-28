@@ -320,8 +320,13 @@ class Phase3And4UiRegressionAndScreenshotTest {
             runsToReturn = listOf(buildCanonicalFitbitRun34Min(), buildOverlappingNrcDuplicateRun34Min()),
         )
         val runRepository = OfflineFirstRunRepository(runSource, annotationDao) { FIXED_NOW_EPOCH_MILLIS }
-        val runsViewModel = RunsViewModel(runRepository, settingsRepository, { FIXED_NOW_EPOCH_MILLIS }, UTC_ZONE)
-            .also { vm -> vm.syncRuns() }
+        val runsViewModel = RunsViewModel(
+            runRepository = runRepository,
+            settingsRepository = settingsRepository,
+            clockMillis = { FIXED_NOW_EPOCH_MILLIS },
+            zoneId = UTC_ZONE,
+            computeDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+        ).also { vm -> vm.syncRuns() }
         val coachTransport = FakeCoachHttpTransport()
         val coachViewModel = createCoachViewModel(settingsRepository, apiKeyVault, coachTransport)
         return Phase3And4UiFixture(settingsViewModel, runsViewModel, coachViewModel, coachTransport)

@@ -6,6 +6,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Pure-Kotlin sports-science engine that computes Zone 2 adherence, Aerobic Efficiency Factor
@@ -44,10 +45,13 @@ object AerobicAnalyzer {
     const val DELOAD_WEEK_CADENCE: Int = 4
 
     private const val MILLIS_PER_SECOND: Long = 1000L
+    private const val MILLIS_PER_SECOND_DOUBLE: Double = 1000.0
+    private const val MAX_SAMPLE_INTERVAL_MILLIS: Long = MAX_SAMPLE_INTERVAL_SECONDS * MILLIS_PER_SECOND
     private const val SECONDS_PER_MINUTE: Long = 60L
     private const val SECONDS_PER_MINUTE_DOUBLE: Double = 60.0
     private const val METERS_PER_KILOMETER: Double = 1000.0
     private const val MIN_TAIL_SAMPLE_CREDIT_SECONDS: Long = 1L
+    private const val MIN_TAIL_SAMPLE_CREDIT_MILLIS: Long = MIN_TAIL_SAMPLE_CREDIT_SECONDS * MILLIS_PER_SECOND
     private const val MIN_HALF_HR_SAMPLES: Int = 2
     private const val HALF_DIVISOR: Long = 2L
     private const val PERCENT_MULTIPLIER: Double = 100.0
@@ -134,8 +138,9 @@ object AerobicAnalyzer {
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): BaseBuilderProgress {
         val currentWeekMonday = isoWeekStartDate(nowEpochMillis, zoneId)
-        val consecutiveActiveWeeks = countConsecutiveActiveWeeks(runs, currentWeekMonday, zoneId)
-        val isDeloadWeek = consecutiveActiveWeeks > 0 && consecutiveActiveWeeks % DELOAD_WEEK_CADENCE == 0
+        val priorConsecutiveActiveWeeks = countConsecutivePriorActiveWeeks(runs, currentWeekMonday, zoneId)
+        val isDeloadWeek = priorConsecutiveActiveWeeks > 0 &&
+            (priorConsecutiveActiveWeeks + 1) % DELOAD_WEEK_CADENCE == 0
         val longestZone2Minutes = runs.maxOfOrNull { run ->
             (run.longestContinuousZone2Seconds / SECONDS_PER_MINUTE).toInt()
         } ?: 0
@@ -316,8 +321,9 @@ object AerobicAnalyzer {
     }
 
     /**
-     * Iterates consecutive valid HR samples to accumulate time-in-zone buckets and track the
-     * longest unbroken streak of Zone 2 intervals, clamped to [durationSeconds].
+     * Iterates consecutive valid HR samples to accumulate millisecond time-in-zone buckets and
+     * track the longest unbroken streak of Zone 2 intervals, resetting streaks across dropouts
+     * exceeding [MAX_SAMPLE_INTERVAL_MILLIS] and clamping totals to [durationSeconds].
      *
      * @param samples Sorted valid heart-rate samples within the session window.
      * @param sessionEndMillis Session end UTC timestamp in milliseconds.
@@ -335,64 +341,110 @@ object AerobicAnalyzer {
         if (samples.isEmpty() || durationSeconds <= 0L) {
             return ZoneAnalysisResult(ZoneBreakdown(0L, 0L, 0L), 0L)
         }
-        var remainingSeconds = durationSeconds
-        var belowSeconds = 0L
-        var inZone2Seconds = 0L
-        var aboveSeconds = 0L
-        var currentZone2Streak = 0L
-        var longestZone2Streak = 0L
+        var remainingMillis = durationSeconds * MILLIS_PER_SECOND
+        var belowMillis = 0L
+        var inZone2Millis = 0L
+        var aboveMillis = 0L
+        var currentZone2StreakMillis = 0L
+        var longestZone2StreakMillis = 0L
         for (index in samples.indices) {
-            val creditSeconds = computeSampleCreditSeconds(samples, index, sessionEndMillis, remainingSeconds)
-            remainingSeconds -= creditSeconds
+            val rawGapMillis = if (index < samples.lastIndex) {
+                samples[index + 1].timestampEpochMillis - samples[index].timestampEpochMillis
+            } else {
+                0L
+            }
+            val creditMillis = computeSampleCreditMillis(samples, index, sessionEndMillis, remainingMillis)
+            remainingMillis -= creditMillis
             val bpm = samples[index].bpm
             when {
                 bpm < floorBpm -> {
-                    belowSeconds += creditSeconds
-                    currentZone2Streak = 0L
+                    belowMillis += creditMillis
+                    currentZone2StreakMillis = 0L
                 }
                 bpm > ceilingBpm -> {
-                    aboveSeconds += creditSeconds
-                    currentZone2Streak = 0L
+                    aboveMillis += creditMillis
+                    currentZone2StreakMillis = 0L
                 }
                 else -> {
-                    inZone2Seconds += creditSeconds
-                    currentZone2Streak += creditSeconds
-                    longestZone2Streak = maxOf(longestZone2Streak, currentZone2Streak)
+                    inZone2Millis += creditMillis
+                    currentZone2StreakMillis += creditMillis
+                    longestZone2StreakMillis = maxOf(longestZone2StreakMillis, currentZone2StreakMillis)
+                    if (rawGapMillis > MAX_SAMPLE_INTERVAL_MILLIS) currentZone2StreakMillis = 0L
                 }
             }
         }
+        val zoneBreakdown = allocateZoneSeconds(belowMillis, inZone2Millis, aboveMillis, durationSeconds)
+        val longestZone2Seconds = (longestZone2StreakMillis / MILLIS_PER_SECOND_DOUBLE)
+            .roundToLong()
+            .coerceIn(0L, zoneBreakdown.inZone2Seconds)
         return ZoneAnalysisResult(
-            zoneBreakdown = ZoneBreakdown(belowSeconds, inZone2Seconds, aboveSeconds),
-            longestContinuousZone2Seconds = longestZone2Streak,
+            zoneBreakdown = zoneBreakdown,
+            longestContinuousZone2Seconds = longestZone2Seconds,
         )
     }
 
     /**
-     * Computes the duration in seconds credited to `samples[index]`, capping individual gaps at
-     * [MAX_SAMPLE_INTERVAL_SECONDS] and ensuring total credited time never exceeds [remainingSeconds].
+     * Converts millisecond time-in-zone buckets into whole seconds using largest-remainder allocation
+     * so total credited seconds never exceed [durationSeconds].
+     *
+     * @param belowMillis Accumulated milliseconds strictly below Zone 2.
+     * @param inZone2Millis Accumulated milliseconds inside Zone 2.
+     * @param aboveMillis Accumulated milliseconds strictly above Zone 2.
+     * @param durationSeconds Total session duration budget in whole seconds.
+     */
+    private fun allocateZoneSeconds(
+        belowMillis: Long,
+        inZone2Millis: Long,
+        aboveMillis: Long,
+        durationSeconds: Long,
+    ): ZoneBreakdown {
+        val totalMillis = belowMillis + inZone2Millis + aboveMillis
+        if (totalMillis <= 0L || durationSeconds <= 0L) return ZoneBreakdown(0L, 0L, 0L)
+        val totalSeconds = (totalMillis / MILLIS_PER_SECOND_DOUBLE)
+            .roundToLong()
+            .coerceIn(0L, durationSeconds)
+        if (totalSeconds <= 0L) return ZoneBreakdown(0L, 0L, 0L)
+        val rawShares = longArrayOf(belowMillis, inZone2Millis, aboveMillis).map { bucketMillis ->
+            (bucketMillis.toDouble() / totalMillis) * totalSeconds
+        }
+        val allocated = LongArray(rawShares.size) { idx -> rawShares[idx].toLong() }
+        var remainder = totalSeconds - allocated.sum()
+        val rankedIndices = rawShares.indices.sortedByDescending { idx -> rawShares[idx] - allocated[idx] }
+        var cursor = 0
+        while (remainder > 0L && cursor < rankedIndices.size) {
+            allocated[rankedIndices[cursor]] += 1L
+            remainder -= 1L
+            cursor += 1
+        }
+        return ZoneBreakdown(allocated[0], allocated[1], allocated[2])
+    }
+
+    /**
+     * Computes the duration in milliseconds credited to `samples[index]`, capping individual gaps
+     * at [MAX_SAMPLE_INTERVAL_MILLIS] and ensuring total credited time never exceeds [remainingMillis].
      *
      * @param samples Sorted valid heart-rate samples.
      * @param index Index of the current sample in [samples].
      * @param sessionEndMillis Session end UTC timestamp in milliseconds.
-     * @param remainingSeconds Unallocated session duration budget remaining in seconds.
+     * @param remainingMillis Unallocated session duration budget remaining in milliseconds.
      */
-    private fun computeSampleCreditSeconds(
+    private fun computeSampleCreditMillis(
         samples: List<HeartRateSamplePoint>,
         index: Int,
         sessionEndMillis: Long,
-        remainingSeconds: Long,
+        remainingMillis: Long,
     ): Long {
-        if (remainingSeconds <= 0L) return 0L
+        if (remainingMillis <= 0L) return 0L
         val currentMillis = samples[index].timestampEpochMillis
         if (index < samples.lastIndex) {
             val nextMillis = samples[index + 1].timestampEpochMillis
-            val rawDeltaSeconds = (nextMillis - currentMillis) / MILLIS_PER_SECOND
-            return rawDeltaSeconds.coerceIn(0L, MAX_SAMPLE_INTERVAL_SECONDS).coerceAtMost(remainingSeconds)
+            val rawDeltaMillis = nextMillis - currentMillis
+            return rawDeltaMillis.coerceIn(0L, MAX_SAMPLE_INTERVAL_MILLIS).coerceAtMost(remainingMillis)
         }
-        val tailGapSeconds = (sessionEndMillis - currentMillis) / MILLIS_PER_SECOND
-        if (samples.size > 1 && tailGapSeconds <= 0L) return 0L
-        val cappedTailSeconds = tailGapSeconds.coerceIn(MIN_TAIL_SAMPLE_CREDIT_SECONDS, MAX_SAMPLE_INTERVAL_SECONDS)
-        return cappedTailSeconds.coerceAtMost(remainingSeconds)
+        val tailGapMillis = sessionEndMillis - currentMillis
+        if (samples.size > 1 && tailGapMillis <= 0L) return 0L
+        val cappedTailMillis = tailGapMillis.coerceIn(MIN_TAIL_SAMPLE_CREDIT_MILLIS, MAX_SAMPLE_INTERVAL_MILLIS)
+        return cappedTailMillis.coerceAtMost(remainingMillis)
     }
 
     /**
@@ -550,14 +602,14 @@ object AerobicAnalyzer {
         }
 
     /**
-     * Counts consecutive ISO weeks (anchored at [currentWeekMonday] or the immediately preceding
-     * week if no run has been logged yet this week) that contain at least one run.
+     * Counts consecutive completed ISO weeks strictly preceding [currentWeekMonday] that contain
+     * at least one run, preventing the deload flag from flipping mid-week when a run is logged.
      *
      * @param runs Historical analyzed runs.
      * @param currentWeekMonday Monday [LocalDate] of the current ISO week.
      * @param zoneId Time zone used to map run start timestamps into ISO weeks.
      */
-    private fun countConsecutiveActiveWeeks(
+    private fun countConsecutivePriorActiveWeeks(
         runs: List<AnalyzedRun>,
         currentWeekMonday: LocalDate,
         zoneId: ZoneId,
@@ -565,13 +617,9 @@ object AerobicAnalyzer {
         if (runs.isEmpty()) return 0
         val activeWeeks = runs
             .map { run -> isoWeekStartDate(run.startTimeEpochMillis, zoneId) }
-            .filter { weekMonday -> !weekMonday.isAfter(currentWeekMonday) }
+            .filter { weekMonday -> weekMonday.isBefore(currentWeekMonday) }
             .toSet()
-        var cursorWeek = if (currentWeekMonday in activeWeeks) {
-            currentWeekMonday
-        } else {
-            currentWeekMonday.minusWeeks(1)
-        }
+        var cursorWeek = currentWeekMonday.minusWeeks(1)
         var streakWeeks = 0
         while (cursorWeek in activeWeeks) {
             streakWeeks += 1

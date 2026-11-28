@@ -18,9 +18,11 @@ import com.ravi.fit.domain.coach.StrengthCoachContext
 import com.ravi.fit.domain.coach.StructuredCoachDebrief
 import com.ravi.fit.domain.coach.StructuredCoachJsonCodec
 import com.ravi.fit.domain.coach.WorkoutCoachContext
+import com.ravi.fit.domain.strength.SetType
 import com.ravi.fit.domain.strength.TailoredVariantsBundle
 import com.ravi.fit.domain.strength.TailoredWorkoutPlan
 import com.ravi.fit.domain.strength.WorkoutTemplate
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
@@ -236,6 +238,7 @@ class OfflineFirstCoachRepository(
      */
     override suspend fun acceptProposedStrengthSwap(swap: ProposedStrengthSwap) {
         val dao = coachingCueDao ?: return
+        val nowMillis = clockMillis()
         val normalizedTemplateId = CoachingCueKeys.normalizeTemplateId(swap.templateId)
         val normalizedSwap = swap.copy(templateId = normalizedTemplateId)
         dao.upsertCue(
@@ -244,8 +247,8 @@ class OfflineFirstCoachRepository(
                 category = CoachingCueKeys.CATEGORY_STRENGTH_SWAP,
                 payloadJson = StructuredCoachJsonCodec.encodeProposedStrengthSwap(normalizedSwap),
                 sourceWorkoutKey = "template:$normalizedTemplateId",
-                updatedAtEpochMillis = clockMillis(),
-                expiresAtEpochMillis = null,
+                updatedAtEpochMillis = nowMillis,
+                expiresAtEpochMillis = nowMillis + CoachingCueKeys.BODY_NOTE_TTL_MILLIS,
                 isDismissed = false,
             ),
         )
@@ -356,11 +359,16 @@ class OfflineFirstCoachRepository(
             ?: return null
         val nowMillis = clockMillis()
         val dateKey = resolveLocalDateKey(nowMillis)
-        val cacheKey = CoachingCueKeys.tailoredVariantsKey(template.templateId, lastSessionId, dateKey)
-        val cached = loadCachedTailoredVariants(cacheKey, baselineVariants)
+        val activeBodyNote = loadActiveBodyNote(nowMillis)
+        val contextHash = buildTailorContextHash(
+            modelId = modelId,
+            activeBodyNote = activeBodyNote,
+            normalBaseline = normalBaseline,
+        )
+        val cacheKey = "${CoachingCueKeys.tailoredVariantsKey(template.templateId, lastSessionId, dateKey)}:$contextHash"
+        val cached = loadCachedTailoredVariants(cacheKey, baselineVariants, nowMillis)
         if (cached != null) return cached
 
-        val activeBodyNote = loadActiveBodyNote(nowMillis)
         val prompt = CoachPromptBuilder.buildStrengthTailoringPrompt(
             template = template,
             baselinePlan = normalBaseline,
@@ -441,9 +449,13 @@ class OfflineFirstCoachRepository(
     private suspend fun loadCachedTailoredVariants(
         cacheKey: String,
         baselineVariants: Map<String, TailoredWorkoutPlan>,
+        nowMillis: Long,
     ): TailoredVariantsBundle? {
         val dao = coachingCueDao ?: return null
         val cachedEntity = dao.getCue(cacheKey)?.takeUnless { it.isDismissed } ?: return null
+        if (cachedEntity.expiresAtEpochMillis?.let { it <= nowMillis } == true) {
+            return null
+        }
         return StructuredCoachJsonCodec.decodeTailoredVariantsBundle(cachedEntity.payloadJson, baselineVariants)
     }
 
@@ -454,6 +466,7 @@ class OfflineFirstCoachRepository(
         nowMillis: Long,
     ) {
         val dao = coachingCueDao ?: return
+        dao.deleteExpiredCues(nowMillis)
         dao.upsertCue(
             CoachingCueEntity(
                 cueKey = cacheKey,
@@ -465,6 +478,39 @@ class OfflineFirstCoachRepository(
                 isDismissed = false,
             ),
         )
+    }
+
+    private fun buildTailorContextHash(
+        modelId: String,
+        activeBodyNote: CrossModalBodyNote?,
+        normalBaseline: TailoredWorkoutPlan,
+    ): String {
+        val signature = buildString {
+            append(modelId.trim())
+            append('|')
+            append(activeBodyNote?.note?.trim().orEmpty())
+            append('|')
+            append(activeBodyNote?.suggestedRunCapDeltaBpm ?: 0)
+            normalBaseline.exerciseDiffs.forEach { diff ->
+                val topWeight = diff.prescribedSets.firstOrNull { it.setType == SetType.TOP }?.weightLbs
+                    ?: diff.prescribedSets.firstOrNull()?.weightLbs
+                    ?: 0.0
+                append('|')
+                append(diff.exerciseId)
+                append(':')
+                append(diff.prescribedSets.size)
+                append(':')
+                append(topWeight)
+            }
+            normalBaseline.circuitSpec?.let { spec ->
+                append('|')
+                append(spec.prescribedRounds)
+                append('x')
+                append(spec.prescribedWorkSeconds)
+            }
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(signature.toByteArray(Charsets.UTF_8))
+        return digest.take(TAILOR_HASH_BYTE_COUNT).joinToString("") { byte -> "%02x".format(byte) }
     }
 
     private suspend fun loadActiveBodyNote(nowMillis: Long): CrossModalBodyNote? {
@@ -539,6 +585,7 @@ class OfflineFirstCoachRepository(
     companion object {
         private const val MODEL_TIMESTAMP_OFFSET_MILLIS: Long = 1L
         private const val TAILOR_CACHE_TTL_MILLIS: Long = 24L * 60L * 60L * 1_000L
+        private const val TAILOR_HASH_BYTE_COUNT: Int = 8
         private const val EMPTY_CUE_PAYLOAD_JSON: String = "{}"
     }
 }

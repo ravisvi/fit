@@ -31,6 +31,7 @@ object StrengthContinuityEngine {
     private const val SORE_LOWER_BODY_FACTOR: Double = 0.90
     private const val ASSISTED_RE_ENTRY_COUNTERWEIGHT_LBS: Double = 5.0
     private const val ASSISTED_RAMP_BACK_COUNTERWEIGHT_LBS: Double = 10.0
+    private const val ASSISTED_WARMUP_COUNTERWEIGHT_OFFSET_LBS: Double = 15.0
     private const val PROGRESSION_STEP_LBS: Double = 2.5
     private const val MIN_PROGRESSION_RIR: Int = 2
     private const val RE_ENTRY_TARGET_RIR: Int = 3
@@ -41,8 +42,6 @@ object StrengthContinuityEngine {
     private const val MIN_CIRCUIT_TRANSITION_SECONDS: Int = 15
     private const val MIN_CIRCUIT_REST_SECONDS: Int = 45
     private const val SECONDS_PER_MINUTE: Double = 60.0
-    private const val CORE_FINISHER_SECONDS_PER_STATION: Int = 20
-    private const val CORE_FINISHER_MAX_STATIONS: Int = 4
     private const val DEFAULT_SWAPPED_REPS: Int = 8
     private const val DEFAULT_SWAPPED_TIMED_SECONDS: Int = 45
     private const val COMBINED_REENTRY_SORE_TRIM_PERCENT: Int = 17
@@ -68,15 +67,15 @@ object StrengthContinuityEngine {
     /**
      * Lightweight exercise history block extracted from a completed strength session.
      *
-     * @property exerciseId Canonical exercise identifier (may be blank when adapted from coach summary).
+     * @property exerciseId Canonical exercise identifier (may be blank when adapted from legacy coach summary).
      * @property exerciseName Exercise display name.
-     * @property movementPattern Biomechanical [MovementPattern].
+     * @property movementPattern Biomechanical [MovementPattern], or `null` when unrecognized/blank.
      * @property sets Completed [PriorLoggedSet] rows in execution order.
      */
     data class PriorSessionExercise(
         val exerciseId: String,
         val exerciseName: String,
-        val movementPattern: MovementPattern,
+        val movementPattern: MovementPattern?,
         val sets: List<PriorLoggedSet>,
     )
 
@@ -112,7 +111,7 @@ object StrengthContinuityEngine {
             isTimedCircuit = summary.isTimedCircuit,
             exercises = summary.coachContext.exercises.map { ex ->
                 PriorSessionExercise(
-                    exerciseId = "",
+                    exerciseId = ex.exerciseId,
                     exerciseName = ex.exerciseName,
                     movementPattern = parseMovementPatternLabel(ex.movementPattern),
                     sets = ex.sets.map { set ->
@@ -125,7 +124,7 @@ object StrengthContinuityEngine {
                             setType = parseSetTypeLabel(set.setTypeLabel),
                             weightLbs = set.weightLbs,
                             repsOrSeconds = set.repsOrSeconds,
-                            isTimedSet = inferredTimed,
+                            isTimedSet = set.isTimedSet ?: inferredTimed,
                             loggedRir = set.rir,
                         )
                     },
@@ -418,6 +417,8 @@ object StrengthContinuityEngine {
         } else {
             null
         }
+        val hasMatchingCircuitMainSlots = template.isTimedCircuit &&
+            template.slots.any { it.targetRepsOrSeconds == template.workSeconds }
         var appliedSwapSummary: String? = null
         val exerciseDiffs = template.slots.mapIndexed { slotIndex, rawSlot ->
             val swapResult = resolveSlotSwap(rawSlot, template, acceptedSwap, exerciseLibrary)
@@ -436,6 +437,7 @@ object StrengthContinuityEngine {
                 slot = effectiveSlot,
                 baselineSetCount = rawSlot.targetSets.coerceAtLeast(1),
                 templateWorkSeconds = template.workSeconds,
+                hasMatchingCircuitMainSlots = hasMatchingCircuitMainSlots,
                 swappedFromExerciseName = swappedFrom,
                 priorExercise = priorExercise,
                 layoffTier = layoffTier,
@@ -464,12 +466,25 @@ object StrengthContinuityEngine {
 
     /**
      * Builds one [TailoredExerciseDiff] combining same-template memory, layoff tier, and readiness.
+     *
+     * @param slotIndex Zero-based index of [slot] in the template.
+     * @param slot Target template exercise slot.
+     * @param baselineSetCount Untailored set count used for before/after diff labels.
+     * @param templateWorkSeconds Base template circuit station duration in seconds.
+     * @param hasMatchingCircuitMainSlots `true` when at least one slot matches [templateWorkSeconds].
+     * @param swappedFromExerciseName Optional original exercise name when swapped by a user note.
+     * @param priorExercise Optional most recent completed exercise block for continuity.
+     * @param layoffTier Computed [LayoffTier] for the template.
+     * @param legsReadiness Current lower-body fatigue [LegsReadiness].
+     * @param timeBudget Selected [TimeBudget].
+     * @param circuitSpec Optional [TailoredCircuitSpec] for timed-circuit templates.
      */
     private fun buildExerciseDiff(
         slotIndex: Int,
         slot: TemplateExerciseSlot,
         baselineSetCount: Int,
         templateWorkSeconds: Int,
+        hasMatchingCircuitMainSlots: Boolean,
         swappedFromExerciseName: String?,
         priorExercise: PriorSessionExercise?,
         layoffTier: LayoffTier,
@@ -478,13 +493,15 @@ object StrengthContinuityEngine {
         circuitSpec: TailoredCircuitSpec?,
     ): TailoredExerciseDiff {
         val assisted = isAssistedMovement(slot.exerciseId, slot.exerciseName)
-        val priorTop = resolvePriorTopWeight(priorExercise)
-        val isMainCircuitStation = circuitSpec != null && slot.targetRepsOrSeconds == templateWorkSeconds
+        val priorTop = resolvePriorTopWeight(priorExercise, assisted)
+        val isMainCircuitStation = circuitSpec != null &&
+            (slot.targetRepsOrSeconds == templateWorkSeconds || !hasMatchingCircuitMainSlots)
         val effectiveWorkSeconds = if (isMainCircuitStation) {
             circuitSpec!!.prescribedWorkSeconds
         } else {
             templateDefaultSeconds(slot)
         }
+        val circuitRoundsOverride = if (isMainCircuitStation) circuitSpec?.prescribedRounds else null
         val prescribedSets = prescribeSlotSets(
             slot = slot,
             slotIndex = slotIndex,
@@ -494,6 +511,7 @@ object StrengthContinuityEngine {
             timeBudget = timeBudget,
             workSecondsOverride = effectiveWorkSeconds,
             allowProgression = true,
+            circuitRoundsOverride = circuitRoundsOverride,
         )
         val summary = if (isMainCircuitStation && slot.isTimed && prescribedSets.firstOrNull()?.weightLbs == 0.0) {
             "${effectiveWorkSeconds}s × ${prescribedSets.size} rounds"
@@ -516,6 +534,16 @@ object StrengthContinuityEngine {
 
     /**
      * Prescribes set-by-set loads, reps, and target RIRs for a single [slot].
+     *
+     * @param slot Target template exercise slot.
+     * @param slotIndex Zero-based index of [slot] in the template.
+     * @param priorExercise Optional prior completed exercise block.
+     * @param layoffTier Computed [LayoffTier].
+     * @param legsReadiness Current [LegsReadiness].
+     * @param timeBudget Selected [TimeBudget].
+     * @param workSecondsOverride Effective station duration in seconds for timed slots.
+     * @param allowProgression `true` to apply RIR-gated progression and deloads; `false` for raw clone.
+     * @param circuitRoundsOverride Optional tailored round count overriding [slot] set count on main stations.
      */
     private fun prescribeSlotSets(
         slot: TemplateExerciseSlot,
@@ -526,13 +554,21 @@ object StrengthContinuityEngine {
         timeBudget: TimeBudget,
         workSecondsOverride: Int,
         allowProgression: Boolean,
+        circuitRoundsOverride: Int? = null,
     ): List<PrescribedSetSpec> {
         if (slot.isTimed) {
-            return buildTimedSlotSets(slot, priorExercise, layoffTier, timeBudget, workSecondsOverride)
+            return buildTimedSlotSets(
+                slot = slot,
+                priorExercise = priorExercise,
+                layoffTier = layoffTier,
+                timeBudget = timeBudget,
+                workSecondsOverride = workSecondsOverride,
+                circuitRoundsOverride = circuitRoundsOverride,
+            )
         }
         val baseCount = resolvePrescribedSetCount(slot, slotIndex, layoffTier, legsReadiness, timeBudget)
         val assisted = isAssistedMovement(slot.exerciseId, slot.exerciseName)
-        val priorTopSet = findPriorTopSet(priorExercise)
+        val priorTopSet = findPriorTopSet(priorExercise, assisted)
         val topWeight = computePrescribedTopWeight(
             slot = slot,
             priorTopSet = priorTopSet,
@@ -541,7 +577,12 @@ object StrengthContinuityEngine {
             assisted = assisted,
             allowProgression = allowProgression,
         )
-        val warmupWeight = if (topWeight > 0.0) roundToTwoPointFive(topWeight * WARMUP_LOAD_RATIO) else 0.0
+        val warmupWeight = computeWarmupWeight(
+            priorExercise = priorExercise,
+            topWeight = topWeight,
+            assisted = assisted,
+            allowProgression = allowProgression,
+        )
         val workingBackoffWeight = computeWorkingBackoffWeight(
             slot = slot,
             priorExercise = priorExercise,
@@ -592,7 +633,41 @@ object StrengthContinuityEngine {
     }
 
     /**
+     * Computes warm-up weight: preserves raw prior warm-up load when `!allowProgression`, adds
+     * counterweight (`+15 lb`) for assisted movements, or scales standard lifts to `70%` of [topWeight].
+     *
+     * @param priorExercise Optional prior completed exercise block.
+     * @param topWeight Prescribed top-set weight in pounds.
+     * @param assisted `true` when counterweight assistance applies.
+     * @param allowProgression `false` when cloning raw last-session loads verbatim.
+     */
+    private fun computeWarmupWeight(
+        priorExercise: PriorSessionExercise?,
+        topWeight: Double,
+        assisted: Boolean,
+        allowProgression: Boolean,
+    ): Double {
+        if (!allowProgression) {
+            val priorWarmup = priorExercise?.sets?.firstOrNull { it.setType == SetType.WARMUP }
+            if (priorWarmup != null) return priorWarmup.weightLbs.coerceAtLeast(0.0)
+        }
+        if (topWeight <= 0.0) return 0.0
+        return if (assisted) {
+            roundToTwoPointFive(topWeight + ASSISTED_WARMUP_COUNTERWEIGHT_OFFSET_LBS)
+        } else {
+            roundToTwoPointFive(topWeight * WARMUP_LOAD_RATIO)
+        }
+    }
+
+    /**
      * Generates timed sets for circuit stations or timed holds/carries.
+     *
+     * @param slot Timed [TemplateExerciseSlot].
+     * @param priorExercise Optional prior completed exercise block for load continuity.
+     * @param layoffTier Computed [LayoffTier].
+     * @param timeBudget Selected [TimeBudget].
+     * @param workSecondsOverride Effective work interval duration in seconds.
+     * @param circuitRoundsOverride Optional circuit round count for main circuit stations.
      */
     private fun buildTimedSlotSets(
         slot: TemplateExerciseSlot,
@@ -600,10 +675,15 @@ object StrengthContinuityEngine {
         layoffTier: LayoffTier,
         timeBudget: TimeBudget,
         workSecondsOverride: Int,
+        circuitRoundsOverride: Int? = null,
     ): List<PrescribedSetSpec> {
-        val baseCount = slot.targetSets.coerceAtLeast(1)
-        val shouldReduceSet = timeBudget == TimeBudget.EXPRESS_30M || layoffTier == LayoffTier.RAMP_BACK_21D_PLUS
-        val count = if (shouldReduceSet) (baseCount - 1).coerceAtLeast(1) else baseCount
+        val count = if (circuitRoundsOverride != null) {
+            circuitRoundsOverride.coerceAtLeast(1)
+        } else {
+            val baseCount = slot.targetSets.coerceAtLeast(1)
+            val shouldReduceSet = timeBudget == TimeBudget.EXPRESS_30M || layoffTier == LayoffTier.RAMP_BACK_21D_PLUS
+            if (shouldReduceSet) (baseCount - 1).coerceAtLeast(1) else baseCount
+        }
         val weight = priorExercise?.sets?.firstOrNull()?.weightLbs ?: slot.defaultWeightLbs
         val seconds = if (workSecondsOverride > 0) workSecondsOverride else slot.targetRepsOrSeconds.coerceAtLeast(1)
         return (1..count).map { setNum ->
@@ -772,6 +852,11 @@ object StrengthContinuityEngine {
 
     /**
      * Computes interval-only [TailoredCircuitSpec] with estimated total duration in minutes.
+     *
+     * @param template Timed-circuit [WorkoutTemplate].
+     * @param layoffTier Computed [LayoffTier].
+     * @param legsReadiness Current [LegsReadiness].
+     * @param timeBudget Selected [TimeBudget].
      */
     private fun buildCircuitSpec(
         template: WorkoutTemplate,
@@ -802,11 +887,19 @@ object StrengthContinuityEngine {
         } else {
             template.restSeconds
         }
-        val mainStations = (template.slots.size - CORE_FINISHER_MAX_STATIONS).coerceAtLeast(1)
+        val matchingMainSlots = template.slots.filter { it.targetRepsOrSeconds == template.workSeconds }
+        val mainSlots = matchingMainSlots.ifEmpty { template.slots }
+        val finisherSlots = if (matchingMainSlots.isEmpty()) {
+            emptyList()
+        } else {
+            template.slots.filter { it.targetRepsOrSeconds != template.workSeconds }
+        }
+        val mainStations = mainSlots.size.coerceAtLeast(1)
         val mainCycleSec = mainStations * (workSeconds + transitionSeconds)
+        val finisherSeconds = finisherSlots.sumOf { it.targetRepsOrSeconds.coerceAtLeast(0) }
         val totalSeconds = (rounds * mainCycleSec) +
             ((rounds - 1).coerceAtLeast(0) * restSeconds) +
-            (CORE_FINISHER_MAX_STATIONS * CORE_FINISHER_SECONDS_PER_STATION)
+            finisherSeconds
         val estMinutes = (totalSeconds / SECONDS_PER_MINUTE).roundToInt().coerceAtLeast(1)
         return TailoredCircuitSpec(
             previousRounds = baseRounds,
@@ -848,14 +941,38 @@ object StrengthContinuityEngine {
             ex.exerciseName.equals(slot.exerciseName, ignoreCase = true)
     }
 
-    private fun findPriorTopSet(priorExercise: PriorSessionExercise?): PriorLoggedSet? {
+    /**
+     * Selects the representative top set from [priorExercise], choosing the lowest counterweight
+     * working set for assisted movements when no explicit [SetType.TOP] set exists.
+     *
+     * @param priorExercise Optional prior completed exercise block.
+     * @param assisted `true` when counterweight assistance applies.
+     */
+    private fun findPriorTopSet(
+        priorExercise: PriorSessionExercise?,
+        assisted: Boolean = false,
+    ): PriorLoggedSet? {
         val sets = priorExercise?.sets.orEmpty()
-        return sets.firstOrNull { it.setType == SetType.TOP }
-            ?: sets.filter { it.setType != SetType.WARMUP }.maxByOrNull(PriorLoggedSet::weightLbs)
+        val explicitTop = sets.firstOrNull { it.setType == SetType.TOP }
+        if (explicitTop != null) return explicitTop
+        val workingSets = sets.filter { it.setType != SetType.WARMUP }
+        return if (assisted) {
+            workingSets.minByOrNull(PriorLoggedSet::weightLbs)
+        } else {
+            workingSets.maxByOrNull(PriorLoggedSet::weightLbs)
+        }
     }
 
-    private fun resolvePriorTopWeight(priorExercise: PriorSessionExercise?): Double? =
-        findPriorTopSet(priorExercise)?.weightLbs
+    /**
+     * Resolves the prior top-set weight in pounds for [priorExercise], if present.
+     *
+     * @param priorExercise Optional prior completed exercise block.
+     * @param assisted `true` when counterweight assistance applies.
+     */
+    private fun resolvePriorTopWeight(
+        priorExercise: PriorSessionExercise?,
+        assisted: Boolean = false,
+    ): Double? = findPriorTopSet(priorExercise, assisted)?.weightLbs
 
     private fun resolveSlotSetType(
         setNumber: Int,
@@ -883,6 +1000,13 @@ object StrengthContinuityEngine {
         }
     }
 
+    /**
+     * Builds the concise continuity summary line for a template card on the Strength tab.
+     *
+     * @param template Target [WorkoutTemplate].
+     * @param sameTemplate Optional most recent completed session for [template].
+     * @param nextStrengthFocus Optional active coaching cue overriding the default summary.
+     */
     private fun buildStatusSummaryLine(
         template: WorkoutTemplate,
         sameTemplate: PriorSessionRecord?,
@@ -892,8 +1016,9 @@ object StrengthContinuityEngine {
             return nextStrengthFocus.loadAdjustmentHint
         }
         val firstEx = sameTemplate?.exercises?.firstOrNull()
-        val topSet = firstEx?.sets?.firstOrNull { it.setType == SetType.TOP }
-            ?: firstEx?.sets?.firstOrNull { it.setType != SetType.WARMUP }
+        val topSet = firstEx?.let { ex ->
+            findPriorTopSet(ex, isAssistedMovement(ex.exerciseId, ex.exerciseName))
+        }
         if (firstEx != null && topSet != null && !topSet.isTimedSet && topSet.weightLbs > 0.0) {
             val rirPart = topSet.loggedRir?.let { " @ RIR $it" }.orEmpty()
             return "Last ${firstEx.exerciseName}: ${StrengthMetrics.formatWeightLabel(topSet.weightLbs)} lb × ${topSet.repsOrSeconds}$rirPart"
@@ -1098,13 +1223,24 @@ object StrengthContinuityEngine {
         }
         .ifEmpty { raw.trim() }
 
-    private fun parseMovementPatternLabel(label: String): MovementPattern {
+    /**
+     * Parses a persisted movement-pattern display label or enum name into [MovementPattern].
+     *
+     * @param label Stored movement-pattern string.
+     */
+    private fun parseMovementPatternLabel(label: String): MovementPattern? {
         val trimmed = label.trim()
+        if (trimmed.isEmpty()) return null
         return MovementPattern.entries.firstOrNull {
             it.displayLabel.equals(trimmed, ignoreCase = true) || it.name.equals(trimmed, ignoreCase = true)
-        } ?: MovementPattern.HORIZONTAL_PUSH
+        }
     }
 
+    /**
+     * Parses a persisted set-type display label or enum name into [SetType], defaulting to [SetType.WORKING].
+     *
+     * @param label Stored set-type string.
+     */
     private fun parseSetTypeLabel(label: String): SetType {
         val trimmed = label.trim()
         return SetType.entries.firstOrNull {

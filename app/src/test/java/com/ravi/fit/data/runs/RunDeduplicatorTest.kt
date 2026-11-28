@@ -301,6 +301,7 @@ class RunDeduplicatorTest {
             settingsRepository = FakeSettingsRepository(UserSettings()),
             clockMillis = { FIXED_NOW_MILLIS },
             zoneId = UTC_ZONE,
+            computeDispatcher = mainDispatcherRule.testDispatcher,
         )
     }
 
