@@ -578,6 +578,8 @@ data class TailoredWorkoutPlan(
  * @property badgeLabel Concise badge text (e.g., `"Last: 4d ago"`, `"Re-entry · 14d ago"`, `"Ramp-back · 26d"`).
  * @property lastSummaryLine Short summary of the last session or saved Coach hint.
  * @property defaultSafePlan Pre-computed [TailoredWorkoutPlan] ready for 1-tap start in `0ms`.
+ * @property lastWorkoutRecapLine Concise recap of the most recent completed session for this template, independent of Coach cues.
+ * @property coachFocusHeadline Optional persisted AI Coach focus headline for the next session of this template.
  */
 data class TemplateContinuityStatus(
     val templateId: String,
@@ -586,6 +588,8 @@ data class TemplateContinuityStatus(
     val badgeLabel: String,
     val lastSummaryLine: String,
     val defaultSafePlan: TailoredWorkoutPlan,
+    val lastWorkoutRecapLine: String? = null,
+    val coachFocusHeadline: String? = null,
 )
 
 /**

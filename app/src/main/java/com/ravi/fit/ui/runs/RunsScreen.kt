@@ -49,6 +49,7 @@ import com.ravi.fit.domain.aerobic.RunFormatters
 import com.ravi.fit.domain.aerobic.RunTag
 import com.ravi.fit.domain.aerobic.RunWalkDurability
 import com.ravi.fit.domain.aerobic.ZoneBreakdown
+import com.ravi.fit.domain.coach.NextRunFocusEngine
 import com.ravi.fit.domain.coach.PreRunBriefing
 import com.ravi.fit.ui.theme.FitTheme
 import com.ravi.fit.ui.theme.FitThemeTokens
@@ -292,6 +293,16 @@ fun RunsScreen(
                 onSelectRunningStage = onSelectRunningStage,
             )
             Zone2TargetPill(settings = settings)
+            RunsTopNextFocusCard(
+                latestRun = runsUiState.analyzedRuns.firstOrNull(),
+                briefing = resolveRunsTopBriefing(
+                    providedBriefing = preRunBriefing,
+                    latestRun = runsUiState.analyzedRuns.firstOrNull(),
+                    settings = settings,
+                ),
+                zone2CeilingBpm = settings.zone2CeilingBpm,
+                onLaunchNrc = onLaunchNrc,
+            )
             StageHeroProgressCard(
                 runningStage = settings.runningStage,
                 runsUiState = runsUiState,
@@ -303,11 +314,6 @@ fun RunsScreen(
                     onHealthConnectAction = onHealthConnectAction,
                 )
             }
-            NrcLaunchpadCard(
-                onLaunchNrc = onLaunchNrc,
-                preRunBriefing = preRunBriefing,
-                zone2CeilingBpm = settings.zone2CeilingBpm,
-            )
             SyncedFitbitRunsSection(
                 runsUiState = runsUiState,
                 onSyncRuns = onSyncRuns,
@@ -797,65 +803,157 @@ private fun formatFitbitSyncDetail(healthPermissions: HealthPermissionState): St
 }
 
 /**
- * Compact single-row 1-tap Nike Run Club audio companion launchpad keeping Synced Runs above the fold.
+ * Resolves the [PreRunBriefing] shown at the top of [RunsScreen], falling back to a deterministic
+ * auto-cue from [latestRun] and [settings] when no persisted Coach briefing was supplied.
  *
+ * @param providedBriefing Optional reconciled [PreRunBriefing] from ViewModels.
+ * @param latestRun Most recent synced [AnalyzedRun], or `null` if none.
+ * @param settings Current [UserSettings] supplying Zone 2 BPM bounds.
+ */
+private fun resolveRunsTopBriefing(
+    providedBriefing: PreRunBriefing?,
+    latestRun: AnalyzedRun?,
+    settings: UserSettings,
+): PreRunBriefing {
+    if (providedBriefing != null) return providedBriefing
+    val autoCue = latestRun?.let { run ->
+        NextRunFocusEngine.buildAutoCue(
+            runs = listOf(run),
+            zone2FloorBpm = settings.zone2FloorBpm,
+            zone2CeilingBpm = settings.zone2CeilingBpm,
+            runningStage = settings.runningStage,
+        )
+    }
+    return NextRunFocusEngine.resolvePreRunBriefing(
+        autoCue = autoCue,
+        coachCue = null,
+        latestQualifyingRun = latestRun,
+        fatigueWarning = null,
+        bodyNote = null,
+        zone2FloorBpm = settings.zone2FloorBpm,
+        zone2CeilingBpm = settings.zone2CeilingBpm,
+    )
+}
+
+/**
+ * Top-of-tab Run Focus, Last-Run Recap, and 1-tap Nike Run Club launch card surfacing the athlete's
+ * previous run summary and actionable Coach/auto instructions immediately upon opening the Runs tab.
+ *
+ * @param latestRun Most recent synced [AnalyzedRun], or `null` if no run has synced yet.
+ * @param briefing Reconciled [PreRunBriefing] supplying HR cap, pace chip, and Coach summary line.
+ * @param zone2CeilingBpm Configured Zone 2 ceiling BPM for semantic caution coloring.
  * @param onLaunchNrc Callback invoked when `"Open NRC"` is pressed.
- * @param preRunBriefing Optional reconciled [PreRunBriefing] surfaced as a compact 1-line cap & cue strip.
- * @param zone2CeilingBpm Configured Zone 2 ceiling BPM used to color buffered caps semantically.
  */
 @Composable
-private fun NrcLaunchpadCard(
+private fun RunsTopNextFocusCard(
+    latestRun: AnalyzedRun?,
+    briefing: PreRunBriefing,
+    zone2CeilingBpm: Int,
     onLaunchNrc: () -> Unit,
-    preRunBriefing: PreRunBriefing? = null,
-    zone2CeilingBpm: Int = Int.MAX_VALUE,
 ) {
+    val semantic = FitThemeTokens.semanticColors
+    val badgeBg = if (briefing.isCoachUpgraded) semantic.coachContainer else semantic.zoneContainer
+    val badgeFg = if (briefing.isCoachUpgraded) semantic.onCoachContainer else semantic.onZoneContainer
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("runs_top_next_focus_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = CardPadding, vertical = CompactLaunchVerticalPadding),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+        Column(
+            modifier = Modifier.padding(horizontal = CardPadding, vertical = CompactLaunchVerticalPadding),
+            verticalArrangement = Arrangement.spacedBy(CompactSpacing),
         ) {
-            Column(
-                modifier = Modifier.weight(TITLE_FILL_WEIGHT),
-                verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
             ) {
                 Text(
-                    text = "Nike Run Club",
+                    text = "Next Run Focus",
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(TITLE_FILL_WEIGHT),
                 )
-                Text(
-                    text = "Fitbit Watch HR • Voice Cues OFF",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-                if (preRunBriefing != null) {
-                    RunsPreRunBriefingStrip(
-                        preRunBriefing = preRunBriefing,
-                        zone2CeilingBpm = zone2CeilingBpm,
+                Surface(
+                    shape = RoundedCornerShape(PillCornerRadius),
+                    color = badgeBg,
+                    contentColor = badgeFg,
+                ) {
+                    Text(
+                        text = briefing.sourceBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(
+                            horizontal = PillHorizontalPadding,
+                            vertical = CapPillVerticalPadding,
+                        ),
                     )
                 }
             }
-            Button(
-                onClick = onLaunchNrc,
-                modifier = Modifier
-                    .defaultMinSize(minHeight = TouchTargetMinHeight)
-                    .testTag("runs_open_nrc_button"),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_open_external_24),
-                    contentDescription = null,
+            Text(
+                text = formatRunsLastRecap(latestRun),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("runs_top_last_recap_line"),
+            )
+            if (briefing.summaryLine.isNotBlank()) {
+                Text(
+                    text = briefing.summaryLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("runs_top_focus_instruction"),
                 )
-                Spacer(modifier = Modifier.width(CompactSpacing))
-                Text(text = "Open NRC")
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+            ) {
+                Column(
+                    modifier = Modifier.weight(TITLE_FILL_WEIGHT),
+                    verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+                ) {
+                    RunsPreRunBriefingStrip(
+                        preRunBriefing = briefing,
+                        zone2CeilingBpm = zone2CeilingBpm,
+                        stripTestTag = "runs_pre_run_briefing_strip",
+                    )
+                }
+                Button(
+                    onClick = onLaunchNrc,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = TouchTargetMinHeight)
+                        .testTag("runs_open_nrc_button"),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_open_external_24),
+                        contentDescription = null,
+                    )
+                    Spacer(modifier = Modifier.width(CompactSpacing))
+                    Text(text = "Open NRC")
+                }
             }
         }
     }
+}
+
+/**
+ * Formats a concise 1-line summary of [latestRun] for [RunsTopNextFocusCard].
+ *
+ * @param latestRun Most recent synced [AnalyzedRun], or `null` when no runs exist yet.
+ */
+private fun formatRunsLastRecap(latestRun: AnalyzedRun?): String {
+    val run = latestRun ?: return "No prior run synced yet — sync a Fitbit run for tailored pace & HR cues."
+    val distanceText = RunFormatters.formatDistanceKm(run.distanceMeters)
+    val durationText = RunFormatters.formatDuration(run.durationSeconds)
+    val bpmText = run.avgHeartRateBpm?.let { "$it BPM" } ?: "-- BPM"
+    return "Last run: $distanceText · $durationText · $bpmText · ${run.zoneBreakdown.inZone2Percent}% Z2"
 }
 
 /**
@@ -864,11 +962,13 @@ private fun NrcLaunchpadCard(
  *
  * @param preRunBriefing Reconciled [PreRunBriefing] supplying cap BPM and opening pace chip.
  * @param zone2CeilingBpm Configured Zone 2 ceiling BPM for semantic caution coloring.
+ * @param stripTestTag Deterministic Compose test tag applied to the strip row.
  */
 @Composable
 private fun RunsPreRunBriefingStrip(
     preRunBriefing: PreRunBriefing,
     zone2CeilingBpm: Int,
+    stripTestTag: String = "runs_pre_run_briefing_strip",
 ) {
     val semantic = FitThemeTokens.semanticColors
     val (capContainer, capContent) = when {
@@ -879,7 +979,7 @@ private fun RunsPreRunBriefingStrip(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(CompactSpacing),
-        modifier = Modifier.testTag("runs_pre_run_briefing_strip"),
+        modifier = Modifier.testTag(stripTestTag),
     ) {
         Surface(
             shape = RoundedCornerShape(PillCornerRadius),
