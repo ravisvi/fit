@@ -240,9 +240,10 @@ To make **all Feature Requests (both PRD items and newly discovered usability id
    - Parses standard JUnit XML (`TEST-*.xml`) and `summary.json` into a clean Markdown report attached to every PR.
 3. **Artifact & Metrics Hosting (`tinyteam-artifacts` Orphan Branch)**
    - Stores Before/After/Diff PNGs (for inline PR screenshots) and `.tinyteam-metrics/usage.jsonl` on an orphan `tinyteam-artifacts` branch—keeping `main` clean of binary images and telemetry logs.
-4. **Android Compose + Robolectric Adapter (`adapters/android-compose-robolectric/`)**
-   - Golden screenshot harness covering SimplyFit's 9 core screens (`Today`, `Runs`, `RunDetail`, `Strength`, `ActiveWorkout`, `CircuitPlayer`, `TailorSheet`, `TemplateStudio`, `Settings`) at default and `1.3x` font scale, plus semantics invariants (`≥ 48dp` touch targets, non-overlapping bounds, non-clipped labels).
-   - `-PrecordSnapshots=true` updates goldens intentionally; default `./gradlew testDebugUnitTest` verifies against goldens.
+4. **Android Compose + Robolectric Adapter (`adapters/android-compose-robolectric/`) & Roborazzi Dual-Output Contract**
+   - `SimplyFitGoldenScreenshotTest` uses **Roborazzi (`io.github.takahirom.roborazzi`)** (`captureScreenRoboImage`) on Robolectric Native Graphics to capture full-screen Compose layouts **and** secondary overlay windows (`ModalBottomSheet`, `AlertDialog`, `Popup`) without manual `View.draw(Canvas)` or `ShadowDialog` hacks, while enforcing deterministic semantics invariants (`≥ 48dp` touch targets and `1.0x` / `1.3x` font-scale checks).
+   - **Dual-Output Parity for TinyTeam CI:** Plain `./gradlew testDebugUnitTest --no-daemon` always emits freshly rendered 8-bit PNG actuals into `app/build/outputs/snapshots/` so `visual_diff.py` and `summarize_test_report.py` build `Before | After | Pixel Diff` PR composites without prematurely failing JUnit on intentional UI edits.
+   - **Native Roborazzi Tasks & Tolerance:** `roborazzi.outputDir` points to `app/src/test/snapshots/`, enabling `./gradlew recordRoborazziDebug` (also bridged via `-PrecordSnapshots=true`) to update goldens and `./gradlew verifyRoborazziDebug` to verify them using `RoborazziOptions.CompareOptions` (`changeThreshold = 0.0025f`, `SimpleImageComparator(maxDistance = 0.01f, hShift = 1, vShift = 1)`) for cross-OS anti-aliasing stability.
 
 ---
 

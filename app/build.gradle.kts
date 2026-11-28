@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.roborazzi)
 }
 
 val localProperties = Properties().apply {
@@ -57,11 +58,20 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.systemProperties["robolectric.pixelCopyRenderMode"] = "hardware"
-                it.systemProperties["tinyteam.recordSnapshots"] =
-                    providers.gradleProperty("recordSnapshots").orElse("false").get()
+                val recordSnapshots = providers.gradleProperty("recordSnapshots").orElse("false").get()
+                it.systemProperties["tinyteam.recordSnapshots"] = recordSnapshots
+                if (recordSnapshots.equals("true", ignoreCase = true) &&
+                    !it.systemProperties.containsKey("roborazzi.test.record")
+                ) {
+                    it.systemProperties["roborazzi.test.record"] = "true"
+                }
             }
         }
     }
+}
+
+roborazzi {
+    outputDir.set(layout.projectDirectory.dir("src/test/snapshots"))
 }
 
 dependencies {
@@ -92,6 +102,9 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(libs.roborazzi.junit.rule)
     testImplementation(libs.ui.test.junit4)
     testImplementation(libs.room.testing)
 }
