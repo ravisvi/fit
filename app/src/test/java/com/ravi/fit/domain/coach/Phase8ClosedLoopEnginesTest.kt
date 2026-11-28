@@ -909,6 +909,40 @@ class Phase8ClosedLoopEnginesTest {
     }
 
     /**
+     * Verifies Issue `#9`: [StrengthContinuityEngine.evaluateTemplateStatus] preserves BOTH
+     * `lastWorkoutRecapLine` (from the last similar session) AND `coachFocusHeadline` (from
+     * [NextStrengthFocusCue]) so Today and Strength tabs display recap + Coach focus together.
+     */
+    @Test
+    fun evaluateTemplateStatus_preservesLastSessionRecapAlongsideCoachFocusHeadline() {
+        val squatTemplate = StrengthSeedCatalog.defaultTemplates()
+            .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT }
+        val prior = buildCompletedSquatSummary(
+            sessionId = "s-recap-1",
+            completedAtMillis = BASE_EPOCH_MILLIS - THREE_DAYS_MILLIS,
+            squatWeight = 185.0,
+            squatRir = 2,
+            assistedWeight = 40.0,
+        )
+        val coachCue = NextStrengthFocusCue(
+            templateId = squatTemplate.templateId,
+            sourceSessionId = prior.sessionId,
+            headline = "Pause 1s in the hole and drive knees out",
+            loadAdjustmentHint = "Progress to 187.5 lb × 5 @ RIR 2",
+            createdAtEpochMillis = BASE_EPOCH_MILLIS - TWO_DAYS_MILLIS,
+        )
+        val status = StrengthContinuityEngine.evaluateTemplateStatus(
+            template = squatTemplate,
+            completedSessions = listOf(prior),
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+            nextStrengthFocus = coachCue,
+        )
+        assertEquals("Last (3d ago): Barbell Back Squat 185 lb × 5 @ RIR 2", status.lastWorkoutRecapLine)
+        assertEquals("Pause 1s in the hole and drive knees out", status.coachFocusHeadline)
+        assertEquals("Progress to 187.5 lb × 5 @ RIR 2", status.lastSummaryLine)
+    }
+
+    /**
      * Verifies `B10`: custom circuits compute duration from actual main/finisher slots (not
      * hardcoded `- 4`) and 2-round circuits under `EXPRESS_30M` align station set count with
      * `circuitSpec.prescribedRounds` (`2`).

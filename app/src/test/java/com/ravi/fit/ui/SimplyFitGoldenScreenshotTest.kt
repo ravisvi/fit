@@ -60,14 +60,17 @@ class SimplyFitGoldenScreenshotTest {
 
         assertBottomNavTouchTargetsAtLeast48Dp()
         composeRule.onNodeWithTag("nav_today").assertIsDisplayed()
+        composeRule.onNodeWithTag("today_run_coach_focus_line").assertIsDisplayed()
         captureSnapshot("sf_today_dark")
 
         composeRule.onNodeWithTag("nav_runs").performClick()
         composeRule.onNodeWithTag("runs_zone2_target_pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("runs_top_next_focus_card").assertIsDisplayed()
         captureSnapshot("sf_runs_dark")
 
         composeRule.onNodeWithTag("nav_strength").performClick()
         composeRule.onNodeWithText("Strength & Circuits").assertIsDisplayed()
+        composeRule.onNodeWithTag("strength_top_next_focus_card").assertIsDisplayed()
         captureSnapshot("sf_strength_dark")
 
         composeRule.onNodeWithTag("nav_settings").performClick()

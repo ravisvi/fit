@@ -366,6 +366,7 @@ private fun TodayContentColumn(
             settings = settings,
             effectiveSummary = effectiveSummary,
             effectiveBriefing = effectiveBriefing,
+            latestRun = latestRun,
             nextRecommendedTemplate = nextRecommendedTemplate,
             nextLiftStatus = nextLiftStatus,
             onLaunchNrc = onLaunchNrc,
@@ -392,6 +393,7 @@ private fun TodayContentColumn(
  * @param settings Current [UserSettings] supplying Zone 2 ceiling BPM.
  * @param effectiveSummary Resolved [HybridTodaySummary] carrying any active fatigue guardrail.
  * @param effectiveBriefing Reconciled [PreRunBriefing] rendered inside `"Before You Run"`.
+ * @param latestRun Optional most recent synced [AnalyzedRun] for a concise 1-line last-run recap.
  * @param nextRecommendedTemplate Next queued [WorkoutTemplate], or `null`.
  * @param nextLiftStatus Optional [TemplateContinuityStatus] for [nextRecommendedTemplate].
  * @param onLaunchNrc Callback invoked when `"Open Nike Run Club"` is pressed.
@@ -408,6 +410,7 @@ private fun TodayHeroPairSection(
     settings: UserSettings,
     effectiveSummary: HybridTodaySummary,
     effectiveBriefing: PreRunBriefing,
+    latestRun: AnalyzedRun?,
     nextRecommendedTemplate: WorkoutTemplate?,
     nextLiftStatus: TemplateContinuityStatus?,
     onLaunchNrc: () -> Unit,
@@ -421,6 +424,7 @@ private fun TodayHeroPairSection(
     val renderRunCard: @Composable () -> Unit = {
         TodayBeforeYouRunCard(
             briefing = effectiveBriefing,
+            latestRun = latestRun,
             hasFatigueWarning = effectiveSummary.fatigueWarning != null,
             zone2CeilingBpm = settings.zone2CeilingBpm,
             onLaunchNrc = onLaunchNrc,
@@ -669,6 +673,7 @@ private fun WeeklyStreakBadge(
  * focus chips, optional body note badge, and 1-tap Cobalt `"Open Nike Run Club"` CTA.
  *
  * @param briefing Reconciled [PreRunBriefing] for the upcoming easy run.
+ * @param latestRun Optional most recent synced [AnalyzedRun] for a 1-line last-run recap.
  * @param hasFatigueWarning `true` when an active Heavy Squat/Deadlift recovery guardrail exists.
  * @param zone2CeilingBpm Configured Zone 2 ceiling BPM used to color buffered caps in Amber.
  * @param onLaunchNrc Callback invoked when `"Open Nike Run Club"` is tapped.
@@ -677,6 +682,7 @@ private fun WeeklyStreakBadge(
 @Composable
 private fun TodayBeforeYouRunCard(
     briefing: PreRunBriefing,
+    latestRun: AnalyzedRun? = null,
     hasFatigueWarning: Boolean,
     zone2CeilingBpm: Int,
     onLaunchNrc: () -> Unit,
@@ -698,6 +704,26 @@ private fun TodayBeforeYouRunCard(
                 isCoachUpgraded = briefing.isCoachUpgraded,
                 onDismissRunCue = onDismissRunCue,
             )
+            latestRun?.let { run ->
+                Text(
+                    text = formatLastRunRecapLine(run),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = SINGLE_LINE_LIMIT,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("today_last_run_recap_line"),
+                )
+            }
+            if (briefing.summaryLine.isNotBlank()) {
+                Text(
+                    text = "Focus: ${briefing.summaryLine}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = SINGLE_LINE_LIMIT,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("today_run_coach_focus_line"),
+                )
+            }
             WholeRunCapCalloutBox(
                 briefing = briefing,
                 hasFatigueWarning = hasFatigueWarning,
@@ -1023,6 +1049,8 @@ private fun TodayNextLiftCard(
                 )
                 nextRecommendedTemplate != null -> NextLiftTemplateBody(
                     template = nextRecommendedTemplate,
+                    lastWorkoutRecapLine = nextLiftStatus?.lastWorkoutRecapLine,
+                    coachFocusHeadline = nextLiftStatus?.coachFocusHeadline,
                     lastSummaryLine = nextLiftStatus?.lastSummaryLine,
                     layoffTier = nextLiftStatus?.layoffTier,
                     onStartNextLift = onStartNextLift,
@@ -1087,6 +1115,8 @@ private fun ActiveWorkoutResumeBody(
  * Inner body of [TodayNextLiftCard] when a recommended [WorkoutTemplate] is available.
  *
  * @param template Recommended [WorkoutTemplate] queued for today.
+ * @param lastWorkoutRecapLine Optional 1-line recap of the previous session of [template].
+ * @param coachFocusHeadline Optional persisted Coach focus headline for [template].
  * @param lastSummaryLine Optional 1-line summary of the previous session or Coach hint.
  * @param layoffTier Optional [LayoffTier] adapting the primary CTA label.
  * @param onStartNextLift Callback invoked with `templateId` when the primary CTA is tapped.
@@ -1095,11 +1125,14 @@ private fun ActiveWorkoutResumeBody(
 @Composable
 private fun NextLiftTemplateBody(
     template: WorkoutTemplate,
+    lastWorkoutRecapLine: String?,
+    coachFocusHeadline: String?,
     lastSummaryLine: String?,
     layoffTier: LayoffTier?,
     onStartNextLift: (String) -> Unit,
     onCustomizeNextLift: (String) -> Unit,
 ) {
+    val semantic = FitThemeTokens.semanticColors
     Text(
         text = template.title,
         style = MaterialTheme.typography.titleMedium,
@@ -1107,13 +1140,35 @@ private fun NextLiftTemplateBody(
         maxLines = SINGLE_LINE_LIMIT,
         overflow = TextOverflow.Ellipsis,
     )
-    if (!lastSummaryLine.isNullOrBlank()) {
+    if (!lastWorkoutRecapLine.isNullOrBlank() && lastWorkoutRecapLine != lastSummaryLine) {
         Text(
-            text = lastSummaryLine,
-            style = MaterialTheme.typography.bodySmall,
+            text = lastWorkoutRecapLine,
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = SINGLE_LINE_LIMIT,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("today_next_lift_recap_line"),
+        )
+    }
+    val focusLine = when {
+        !coachFocusHeadline.isNullOrBlank() && !lastSummaryLine.isNullOrBlank() ->
+            "Coach: $coachFocusHeadline · $lastSummaryLine"
+        !coachFocusHeadline.isNullOrBlank() -> "Coach: $coachFocusHeadline"
+        !lastSummaryLine.isNullOrBlank() -> lastSummaryLine
+        else -> null
+    }
+    if (!focusLine.isNullOrBlank()) {
+        Text(
+            text = focusLine,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (!coachFocusHeadline.isNullOrBlank()) {
+                semantic.coachAccent
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            maxLines = SINGLE_LINE_LIMIT,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("today_next_lift_focus_line"),
         )
     }
     Row(
@@ -1159,6 +1214,18 @@ private fun resolveNextLiftButtonLabel(layoffTier: LayoffTier?): String = when (
     LayoffTier.RE_ENTRY_11_20D -> "Start Re-Entry"
     LayoffTier.RAMP_BACK_21D_PLUS -> "Start Ramp-Back"
     LayoffTier.NORMAL_1_10D, null -> "Start Next Lift"
+}
+
+/**
+ * Formats a concise 1-line recap of [run] for the top of [TodayBeforeYouRunCard].
+ *
+ * @param run Most recent synced [AnalyzedRun].
+ */
+private fun formatLastRunRecapLine(run: AnalyzedRun): String {
+    val distanceText = RunFormatters.formatDistanceKm(run.distanceMeters)
+    val durationText = RunFormatters.formatDuration(run.durationSeconds)
+    val bpmText = run.avgHeartRateBpm?.let { "$it BPM" } ?: "-- BPM"
+    return "Last run: $distanceText · $durationText · $bpmText · ${run.zoneBreakdown.inZone2Percent}% Z2"
 }
 
 /**

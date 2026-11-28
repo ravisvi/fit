@@ -226,6 +226,8 @@ object StrengthContinuityEngine {
         )
         val badgeLabel = buildStatusBadgeLabel(tier, daysSinceSame)
         val lastSummaryLine = buildStatusSummaryLine(template, sameTemplate, nextStrengthFocus)
+        val lastRecapLine = buildLastWorkoutRecapLine(sameTemplate, daysSinceSame)
+        val coachHeadline = nextStrengthFocus?.headline?.trim()?.takeIf { it.isNotEmpty() }
         return TemplateContinuityStatus(
             templateId = template.templateId,
             layoffTier = tier,
@@ -233,6 +235,8 @@ object StrengthContinuityEngine {
             badgeLabel = badgeLabel,
             lastSummaryLine = lastSummaryLine,
             defaultSafePlan = defaultPlan,
+            lastWorkoutRecapLine = lastRecapLine,
+            coachFocusHeadline = coachHeadline,
         )
     }
 
@@ -1024,6 +1028,34 @@ object StrengthContinuityEngine {
             return "Last ${firstEx.exerciseName}: ${StrengthMetrics.formatWeightLabel(topSet.weightLbs)} lb × ${topSet.repsOrSeconds}$rirPart"
         }
         return template.focusBadge
+    }
+
+    /**
+     * Builds a dedicated 1-line recap of the most recent completed session for the same template,
+     * preserved even when a Coach focus cue overrides [TemplateContinuityStatus.lastSummaryLine].
+     *
+     * @param sameTemplate Most recent completed [PriorSessionRecord] for the template, or `null`.
+     * @param daysSinceSame Whole days elapsed since [sameTemplate], or `null`.
+     */
+    private fun buildLastWorkoutRecapLine(
+        sameTemplate: PriorSessionRecord?,
+        daysSinceSame: Int?,
+    ): String? {
+        val record = sameTemplate ?: return null
+        val recencyPrefix = when (daysSinceSame) {
+            null -> "Last"
+            0 -> "Today"
+            else -> "Last (${daysSinceSame}d ago)"
+        }
+        val firstEx = record.exercises.firstOrNull() ?: return "$recencyPrefix: Completed session"
+        val topSet = findPriorTopSet(firstEx, isAssistedMovement(firstEx.exerciseId, firstEx.exerciseName))
+        if (topSet != null && !topSet.isTimedSet && topSet.weightLbs > 0.0) {
+            val rirPart = topSet.loggedRir?.let { " @ RIR $it" }.orEmpty()
+            val weightText = StrengthMetrics.formatWeightLabel(topSet.weightLbs)
+            return "$recencyPrefix: ${firstEx.exerciseName} $weightText lb × ${topSet.repsOrSeconds}$rirPart"
+        }
+        val setCount = record.exercises.sumOf { ex -> ex.sets.size }
+        return "$recencyPrefix: ${firstEx.exerciseName} · $setCount sets logged"
     }
 
     private fun buildContextPillText(

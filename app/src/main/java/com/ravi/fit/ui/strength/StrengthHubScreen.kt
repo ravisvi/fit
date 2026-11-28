@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ravi.fit.R
@@ -233,6 +234,11 @@ private fun StrengthPrimaryContent(
             onResume = onResumeActiveWorkout,
         )
     }
+    StrengthTopNextFocusCard(
+        templates = viewState.templates,
+        completedSessions = viewState.completedSessions,
+        continuityByTemplateId = viewState.continuityByTemplateId,
+    )
     StrengthTemplatesSection(
         templates = viewState.templates,
         continuityByTemplateId = viewState.continuityByTemplateId,
@@ -243,6 +249,139 @@ private fun StrengthPrimaryContent(
             archivedTemplates = viewState.archivedTemplates,
             onRestoreTemplate = callbacks.studioCallbacks.onRestoreTemplate,
         )
+    }
+}
+
+/**
+ * Top-of-tab Next Lift Focus & Last-Session Recap card giving the athlete an immediate recap of
+ * the last similar strength workout and actionable Coach/continuity instructions before starting.
+ *
+ * @param templates Ordered active [WorkoutTemplate] routines.
+ * @param completedSessions Recent completed strength summaries used to pick the next queued routine.
+ * @param continuityByTemplateId Pre-computed [TemplateContinuityStatus] map keyed by `templateId`.
+ */
+@Composable
+private fun StrengthTopNextFocusCard(
+    templates: List<WorkoutTemplate>,
+    completedSessions: List<CompletedStrengthWorkoutSummary>,
+    continuityByTemplateId: Map<String, TemplateContinuityStatus>,
+) {
+    val nextTemplate = selectNextQueuedTemplate(
+        templates = templates,
+        completedSessions = completedSessions,
+    )
+    val status = nextTemplate?.let { continuityByTemplateId[it.templateId] }
+    val semantic = FitThemeTokens.semanticColors
+    val hasCoachCue = !status?.coachFocusHeadline.isNullOrBlank()
+    val badgeText = when {
+        hasCoachCue -> "Coach cue ✨"
+        status != null -> status.badgeLabel
+        else -> "Next in rotation"
+    }
+    val badgeBg = if (hasCoachCue) semantic.coachContainer else semantic.zoneContainer
+    val badgeFg = if (hasCoachCue) semantic.onCoachContainer else semantic.onZoneContainer
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("strength_top_next_focus_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardPadding),
+            verticalArrangement = Arrangement.spacedBy(HeaderTextSpacing),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+            ) {
+                Text(
+                    text = "Next Lift Focus",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(FLEX_TEXT_WEIGHT),
+                )
+                Surface(
+                    shape = RoundedCornerShape(BadgeCornerRadius),
+                    color = badgeBg,
+                    contentColor = badgeFg,
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = SINGLE_LINE,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(
+                            horizontal = BadgeHorizontalPadding,
+                            vertical = BadgeVerticalPadding,
+                        ),
+                    )
+                }
+            }
+            Text(
+                text = "Up next: ${nextTemplate?.title ?: DefaultStrengthRoutines.first().title}",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = SINGLE_LINE,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = status?.lastWorkoutRecapLine
+                    ?: "No prior session for this routine yet — baseline loads ready.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = SINGLE_LINE,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("strength_top_last_recap_line"),
+            )
+            val focusText = resolveStrengthTopFocusLine(nextTemplate, status)
+            Text(
+                text = focusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (hasCoachCue) semantic.coachAccent else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.testTag("strength_top_focus_instruction"),
+            )
+        }
+    }
+}
+
+/**
+ * Selects the next queued [WorkoutTemplate] by advancing one slot past the most recently completed
+ * session's template, wrapping around to the first template when none have been logged.
+ *
+ * @param templates Ordered active [WorkoutTemplate] routines.
+ * @param completedSessions Completed workout summaries ordered newest first.
+ */
+private fun selectNextQueuedTemplate(
+    templates: List<WorkoutTemplate>,
+    completedSessions: List<CompletedStrengthWorkoutSummary>,
+): WorkoutTemplate? {
+    if (templates.isEmpty()) return null
+    val lastTemplateId = completedSessions.firstOrNull()?.sourceTemplateId ?: return templates.first()
+    val lastIndex = templates.indexOfFirst { it.templateId == lastTemplateId }
+    if (lastIndex < 0) return templates.first()
+    return templates[(lastIndex + TEMPLATE_REORDER_STEP) % templates.size]
+}
+
+/**
+ * Builds the primary actionable focus sentence shown inside [StrengthTopNextFocusCard].
+ *
+ * @param template Next queued [WorkoutTemplate], or `null` in zero-state previews.
+ * @param status Optional [TemplateContinuityStatus] carrying Coach headline and load/RIR plan.
+ */
+private fun resolveStrengthTopFocusLine(
+    template: WorkoutTemplate?,
+    status: TemplateContinuityStatus?,
+): String {
+    val headline = status?.coachFocusHeadline
+    val summary = status?.lastSummaryLine?.takeIf { it.isNotBlank() }
+    return when {
+        !headline.isNullOrBlank() && summary != null -> "$headline · $summary"
+        !headline.isNullOrBlank() -> headline
+        status != null && status.defaultSafePlan.rationale.isNotBlank() -> status.defaultSafePlan.rationale
+        template != null -> "Focus: ${template.focusBadge} — aim for RIR 1–2 on working sets."
+        else -> "Log a strength session and tap Coach Review to unlock next-session focus cues."
     }
 }
 
