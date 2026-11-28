@@ -65,6 +65,48 @@ class ZeroGitSecretPolicyTest {
     }
 
     /**
+     * Verifies root `README.md` exists, links at least [MIN_README_SCREENSHOTS] screenshots under
+     * `docs/screenshots/`, and every referenced local screenshot is a non-empty valid PNG file.
+     */
+    @Test
+    fun readmeDocumentation_existsAndReferencesValidLocalPngScreenshots() {
+        val repoRoot = resolveRepoRoot()
+        val readmeFile = File(repoRoot, "README.md")
+        assertTrue("Expected root README.md to exist", readmeFile.isFile)
+
+        val readmeText = readmeFile.readText()
+        val screenshotPaths = README_SCREENSHOT_REGEX.findAll(readmeText)
+            .map { match -> match.value }
+            .distinct()
+            .toList()
+        assertTrue(
+            "Expected at least $MIN_README_SCREENSHOTS screenshots in README.md, found ${screenshotPaths.size}",
+            screenshotPaths.size >= MIN_README_SCREENSHOTS,
+        )
+        screenshotPaths.forEach { relativePath ->
+            assertValidPngFile(File(repoRoot, relativePath), relativePath)
+        }
+    }
+
+    /**
+     * Asserts that [pngFile] exists, is non-empty, and begins with the 8-byte PNG signature.
+     *
+     * @param pngFile Resolved filesystem path of the referenced screenshot.
+     * @param relativePath Repo-relative path used in failure messages.
+     */
+    private fun assertValidPngFile(
+        pngFile: File,
+        relativePath: String,
+    ) {
+        assertTrue("Missing screenshot referenced by README.md: $relativePath", pngFile.isFile)
+        val header = pngFile.inputStream().use { stream -> stream.readNBytes(PNG_SIGNATURE.size) }
+        assertTrue(
+            "Expected valid PNG header for $relativePath",
+            header.contentEquals(PNG_SIGNATURE),
+        )
+    }
+
+    /**
      * Resolves the canonical root repository directory whether Gradle executes tests from `:app` or root.
      */
     private fun resolveRepoRoot(): File {
@@ -89,6 +131,7 @@ class ZeroGitSecretPolicyTest {
             File(repoRoot, "settings.gradle.kts"),
             File(repoRoot, "gradle.properties"),
             File(repoRoot, "AGENTS.md"),
+            File(repoRoot, "README.md"),
         )
         return scanRoots
             .filter(File::exists)
@@ -104,9 +147,21 @@ class ZeroGitSecretPolicyTest {
     }
 
     /**
-     * File extensions inspected by the Zero-Git secret scanner.
+     * File extensions, PNG signature bytes, and documentation screenshot constants for [ZeroGitSecretPolicyTest].
      */
     companion object {
         private val SCANNED_EXTENSIONS: Set<String> = setOf("kt", "kts", "xml", "md", "properties", "toml")
+        private val README_SCREENSHOT_REGEX: Regex = Regex("docs/screenshots/[A-Za-z0-9._-]+\\.png")
+        private val PNG_SIGNATURE: ByteArray = byteArrayOf(
+            0x89.toByte(),
+            0x50,
+            0x4E,
+            0x47,
+            0x0D,
+            0x0A,
+            0x1A,
+            0x0A,
+        )
+        private const val MIN_README_SCREENSHOTS: Int = 3
     }
 }
