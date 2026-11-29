@@ -32,6 +32,14 @@ interface HealthConnectStrengthGateway {
         endTimeEpochMillis: Long,
         notes: String,
     ): String?
+
+    /**
+     * Deletes a previously written strength session from Health Connect by its [clientRecordId]
+     * when a reopened workout is discarded.
+     *
+     * @param clientRecordId Stable local workout `sessionId` used as the Health Connect client ID.
+     */
+    suspend fun deleteStrengthSession(clientRecordId: String) {}
 }
 
 /**
@@ -47,7 +55,7 @@ class AndroidHealthConnectStrengthGateway(
 ) : HealthConnectStrengthGateway {
 
     /**
-     * Inserts a single `EXERCISE_TYPE_STRENGTH_TRAINING` record into Health Connect when available.
+     * Inserts or updates a single `EXERCISE_TYPE_STRENGTH_TRAINING` record in Health Connect when available.
      *
      * @param clientRecordId Stable local workout `sessionId`.
      * @param title Workout routine title.
@@ -62,19 +70,36 @@ class AndroidHealthConnectStrengthGateway(
         endTimeEpochMillis: Long,
         notes: String,
     ): String? {
-        val appContext = context.applicationContext ?: context
-        val sdkStatus = HealthConnectClient.getSdkStatus(
-            appContext,
-            AndroidHealthConnectGateway.PROVIDER_PACKAGE_NAME,
-        )
-        if (sdkStatus != HealthConnectClient.SDK_AVAILABLE) return null
+        val client = resolveClientIfAvailable() ?: return null
         val safeEndMillis = maxOf(endTimeEpochMillis, startTimeEpochMillis + MIN_DURATION_MILLIS)
         val record = buildStrengthExerciseRecord(clientRecordId, title, startTimeEpochMillis, safeEndMillis, notes)
-        return insertRecordSafely(HealthConnectClient.getOrCreate(appContext), record)
+        return insertRecordSafely(client, record)
     }
 
     /**
-     * Constructs an [ExerciseSessionRecord] stamped with [Metadata.activelyRecorded].
+     * Removes any Health Connect [ExerciseSessionRecord] matching [clientRecordId] without failing
+     * local session deletes if permissions are missing or Health Connect is unavailable.
+     *
+     * @param clientRecordId Stable local workout `sessionId` matching `Metadata.clientRecordId`.
+     */
+    override suspend fun deleteStrengthSession(clientRecordId: String) {
+        val client = resolveClientIfAvailable() ?: return
+        try {
+            client.deleteRecords(
+                recordType = ExerciseSessionRecord::class,
+                recordIdsList = emptyList(),
+                clientRecordIdsList = listOf(clientRecordId),
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            // Preserve local discard behavior even when Health Connect delete permission is revoked.
+        }
+    }
+
+    /**
+     * Constructs an [ExerciseSessionRecord] stamped with [Metadata.activelyRecorded] and a
+     * monotonically increasing `clientRecordVersion` so re-finished sessions overwrite cleanly.
      *
      * @param clientRecordId Stable local workout `sessionId`.
      * @param title Workout routine title.
@@ -82,7 +107,7 @@ class AndroidHealthConnectStrengthGateway(
      * @param endMillis Clamped session end UTC epoch milliseconds (`> startMillis`).
      * @param notes Trimmed workout summary text.
      */
-    private fun buildStrengthExerciseRecord(
+    internal fun buildStrengthExerciseRecord(
         clientRecordId: String,
         title: String,
         startMillis: Long,
@@ -99,11 +124,28 @@ class AndroidHealthConnectStrengthGateway(
             metadata = Metadata.activelyRecorded(
                 device = Device(type = Device.TYPE_PHONE),
                 clientRecordId = clientRecordId,
+                clientRecordVersion = endMillis,
             ),
             exerciseType = ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING,
             title = title.trim().ifEmpty { DEFAULT_STRENGTH_TITLE },
             notes = notes.trim().takeIf(String::isNotEmpty),
         )
+    }
+
+    /**
+     * Returns an active [HealthConnectClient] when Health Connect is installed and available.
+     */
+    private fun resolveClientIfAvailable(): HealthConnectClient? {
+        val appContext = context.applicationContext ?: context
+        val sdkStatus = HealthConnectClient.getSdkStatus(
+            appContext,
+            AndroidHealthConnectGateway.PROVIDER_PACKAGE_NAME,
+        )
+        return if (sdkStatus == HealthConnectClient.SDK_AVAILABLE) {
+            HealthConnectClient.getOrCreate(appContext)
+        } else {
+            null
+        }
     }
 
     /**

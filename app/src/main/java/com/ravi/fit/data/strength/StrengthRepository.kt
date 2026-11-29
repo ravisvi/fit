@@ -230,6 +230,15 @@ interface StrengthRepository {
     ): CompletedStrengthWorkoutSummary?
 
     /**
+     * Transitions a `COMPLETED` [sessionId] back to `ACTIVE`, clearing `completedAtEpochMillis`
+     * while preserving `startedAtEpochMillis`, logged sets, notes, and Health Connect ID, unless
+     * another session is already `ACTIVE`. Returns `true` when reopened.
+     *
+     * @param sessionId Completed workout session identifier to reopen.
+     */
+    suspend fun reopenSession(sessionId: String): Boolean = false
+
+    /**
      * Permanently deletes all sets and session metadata for an abandoned active [sessionId].
      *
      * @param sessionId Active workout session identifier to discard.
@@ -885,13 +894,37 @@ class OfflineFirstStrengthRepository(
     }
 
     /**
-     * Deletes all sets and the session row for [sessionId].
+     * Reopens a `COMPLETED` [sessionId] back into `ACTIVE` when no other workout is active,
+     * clearing `completedAtEpochMillis` while preserving original start time, sets, and notes.
+     *
+     * @param sessionId Completed workout session identifier to resume.
+     */
+    override suspend fun reopenSession(sessionId: String): Boolean = sessionStartMutex.withLock {
+        if (strengthDao.observeActiveSession().firstOrNull() != null) return@withLock false
+        val target = strengthDao.getSessionById(sessionId) ?: return@withLock false
+        if (target.status != STATUS_COMPLETED) return@withLock false
+        strengthDao.upsertSession(
+            target.copy(
+                status = STATUS_ACTIVE,
+                completedAtEpochMillis = null,
+            ),
+        )
+        true
+    }
+
+    /**
+     * Deletes all sets and the session row for [sessionId], and removes any prior Health Connect
+     * exercise record if a reopened session had already been synced.
      *
      * @param sessionId Session identifier to discard.
      */
     override suspend fun discardSession(sessionId: String) {
+        val session = strengthDao.getSessionById(sessionId)
         strengthDao.deleteSetsForSession(sessionId)
         strengthDao.deleteSession(sessionId)
+        if (session?.healthConnectSessionId != null) {
+            deleteHealthConnectSessionSafely(sessionId)
+        }
     }
 
     /**
@@ -1405,6 +1438,21 @@ class OfflineFirstStrengthRepository(
         throw cancellation
     } catch (_: Exception) {
         null
+    }
+
+    /**
+     * Best-effort Health Connect cleanup for a reopened workout that is subsequently discarded.
+     *
+     * @param sessionId Workout session identifier matching `Metadata.clientRecordId`.
+     */
+    private suspend fun deleteHealthConnectSessionSafely(sessionId: String) {
+        try {
+            healthConnectGateway.deleteStrengthSession(sessionId)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            // Local discard already succeeded; ignore Health Connect permission/IPC errors.
+        }
     }
 
     /**
