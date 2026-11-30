@@ -1,5 +1,6 @@
 package com.ravi.fit.ui.strength
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +55,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.ravi.fit.data.settings.GymExperienceMode
+import com.ravi.fit.data.strength.StrengthSeedCatalog
 import com.ravi.fit.domain.strength.ActiveExerciseGroup
 import com.ravi.fit.domain.strength.ActiveWorkoutSession
 import com.ravi.fit.domain.strength.CircuitPlayerState
@@ -206,6 +209,7 @@ private const val PREVIEW_BACKOFF_ONE_RM_LBS = 209.0
  * @property onRemoveSet Deletes `setId` when more than one set exists in its exercise group.
  * @property onMoveExercise Reorders an exercise from `fromOrder` by signed `deltaOrder` (`-1` up, `+1` down).
  * @property onSwapExercise Replaces the exercise at `exerciseOrder` with an equivalent [ExerciseDefinition].
+ * @property onCreateAndSwapCustomExercise Creates a custom exercise and immediately swaps `exerciseOrder` to it.
  * @property onAddExercise Appends a new [ExerciseDefinition] group to the bottom of the live session.
  * @property onUpdateNotes Updates qualitative session notes for the active workout.
  * @property onStartQuickTimer Starts a haptics-only countdown with `(label, durationSeconds)`.
@@ -245,6 +249,7 @@ data class StrengthLoggerCallbacks(
     val onRemoveSet: (Long) -> Unit = {},
     val onMoveExercise: (Int, Int) -> Unit = { _, _ -> },
     val onSwapExercise: (Int, ExerciseDefinition) -> Unit = { _, _ -> },
+    val onCreateAndSwapCustomExercise: (Int, String, MovementPattern, Boolean) -> Unit = { _, _, _, _ -> },
     val onAddExercise: (ExerciseDefinition) -> Unit = {},
     val onUpdateNotes: (String) -> Unit = {},
     val onStartQuickTimer: (String, Int) -> Unit = { _, _ -> },
@@ -285,6 +290,7 @@ data class StrengthLoggerCallbacks(
  * @param modifier Optional [Modifier] applied to the outer card.
  * @param circuitPlayer Current [CircuitPlayerState] driving [GuidedCircuitPlayerCard] on circuits.
  * @param showInlineRestBanner Whether to render [ActiveRestTimerBanner] inline inside this card.
+ * @param gymExperienceMode Active [GymExperienceMode] controlling beginner vs. advanced swap scope.
  */
 @Composable
 fun ActiveStrengthWorkoutCard(
@@ -296,6 +302,7 @@ fun ActiveStrengthWorkoutCard(
     modifier: Modifier = Modifier,
     circuitPlayer: CircuitPlayerState = CircuitPlayerState(),
     showInlineRestBanner: Boolean = true,
+    gymExperienceMode: GymExperienceMode = GymExperienceMode.BEGINNER,
 ) {
     var openSwapOrder by rememberSaveable(session.sessionId) { mutableStateOf(NO_SWAP_EXERCISE_OPEN) }
     var showAddPicker by rememberSaveable(session.sessionId) { mutableStateOf(false) }
@@ -316,6 +323,7 @@ fun ActiveStrengthWorkoutCard(
             ActiveExerciseGroupsList(
                 session = session,
                 availableExercises = availableExercises,
+                gymExperienceMode = gymExperienceMode,
                 openSwapOrder = openSwapOrder,
                 onToggleSwap = { order -> openSwapOrder = if (openSwapOrder == order) NO_SWAP_EXERCISE_OPEN else order },
                 callbacks = callbacks,
@@ -609,6 +617,7 @@ fun ActiveRestTimerBanner(
  *
  * @param session Active [ActiveWorkoutSession] containing ordered exercise groups.
  * @param availableExercises Exercise library used to populate movement-pattern swap options.
+ * @param gymExperienceMode Active [GymExperienceMode] controlling beginner vs. advanced swap scope.
  * @param openSwapOrder Currently expanded `exerciseOrder` for inline swap selection, or `-1`.
  * @param onToggleSwap Callback toggling the inline swap selector for a given `exerciseOrder`.
  * @param callbacks [StrengthLoggerCallbacks] forwarding set, reorder, and swap actions.
@@ -617,6 +626,7 @@ fun ActiveRestTimerBanner(
 private fun ActiveExerciseGroupsList(
     session: ActiveWorkoutSession,
     availableExercises: List<ExerciseDefinition>,
+    gymExperienceMode: GymExperienceMode,
     openSwapOrder: Int,
     onToggleSwap: (Int) -> Unit,
     callbacks: StrengthLoggerCallbacks,
@@ -629,6 +639,7 @@ private fun ActiveExerciseGroupsList(
                 isTimedCircuit = session.isTimedCircuit,
                 lastExerciseIndex = lastExerciseIndex,
                 availableExercises = availableExercises,
+                gymExperienceMode = gymExperienceMode,
                 isSwapOpen = openSwapOrder == group.exerciseOrder,
                 onToggleSwap = { onToggleSwap(group.exerciseOrder) },
                 callbacks = callbacks,
@@ -645,6 +656,7 @@ private fun ActiveExerciseGroupsList(
  * @param isTimedCircuit `true` when the parent session is a timed circuit.
  * @param lastExerciseIndex Last 0-based index in the session used to enable/disable downward reorder.
  * @param availableExercises Exercise library filtered when [isSwapOpen] is `true`.
+ * @param gymExperienceMode Active [GymExperienceMode] controlling beginner vs. advanced swap scope.
  * @param isSwapOpen Whether the equivalent movement-pattern swap picker is currently expanded.
  * @param onToggleSwap Callback toggling the inline swap picker for this exercise.
  * @param callbacks [StrengthLoggerCallbacks] dispatching set and exercise mutations.
@@ -655,6 +667,7 @@ private fun ExerciseGroupCard(
     isTimedCircuit: Boolean,
     lastExerciseIndex: Int,
     availableExercises: List<ExerciseDefinition>,
+    gymExperienceMode: GymExperienceMode,
     isSwapOpen: Boolean,
     onToggleSwap: () -> Unit,
     callbacks: StrengthLoggerCallbacks,
@@ -666,10 +679,19 @@ private fun ExerciseGroupCard(
         Column(modifier = Modifier.padding(ExerciseCardPadding), verticalArrangement = Arrangement.spacedBy(ExerciseInnerSpacing)) {
             ExerciseGroupHeader(group, lastExerciseIndex, onToggleSwap, callbacks.onMoveExercise)
             if (isSwapOpen) {
-                EquivalentSwapPicker(group, availableExercises) { chosen ->
-                    callbacks.onSwapExercise(group.exerciseOrder, chosen)
-                    onToggleSwap()
-                }
+                EquivalentSwapPicker(
+                    group = group,
+                    availableExercises = availableExercises,
+                    gymExperienceMode = gymExperienceMode,
+                    onSelectSwap = { chosen ->
+                        callbacks.onSwapExercise(group.exerciseOrder, chosen)
+                        onToggleSwap()
+                    },
+                    onCreateAndSwapCustomExercise = { name, pattern, isTimed ->
+                        callbacks.onCreateAndSwapCustomExercise(group.exerciseOrder, name, pattern, isTimed)
+                        onToggleSwap()
+                    },
+                )
             }
             if (group.showEarlyRirZeroHint) {
                 EarlyRirZeroBanner(exerciseOrder = group.exerciseOrder)
@@ -781,42 +803,368 @@ private fun ExerciseReorderAndSwapRow(
 }
 
 /**
- * Inline selector listing equivalent exercises matching [group]'s [MovementPattern] when gym
- * equipment is occupied.
+ * Inline selector listing curated equivalents in [GymExperienceMode.BEGINNER], or unlocking
+ * cross-pattern substitutes, full-library search (`ExercisePickerSheet`), and inline custom
+ * exercise creation in [GymExperienceMode.ADVANCED].
  *
  * @param group Active [ActiveExerciseGroup] being swapped.
  * @param availableExercises Complete Movement-Pattern Exercise Library.
+ * @param gymExperienceMode Active [GymExperienceMode] governing swap scope.
  * @param onSelectSwap Callback invoked with the chosen replacement [ExerciseDefinition].
+ * @param onCreateAndSwapCustomExercise Callback creating `(name, pattern, isTimed)` and swapping immediately.
  */
 @Composable
 private fun EquivalentSwapPicker(
     group: ActiveExerciseGroup,
     availableExercises: List<ExerciseDefinition>,
+    gymExperienceMode: GymExperienceMode,
     onSelectSwap: (ExerciseDefinition) -> Unit,
+    onCreateAndSwapCustomExercise: (String, MovementPattern, Boolean) -> Unit,
 ) {
-    val equivalents = availableExercises.filter { candidate ->
-        candidate.movementPattern == group.movementPattern && candidate.exerciseId != group.exerciseId
+    val swapOptions = remember(group.exerciseId, group.movementPattern, availableExercises, gymExperienceMode) {
+        StrengthSeedCatalog.resolveSwapCandidates(
+            currentExerciseId = group.exerciseId,
+            currentPattern = group.movementPattern,
+            availableExercises = availableExercises,
+            mode = gymExperienceMode,
+        )
     }
+    var showFullLibrarySheet by rememberSaveable(group.exerciseOrder) { mutableStateOf(false) }
+    var showInlineCustomCreator by rememberSaveable(group.exerciseOrder) { mutableStateOf(false) }
+
     Surface(
         shape = RoundedCornerShape(NestedCornerRadius),
         color = MaterialTheme.colorScheme.secondaryContainer,
         modifier = Modifier.fillMaxWidth().testTag("swap_picker_${group.exerciseOrder}"),
     ) {
         Column(modifier = Modifier.padding(SetStripVerticalPadding), verticalArrangement = Arrangement.spacedBy(TightGap)) {
-            Text(text = "Swap ${group.movementPattern.displayLabel} Movement", style = MaterialTheme.typography.labelMedium)
-            if (equivalents.isEmpty()) {
-                Text(text = "No alternate ${group.movementPattern.displayLabel} exercises available.", style = MaterialTheme.typography.bodySmall)
-            }
-            equivalents.forEach { candidate ->
-                OutlinedButton(
-                    onClick = { onSelectSwap(candidate) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = TouchTargetMinSize)
-                        .testTag("swap_option_${group.exerciseOrder}_${candidate.exerciseId}"),
-                ) { Text(text = candidate.name, style = MaterialTheme.typography.labelLarge) }
+            SwapPickerHeader(movementLabel = group.movementPattern.displayLabel, mode = gymExperienceMode)
+            SwapCandidateButtonList(
+                exerciseOrder = group.exerciseOrder,
+                currentPattern = group.movementPattern,
+                candidates = swapOptions.curatedSubstitutes,
+                emptyMessage = "No alternate ${group.movementPattern.displayLabel} exercises available.",
+                onSelectSwap = onSelectSwap,
+            )
+            if (gymExperienceMode == GymExperienceMode.ADVANCED) {
+                AdvancedSwapExtensionsSection(
+                    group = group,
+                    extendedCandidates = swapOptions.extendedSubstitutes,
+                    showInlineCustomCreator = showInlineCustomCreator,
+                    onToggleInlineCustom = { showInlineCustomCreator = !showInlineCustomCreator },
+                    onOpenFullLibrary = { showFullLibrarySheet = true },
+                    onSelectSwap = onSelectSwap,
+                    onCreateAndSwapCustomExercise = { name, pattern, isTimed ->
+                        showInlineCustomCreator = false
+                        onCreateAndSwapCustomExercise(name, pattern, isTimed)
+                    },
+                )
             }
         }
+    }
+    if (showFullLibrarySheet) {
+        SwapFullLibraryPickerSheet(
+            group = group,
+            availableExercises = availableExercises,
+            onSelectSwap = { chosen ->
+                showFullLibrarySheet = false
+                onSelectSwap(chosen)
+            },
+            onCreateAndSwap = { name, pattern, isTimed ->
+                showFullLibrarySheet = false
+                onCreateAndSwapCustomExercise(name, pattern, isTimed)
+            },
+            onDismiss = { showFullLibrarySheet = false },
+        )
+    }
+}
+
+/**
+ * Modal [ExercisePickerSheet] scoped to swapping [group] across the full exercise catalog.
+ *
+ * @param group Active [ActiveExerciseGroup] being replaced.
+ * @param availableExercises Complete Movement-Pattern Exercise Library.
+ * @param onSelectSwap Callback invoked when an existing exercise is chosen.
+ * @param onCreateAndSwap Callback creating and immediately swapping a custom exercise.
+ * @param onDismiss Callback dismissing the picker sheet.
+ */
+@Composable
+private fun SwapFullLibraryPickerSheet(
+    group: ActiveExerciseGroup,
+    availableExercises: List<ExerciseDefinition>,
+    onSelectSwap: (ExerciseDefinition) -> Unit,
+    onCreateAndSwap: (String, MovementPattern, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ExercisePickerSheet(
+        availableExercises = availableExercises.filter { it.exerciseId != group.exerciseId },
+        title = "Swap ${group.exerciseName}",
+        customSubmitLabel = "Create & Swap",
+        onSelectExercise = onSelectSwap,
+        onDismiss = onDismiss,
+        onCreateCustomExercise = onCreateAndSwap,
+    )
+}
+
+/**
+ * Header text inside [EquivalentSwapPicker] explaining whether Beginner or Advanced swap scope is active.
+ *
+ * @param movementLabel Display name of the current exercise's [MovementPattern].
+ * @param mode Active [GymExperienceMode] governing available substitute sections.
+ */
+@Composable
+private fun SwapPickerHeader(
+    movementLabel: String,
+    mode: GymExperienceMode,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(CompactGap)) {
+        Text(
+            text = if (mode == GymExperienceMode.ADVANCED) {
+                "Extended Exercise Substitute ($movementLabel)"
+            } else {
+                "Swap $movementLabel Movement"
+            },
+            style = MaterialTheme.typography.labelMedium,
+        )
+        Text(
+            text = if (mode == GymExperienceMode.ADVANCED) {
+                "Advanced mode · Curated, cross-pattern, full search & custom"
+            } else {
+                "Beginner mode · Curated safe equivalents"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * Renders clickable `48.dp` min-height substitute buttons for [candidates], tagging cross-pattern
+ * options with their [MovementPattern] label for clarity.
+ *
+ * @param exerciseOrder 0-based order of the exercise block being swapped.
+ * @param currentPattern Active slot's [MovementPattern] used to detect cross-pattern substitutes.
+ * @param candidates Ordered substitute [ExerciseDefinition] items to render.
+ * @param emptyMessage Optional guidance text shown when [candidates] is empty.
+ * @param onSelectSwap Callback invoked when a candidate button is tapped.
+ */
+@Composable
+private fun SwapCandidateButtonList(
+    exerciseOrder: Int,
+    currentPattern: MovementPattern,
+    candidates: List<ExerciseDefinition>,
+    emptyMessage: String?,
+    onSelectSwap: (ExerciseDefinition) -> Unit,
+) {
+    if (candidates.isEmpty()) {
+        if (emptyMessage != null) {
+            Text(text = emptyMessage, style = MaterialTheme.typography.bodySmall)
+        }
+        return
+    }
+    candidates.forEach { candidate ->
+        OutlinedButton(
+            onClick = { onSelectSwap(candidate) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = TouchTargetMinSize)
+                .testTag("swap_option_${exerciseOrder}_${candidate.exerciseId}"),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(InlineGap),
+            ) {
+                Text(
+                    text = candidate.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.weight(FLEX_WEIGHT),
+                )
+                if (candidate.movementPattern != currentPattern) {
+                    Text(
+                        text = candidate.movementPattern.displayLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Advanced-mode extension section inside [EquivalentSwapPicker] rendering cross-pattern substitutes,
+ * `"Browse & Search Full Library"`, and inline `"+ Create Custom & Swap"`.
+ *
+ * @param group Active [ActiveExerciseGroup] being replaced.
+ * @param extendedCandidates Broader cross-pattern [ExerciseDefinition] options.
+ * @param showInlineCustomCreator Whether the inline custom-exercise form is expanded.
+ * @param onToggleInlineCustom Callback toggling [showInlineCustomCreator].
+ * @param onOpenFullLibrary Callback opening [ExercisePickerSheet].
+ * @param onSelectSwap Callback selecting an existing substitute [ExerciseDefinition].
+ * @param onCreateAndSwapCustomExercise Callback creating and swapping to a custom exercise.
+ */
+@Composable
+private fun AdvancedSwapExtensionsSection(
+    group: ActiveExerciseGroup,
+    extendedCandidates: List<ExerciseDefinition>,
+    showInlineCustomCreator: Boolean,
+    onToggleInlineCustom: () -> Unit,
+    onOpenFullLibrary: () -> Unit,
+    onSelectSwap: (ExerciseDefinition) -> Unit,
+    onCreateAndSwapCustomExercise: (String, MovementPattern, Boolean) -> Unit,
+) {
+    if (extendedCandidates.isNotEmpty()) {
+        HorizontalDivider()
+        Text(text = "Cross-Pattern Muscle Substitutes", style = MaterialTheme.typography.labelMedium)
+        SwapCandidateButtonList(
+            exerciseOrder = group.exerciseOrder,
+            currentPattern = group.movementPattern,
+            candidates = extendedCandidates,
+            emptyMessage = null,
+            onSelectSwap = onSelectSwap,
+        )
+    }
+    HorizontalDivider()
+    OutlinedButton(
+        onClick = onOpenFullLibrary,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = TouchTargetMinSize)
+            .testTag("swap_browse_library_${group.exerciseOrder}"),
+    ) { Text(text = "Browse & Search Full Library", style = MaterialTheme.typography.labelLarge) }
+    OutlinedButton(
+        onClick = onToggleInlineCustom,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = TouchTargetMinSize)
+            .testTag("swap_toggle_custom_${group.exerciseOrder}"),
+    ) {
+        Text(
+            text = if (showInlineCustomCreator) "Hide Custom Swap" else "+ Create Custom & Swap",
+            style = MaterialTheme.typography.labelLarge,
+        )
+    }
+    if (showInlineCustomCreator) {
+        InlineCustomSwapForm(
+            exerciseOrder = group.exerciseOrder,
+            initialPattern = group.movementPattern,
+            onSubmit = onCreateAndSwapCustomExercise,
+        )
+    }
+}
+
+/**
+ * Compact inline custom exercise creator inside [AdvancedSwapExtensionsSection] enabling athletes
+ * to name, tag, and swap directly without leaving the active card.
+ *
+ * @param exerciseOrder 0-based order of the active exercise group being replaced.
+ * @param initialPattern Default [MovementPattern] pre-selected from the swapped group.
+ * @param onSubmit Callback invoked with `(name, movementPattern, isTimedDefault)` on submit.
+ */
+@Composable
+private fun InlineCustomSwapForm(
+    exerciseOrder: Int,
+    initialPattern: MovementPattern,
+    onSubmit: (String, MovementPattern, Boolean) -> Unit,
+) {
+    var customName by rememberSaveable(exerciseOrder) { mutableStateOf("") }
+    var selectedPattern by rememberSaveable(exerciseOrder) { mutableStateOf(initialPattern) }
+    var isTimed by rememberSaveable(exerciseOrder) { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(NestedCornerRadius),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().testTag("swap_custom_form_$exerciseOrder"),
+    ) {
+        Column(modifier = Modifier.padding(InlineGap), verticalArrangement = Arrangement.spacedBy(InlineGap)) {
+            OutlinedTextField(
+                value = customName,
+                onValueChange = { customName = it },
+                label = { Text("Custom Exercise Name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("swap_custom_name_input_$exerciseOrder"),
+            )
+            InlineCustomSwapPatternStrip(
+                exerciseOrder = exerciseOrder,
+                selectedPattern = selectedPattern,
+                onSelectPattern = { selectedPattern = it },
+            )
+            InlineCustomSwapSubmitRow(
+                exerciseOrder = exerciseOrder,
+                customName = customName,
+                isTimed = isTimed,
+                onToggleTimed = { isTimed = !isTimed },
+                onSubmit = { onSubmit(customName, selectedPattern, isTimed) },
+            )
+        }
+    }
+}
+
+/**
+ * Horizontally scrollable [MovementPattern] selector chips inside [InlineCustomSwapForm].
+ *
+ * @param exerciseOrder 0-based exercise order used to scope test tags.
+ * @param selectedPattern Currently selected [MovementPattern].
+ * @param onSelectPattern Callback invoked when a pattern chip is tapped.
+ */
+@Composable
+private fun InlineCustomSwapPatternStrip(
+    exerciseOrder: Int,
+    selectedPattern: MovementPattern,
+    onSelectPattern: (MovementPattern) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(TightGap),
+    ) {
+        MovementPattern.entries.forEach { pattern ->
+            FilterChip(
+                selected = selectedPattern == pattern,
+                onClick = { onSelectPattern(pattern) },
+                label = { Text(pattern.displayLabel) },
+                modifier = Modifier.testTag("swap_custom_pattern_${exerciseOrder}_${pattern.name}"),
+            )
+        }
+    }
+}
+
+/**
+ * Timed-mode chip and `"Create & Swap"` primary submit button inside [InlineCustomSwapForm].
+ *
+ * @param exerciseOrder 0-based exercise order used to scope test tags.
+ * @param customName Current entered exercise name controlling button enablement.
+ * @param isTimed Whether the custom exercise defaults to timed intervals.
+ * @param onToggleTimed Callback toggling [isTimed].
+ * @param onSubmit Callback invoked when `"Create & Swap"` is clicked.
+ */
+@Composable
+private fun InlineCustomSwapSubmitRow(
+    exerciseOrder: Int,
+    customName: String,
+    isTimed: Boolean,
+    onToggleTimed: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(InlineGap),
+    ) {
+        FilterChip(
+            selected = isTimed,
+            onClick = onToggleTimed,
+            label = { Text(if (isTimed) "Timed (sec)" else "Reps") },
+            modifier = Modifier.testTag("swap_custom_timed_chip_$exerciseOrder"),
+        )
+        Spacer(modifier = Modifier.weight(FLEX_WEIGHT))
+        Button(
+            onClick = onSubmit,
+            enabled = customName.isNotBlank(),
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinSize)
+                .testTag("swap_custom_submit_$exerciseOrder"),
+        ) { Text(text = "Create & Swap") }
     }
 }
 

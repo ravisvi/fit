@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ravi.fit.data.ai.ApiKeyVault
 import com.ravi.fit.data.health.HealthConnectManager
 import com.ravi.fit.data.health.HealthPermissionState
+import com.ravi.fit.data.settings.GymExperienceMode
 import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.SettingsRepository
 import com.ravi.fit.data.settings.UserSettings
@@ -158,6 +159,17 @@ class SettingsViewModel(
     fun setTimerFiveSecondAudioCueEnabled(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.updateTimerFiveSecondAudioCueEnabled(enabled)
+        }
+    }
+
+    /**
+     * Persists [mode] as the active strength exercise substitution experience level.
+     *
+     * @param mode Target [GymExperienceMode] (`BEGINNER` or `ADVANCED`) selected by the user.
+     */
+    fun selectGymExperienceMode(mode: GymExperienceMode) {
+        viewModelScope.launch {
+            settingsRepository.updateGymExperienceMode(mode)
         }
     }
 

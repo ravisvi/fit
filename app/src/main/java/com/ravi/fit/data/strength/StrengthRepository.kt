@@ -342,13 +342,13 @@ class OfflineFirstStrengthRepository(
     }
 
     /**
-     * Seeds default exercises and the 4 personal workout templates idempotently when empty.
+     * Upserts the canonical Movement-Pattern Exercise Library idempotently on every launch (so newly
+     * added seed exercises backfill existing devices without touching custom `custom_...` rows),
+     * and seeds the 4 personal workout templates once when empty.
      */
     override suspend fun ensureSeeded() {
-        if (strengthDao.countExercises() == EMPTY_COUNT) {
-            val exercises = StrengthSeedCatalog.defaultExercises().map(::toExerciseEntity)
-            strengthDao.upsertExercises(exercises)
-        }
+        val exercises = StrengthSeedCatalog.defaultExercises().map(::toExerciseEntity)
+        strengthDao.upsertExercises(exercises)
         if (strengthDao.countTemplates() == EMPTY_COUNT) {
             val templates = StrengthSeedCatalog.defaultTemplates().mapIndexed(::toTemplateEntity)
             strengthDao.upsertTemplates(templates)

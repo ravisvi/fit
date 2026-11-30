@@ -56,6 +56,7 @@ import com.ravi.fit.R
 import com.ravi.fit.data.health.HealthConnectAvailability
 import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.health.HealthPermissionState
+import com.ravi.fit.data.settings.GymExperienceMode
 import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.domain.aerobic.AnalyzedRun
@@ -184,6 +185,7 @@ private const val NEXT_TEMPLATE_STEP = 1
  * @property onDismissRunCue Callback invoked with `sourceSessionId` when dismissing the active pre-run cue.
  * @property onUndoDismissRunCue Callback invoked with `sourceSessionId` when undoing a dismissed pre-run cue.
  * @property onReopenCompletedWorkout Callback invoked with `sessionId` to reopen a recently completed lift.
+ * @property onSelectGymExperienceMode Callback invoked when switching [GymExperienceMode] in Settings.
  */
 data class ShellCoachCallbacks(
     val coachUiState: CoachUiState = CoachUiState(),
@@ -203,6 +205,7 @@ data class ShellCoachCallbacks(
     val onDismissRunCue: (String) -> Unit = {},
     val onUndoDismissRunCue: (String) -> Unit = {},
     val onReopenCompletedWorkout: (String) -> Unit = {},
+    val onSelectGymExperienceMode: (GymExperienceMode) -> Unit = {},
 )
 
 /**
@@ -294,6 +297,7 @@ private fun buildShellCoachCallbacks(
     onDismissRunCue = { sessionId -> coachViewModel?.dismissRunCue(sessionId) },
     onUndoDismissRunCue = { sessionId -> coachViewModel?.undoDismissRunCue(sessionId) },
     onReopenCompletedWorkout = { sessionId -> strengthViewModel?.reopenCompletedWorkout(sessionId) },
+    onSelectGymExperienceMode = viewModel::selectGymExperienceMode,
 )
 
 /**
@@ -316,6 +320,7 @@ private fun buildStrengthLoggerCallbacks(vm: StrengthViewModel?): StrengthLogger
         onRemoveSet = vm::removeSet,
         onMoveExercise = vm::moveExercise,
         onSwapExercise = vm::swapExercise,
+        onCreateAndSwapCustomExercise = vm::createAndSwapCustomExercise,
         onAddExercise = vm::addExercise,
         onUpdateNotes = vm::updateNotes,
         onStartQuickTimer = vm::startQuickTimer,
@@ -845,7 +850,12 @@ private fun FitNavHost(
             TemplateStudioDestination(navController = navController, coachCallbacks = coachCallbacks)
         }
         composable(AppRoutes.ACTIVE_WORKOUT) {
-            ActiveWorkoutDestination(navController = navController, coachCallbacks = coachCallbacks, clockMillis = clockMillis)
+            ActiveWorkoutDestination(
+                navController = navController,
+                gymExperienceMode = uiState.settings.gymExperienceMode,
+                coachCallbacks = coachCallbacks,
+                clockMillis = clockMillis,
+            )
         }
     }
 }
@@ -1016,6 +1026,7 @@ private fun SettingsDestination(
         onClearGeminiApiKey = coachCallbacks.onClearGeminiApiKey,
         onSaveAthleteProfile = coachCallbacks.onSaveAthleteProfile,
         onSetTimerFiveSecondAudioCueEnabled = coachCallbacks.onSetTimerFiveSecondAudioCueEnabled,
+        onSelectGymExperienceMode = coachCallbacks.onSelectGymExperienceMode,
     )
 }
 
@@ -1024,12 +1035,14 @@ private fun SettingsDestination(
  * [TopLevelTab.STRENGTH] whenever `activeSession` becomes `null` (completed or discarded).
  *
  * @param navController Active [NavHostController] managing active workout entry and exit pops.
+ * @param gymExperienceMode Active [GymExperienceMode] governing exercise swap breadth.
  * @param coachCallbacks [ShellCoachCallbacks] supplying `strengthViewState` and logger callbacks.
  * @param clockMillis Clock provider returning current UTC epoch milliseconds for elapsed timer.
  */
 @Composable
 private fun ActiveWorkoutDestination(
     navController: NavHostController,
+    gymExperienceMode: GymExperienceMode,
     coachCallbacks: ShellCoachCallbacks,
     clockMillis: () -> Long,
 ) {
@@ -1058,6 +1071,7 @@ private fun ActiveWorkoutDestination(
         callbacks = wrappedCallbacks,
         onBack = { popFromActiveWorkout(navController) },
         clockMillis = clockMillis,
+        gymExperienceMode = gymExperienceMode,
     )
     if (showIncompleteFinishDialog) {
         IncompleteSetsFinishDialog(

@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.ravi.fit.data.health.HealthConnectAvailability
 import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.health.HealthPermissionState
+import com.ravi.fit.data.settings.GymExperienceMode
 import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.settings.recoveryCeilingBpm
@@ -106,6 +107,7 @@ private const val PREVIEW_HEIGHT_DP = 891
  * @param onClearGeminiApiKey Callback invoked to delete a stored on-device Gemini API key.
  * @param onSaveAthleteProfile Callback invoked to persist personal athlete profile context.
  * @param onSetTimerFiveSecondAudioCueEnabled Callback invoked to toggle the 5-second countdown audio cue.
+ * @param onSelectGymExperienceMode Callback invoked when switching [GymExperienceMode] (`BEGINNER` or `ADVANCED`).
  * @param modifier Optional [Modifier] applied to the scrollable root container.
  */
 @Composable
@@ -122,6 +124,7 @@ fun SettingsScreen(
     onClearGeminiApiKey: () -> Unit = {},
     onSaveAthleteProfile: (String) -> Unit = {},
     onSetTimerFiveSecondAudioCueEnabled: (Boolean) -> Unit = {},
+    onSelectGymExperienceMode: (GymExperienceMode) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -155,6 +158,10 @@ fun SettingsScreen(
             onSaveApiKey = onSaveGeminiApiKey,
             onClearApiKey = onClearGeminiApiKey,
             onSaveAthleteProfile = onSaveAthleteProfile,
+        )
+        GymExperienceModeSettingsCard(
+            activeMode = uiState.settings.gymExperienceMode,
+            onSelectGymExperienceMode = onSelectGymExperienceMode,
         )
         FitbitNrcChecklistCard()
     }
@@ -418,6 +425,7 @@ fun RunningStageSettingsCard(
  * @param title Descriptive stage label shown inside the button.
  * @param selected Whether this stage is currently active.
  * @param testTag Compose UI test tag assigned to the button.
+ * @param enforceMinVisualHeight Whether to enforce `48.dp` visual minimum height on the button pill.
  * @param onClick Callback invoked when this stage option is tapped.
  */
 @Composable
@@ -425,12 +433,17 @@ private fun StageSelectionButton(
     title: String,
     selected: Boolean,
     testTag: String,
+    enforceMinVisualHeight: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val buttonModifier = Modifier
+        .fillMaxWidth()
+        .let { base -> if (enforceMinVisualHeight) base.defaultMinSize(minHeight = TouchTargetMinHeight) else base }
+        .testTag(testTag)
     if (selected) {
         Button(
             onClick = onClick,
-            modifier = Modifier.fillMaxWidth().testTag(testTag),
+            modifier = buttonModifier,
         ) {
             Icon(imageVector = Icons.Default.Check, contentDescription = null)
             Spacer(modifier = Modifier.width(ControlInlineSpacing))
@@ -439,7 +452,7 @@ private fun StageSelectionButton(
     } else {
         OutlinedButton(
             onClick = onClick,
-            modifier = Modifier.fillMaxWidth().testTag(testTag),
+            modifier = buttonModifier,
         ) {
             Text(text = title)
         }
@@ -722,6 +735,59 @@ fun TimerAlertsSettingsCard(
                         .testTag("timer_five_second_audio_cue_switch"),
                 )
             }
+        }
+    }
+}
+
+/**
+ * Card allowing the athlete to toggle strength exercise substitution (`⇄ Swap`) between
+ * [GymExperienceMode.BEGINNER] (curated safe equivalents) and [GymExperienceMode.ADVANCED]
+ * (extended cross-pattern substitutes, full-library search, and custom swap creation).
+ *
+ * @param activeMode Currently persisted [GymExperienceMode].
+ * @param onSelectGymExperienceMode Callback invoked when the user chooses a mode option.
+ * @param modifier Optional [Modifier] applied to the card container.
+ */
+@Composable
+fun GymExperienceModeSettingsCard(
+    activeMode: GymExperienceMode,
+    onSelectGymExperienceMode: (GymExperienceMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("gym_experience_mode_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardContentPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            Text(text = "Strength Swap Experience", style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = if (activeMode == GymExperienceMode.BEGINNER) {
+                    "Beginner keeps ⇄ Swap focused on same-pattern movements and safe primary-muscle equivalents."
+                } else {
+                    "Advanced unlocks cross-pattern muscle substitutes, full exercise library search, and custom swaps."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            StageSelectionButton(
+                title = "Beginner (Curated Equivalents)",
+                selected = activeMode == GymExperienceMode.BEGINNER,
+                testTag = "gym_mode_beginner_button",
+                enforceMinVisualHeight = true,
+                onClick = { onSelectGymExperienceMode(GymExperienceMode.BEGINNER) },
+            )
+            StageSelectionButton(
+                title = "Advanced (Extended Swap & Custom)",
+                selected = activeMode == GymExperienceMode.ADVANCED,
+                testTag = "gym_mode_advanced_button",
+                enforceMinVisualHeight = true,
+                onClick = { onSelectGymExperienceMode(GymExperienceMode.ADVANCED) },
+            )
         }
     }
 }

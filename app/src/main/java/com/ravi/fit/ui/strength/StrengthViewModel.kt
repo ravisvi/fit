@@ -932,6 +932,28 @@ class StrengthViewModel(
     }
 
     /**
+     * Creates a custom [ExerciseDefinition] in Room and immediately swaps the exercise slot at
+     * [exerciseOrder] inside the active workout session to it.
+     *
+     * @param exerciseOrder 0-based position of the exercise group being replaced.
+     * @param name Custom exercise display name.
+     * @param movementPattern Biomechanical [MovementPattern] category.
+     * @param isTimedDefault Whether sets default to seconds rather than repetitions.
+     */
+    fun createAndSwapCustomExercise(
+        exerciseOrder: Int,
+        name: String,
+        movementPattern: MovementPattern,
+        isTimedDefault: Boolean = false,
+    ) {
+        val sessionId = uiState.value.activeSession?.sessionId ?: return
+        viewModelScope.launch {
+            val created = repository.createCustomExercise(name, movementPattern, isTimedDefault) ?: return@launch
+            repository.swapExercise(sessionId, exerciseOrder, created)
+        }
+    }
+
+    /**
      * Starts a haptics-only visual countdown timer for [durationSeconds] labeled with [label].
      *
      * @param label Short timer phase name (e.g., `"Rest Timer"`, `"45s Work"`, `"30s Jump Rope"`).
