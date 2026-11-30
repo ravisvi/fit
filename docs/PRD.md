@@ -1,7 +1,7 @@
 # Product Requirements Document (PRD) — SimplyFit (`sf`) Personal Hybrid Fitness Coach (`:app` Pixel Phone)
 
-> **Status:** In Progress (`V0-01` through `V0-08` Shipped; Renamed to **SimplyFit (`sf`)**, `applicationId = "com.ravi.simplyfit"`)  
-> **Target Hardware:** Google Pixel 11 Pro (App Host) + Pixel Watch 3 (Fitbit Native Run Sensor)  
+> **Status:** `v0` (`V0-01`–`V0-08`) Shipped; Active **`v0.5`** Iteration (Renamed to **SimplyFit (`sf`)**, `applicationId = "com.ravi.simplyfit"`)  
+> **Target Hardware:** Google Pixel 11 Pro (App Host) + Pixel Watch 3 (Fitbit Native Run Sensor + `v0.5` Strength-Only Live HR Companion)  
 > **Dev Environment:** Apple Silicon MacBook Air (macOS), Android Studio, `adb`
 
 ---
@@ -53,7 +53,8 @@ This is a single-module, local-first Android fitness coach (`:app`, `com.ravi.fi
 | **Health Data** | Android Health Connect SDK (`androidx.health.connect:connect-client`) — Read `ExerciseSessionRecord`, `HeartRateRecord`, `SpeedRecord`, `DistanceRecord`, `StepsCadenceRecord`, `ElevationGainedRecord`; Write Strength `ExerciseSessionRecord` | `v0` |
 | **AI Coach** | Google Gemini REST API (`HttpsURLConnection` + `org.json`) + `AndroidKeyStore` (`AES-256-GCM`) key vault | `v0` |
 | **Persistence** | Room Database (`version = 5` with explicit non-destructive migrations: run annotations, coach chat threads, strength templates/sessions/sets, template archiving, `targetRir` separation, and closed-loop `coaching_cues`) + Jetpack DataStore | `v0` |
-| **Timers & Alerts** | `VibrationEffect` + visual timers (**strictly zero Android audio focus**) | `v0` |
+| **Timers & Alerts** | `VibrationEffect` + visual timers + opt-in non-focus-stealing 5s countdown audio cue (`USAGE_ASSISTANCE_SONIFICATION`, strictly zero `requestAudioFocus`) | `v0` / `v0.5` |
+| **Wear Companion (Strength-Only HR)** | Lightweight `:wear` module (`MeasureClient` + Wear Data Layer) streaming live Pixel Watch 3 HR to `:app` `ActiveStrengthScreen` top bar during Strength workouts only (never touching running) | `v0.5` |
 | **Future Cloud / Export (`v1+`)** | Optional Firebase Auth/Firestore cloud backup, Strava/FIT export, Google Sheets sync | `v1+` (Locked) |
 
 ---
@@ -94,7 +95,17 @@ This is a single-module, local-first Android fitness coach (`:app`, `com.ravi.fi
 
 ---
 
-## 4. Post-`v0` Roadmap (`v1.0 → v2.0` — Phases 9–12, Locked Until `v0` Complete)
+## 3.5 Active `v0.5` Iteration — Gym-Floor Polish, Feedback Loop & Strength-Only Live Watch HR
+
+- [ ] **Global In-App Feedback & Bug Reporter (`#19`, P1):** Accessible from any screen to file a GitHub Issue with user notes, sanitized diagnostic logs, and opt-in screenshot upload (PAT encrypted via `AndroidKeyStore`).
+- [ ] **Active Strength Finish & Recovery Flow (`#20`, `#21`):** Modal Finish dialog with clear `"Finish & Keep Original Template"` vs. `"Finish & Update Template"` labels, incomplete-sets warning, and ability to reopen/resume a recently completed workout without duplicating Health Connect records.
+- [ ] **Extended Exercise Substitution & Beginner / Advanced Gym Modes (`#22`):** Curated muscle-group swaps (e.g., Dips → Triceps Extension) in Beginner mode, plus an Advanced-mode extended substitute panel unlocking cross-pattern search and custom exercise creation in Swap.
+- [ ] **Opt-In 5-Second Countdown Audio Cue (`#23`):** Settings-configurable 5-second warning sound for rest & circuit timers mixed strictly without requesting audio focus (music/podcasts/NRC never pause or duck).
+- [ ] **Strength-Only Live Watch Heart Rate (`#24`):** Lightweight `:wear` companion (`MeasureClient` + Wear Data Layer) streaming live Pixel Watch 3 HR to the `ActiveStrengthScreen` top bar during Strength/Circuit sessions only—leaving Fitbit / Google Health run tracking completely untouched.
+
+---
+
+## 4. Post-`v0.5` Roadmap (`v1.0 → v2.0` — Phases 9–12, Locked Until `v0.5` Complete)
 
 ### Phase 9 — `v1.0`: Visual Analytics & Hypertrophy Volume Landmarks
 - **Vico Compose Longitudinal Charts:** Multi-month trendlines for Zone 2 Pace / Efficiency Factor (`Speed ÷ HR`), Weekly Zone 2 Minutes, Epley 1RM curves per movement, and Cardiac Drift trends.

@@ -152,6 +152,17 @@ class SettingsViewModel(
     }
 
     /**
+     * Persists whether the opt-in 5-second timer countdown audio cue is enabled.
+     *
+     * @param enabled `true` to enable the non-focus-stealing 5-second countdown cue.
+     */
+    fun setTimerFiveSecondAudioCueEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateTimerFiveSecondAudioCueEnabled(enabled)
+        }
+    }
+
+    /**
      * Persists [mode] as the active strength exercise substitution experience level.
      *
      * @param mode Target [GymExperienceMode] (`BEGINNER` or `ADVANCED`) selected by the user.

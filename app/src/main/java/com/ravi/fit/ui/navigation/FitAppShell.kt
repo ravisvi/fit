@@ -176,6 +176,7 @@ private const val NEXT_TEMPLATE_STEP = 1
  * @property onSaveGeminiApiKey Callback invoked to encrypt and save a Gemini API key in Settings.
  * @property onClearGeminiApiKey Callback invoked to delete a stored on-device Gemini API key.
  * @property onSaveAthleteProfile Callback invoked to persist personal athlete profile context.
+ * @property onSetTimerFiveSecondAudioCueEnabled Callback invoked to toggle the 5-second timer audio cue.
  * @property strengthViewState Reactive [StrengthHubViewState] driving templates, active lift, and history.
  * @property strengthCallbacks [StrengthLoggerCallbacks] forwarding set, swap, timer, tailor, and finish actions.
  * @property onAcceptProposedRunFocus Callback invoked when the athlete confirms a proposed pre-run focus update.
@@ -195,6 +196,7 @@ data class ShellCoachCallbacks(
     val onSaveGeminiApiKey: (String) -> Unit = {},
     val onClearGeminiApiKey: () -> Unit = {},
     val onSaveAthleteProfile: (String) -> Unit = {},
+    val onSetTimerFiveSecondAudioCueEnabled: (Boolean) -> Unit = {},
     val strengthViewState: StrengthHubViewState = StrengthHubViewState(),
     val strengthCallbacks: StrengthLoggerCallbacks = StrengthLoggerCallbacks(),
     val onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit = {},
@@ -217,6 +219,7 @@ data class ShellCoachCallbacks(
  * @param strengthViewModel Optional [StrengthViewModel] driving the Phase 5 Strength & Circuit logger.
  * @param onLaunchNrc Callback invoked when the user triggers a 1-tap Nike Run Club launch.
  * @param onShareText Callback invoked when sharing a workout brief to the Google Gemini app.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds for readiness and elapsed timers.
  * @param modifier Optional [Modifier] applied to the application shell.
  */
 @Composable
@@ -228,6 +231,7 @@ fun FitApp(
     strengthViewModel: StrengthViewModel? = null,
     onLaunchNrc: () -> Unit = {},
     onShareText: (String) -> Unit = {},
+    clockMillis: () -> Long = System::currentTimeMillis,
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -253,6 +257,7 @@ fun FitApp(
         onSyncRuns = { runsViewModel?.syncRuns() },
         onSaveRunAnnotation = { id, tag, notes -> runsViewModel?.saveRunAnnotation(id, tag, notes) },
         coachCallbacks = coachCallbacks,
+        clockMillis = clockMillis,
         modifier = modifier,
     )
 }
@@ -283,6 +288,7 @@ private fun buildShellCoachCallbacks(
     onSaveGeminiApiKey = viewModel::saveGeminiApiKey,
     onClearGeminiApiKey = viewModel::clearGeminiApiKey,
     onSaveAthleteProfile = viewModel::saveAthleteProfile,
+    onSetTimerFiveSecondAudioCueEnabled = viewModel::setTimerFiveSecondAudioCueEnabled,
     strengthViewState = strengthViewState,
     strengthCallbacks = buildStrengthLoggerCallbacks(strengthViewModel),
     onAcceptProposedRunFocus = { cue -> coachViewModel?.acceptProposedRunFocus(cue) },
@@ -440,6 +446,7 @@ private fun observeRunsUiState(runsViewModel: RunsViewModel?): RunsUiState {
  * @param onSyncRuns Callback invoked when manually syncing Health Connect runs.
  * @param onSaveRunAnnotation Callback invoked with `(sessionId, runTag, notes)` from Run Detail.
  * @param coachCallbacks Optional [ShellCoachCallbacks] wiring Cloud Gemini AI Coach state and actions.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds for readiness and elapsed timers.
  * @param modifier Optional [Modifier] applied to the [Scaffold].
  * @param navController [NavHostController] managing tab and detail navigation state.
  */
@@ -457,6 +464,7 @@ fun FitAppShell(
     onSyncRuns: () -> Unit = {},
     onSaveRunAnnotation: (String, RunTag, String) -> Unit = { _, _, _ -> },
     coachCallbacks: ShellCoachCallbacks = ShellCoachCallbacks(),
+    clockMillis: () -> Long = System::currentTimeMillis,
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController(),
 ) {
@@ -511,6 +519,7 @@ fun FitAppShell(
             onSyncRuns = onSyncRuns,
             onSaveRunAnnotation = onSaveRunAnnotation,
             coachCallbacks = shellCoachCallbacks,
+            clockMillis = clockMillis,
             onWorkoutFinishedSnackbar = { finishedId ->
                 coroutineScope.launch {
                     val result = snackbarHostState.showSnackbar(
@@ -546,6 +555,7 @@ fun FitAppShell(
  * @param onSyncRuns Callback invoked when manually syncing Health Connect runs.
  * @param onSaveRunAnnotation Callback invoked with `(sessionId, runTag, notes)` from Run Detail.
  * @param coachCallbacks [ShellCoachCallbacks] wiring Cloud Gemini AI Coach state and actions.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds.
  * @param onWorkoutFinishedSnackbar Callback displaying the post-finish `"Undo"` snackbar for `sessionId`.
  * @param onDismissWorkoutSnackbar Callback dismissing any visible workout snackbar when resuming.
  */
@@ -566,6 +576,7 @@ private fun FitShellBody(
     onSyncRuns: () -> Unit,
     onSaveRunAnnotation: (String, RunTag, String) -> Unit,
     coachCallbacks: ShellCoachCallbacks,
+    clockMillis: () -> Long,
     onWorkoutFinishedSnackbar: (String) -> Unit,
     onDismissWorkoutSnackbar: () -> Unit,
 ) {
@@ -594,6 +605,7 @@ private fun FitShellBody(
             onSyncRuns = onSyncRuns,
             onSaveRunAnnotation = onSaveRunAnnotation,
             coachCallbacks = coachCallbacks,
+            clockMillis = clockMillis,
             onWorkoutFinishedSnackbar = onWorkoutFinishedSnackbar,
             onDismissWorkoutSnackbar = onDismissWorkoutSnackbar,
             modifier = Modifier.weight(CONTENT_FILL_WEIGHT),
@@ -753,6 +765,7 @@ private fun resolveBannerActionLabel(healthPermissions: HealthPermissionState): 
  * @param onSyncRuns Callback invoked to trigger Health Connect run sync.
  * @param onSaveRunAnnotation Callback invoked to persist a run tag and qualitative notes.
  * @param coachCallbacks [ShellCoachCallbacks] wiring Cloud Gemini AI Coach state and actions.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds.
  * @param onWorkoutFinishedSnackbar Callback displaying the post-finish `"Undo"` snackbar for `sessionId`.
  * @param onDismissWorkoutSnackbar Callback dismissing any visible workout snackbar when resuming.
  * @param modifier [Modifier] applied to the [NavHost].
@@ -772,6 +785,7 @@ private fun FitNavHost(
     onSyncRuns: () -> Unit,
     onSaveRunAnnotation: (String, RunTag, String) -> Unit,
     coachCallbacks: ShellCoachCallbacks,
+    clockMillis: () -> Long,
     onWorkoutFinishedSnackbar: (String) -> Unit,
     onDismissWorkoutSnackbar: () -> Unit,
     modifier: Modifier = Modifier,
@@ -806,10 +820,10 @@ private fun FitNavHost(
 
     NavHost(navController = navController, startDestination = TopLevelTab.TODAY.route, modifier = modifier) {
         composable(TopLevelTab.TODAY.route) {
-            TodayDestination(navController, uiState.settings, runsUiState, coachCallbacks, onLaunchNrc, onSyncRuns)
+            TodayDestination(navController, uiState.settings, runsUiState, coachCallbacks, onLaunchNrc, onSyncRuns, clockMillis)
         }
         composable(TopLevelTab.RUNS.route) {
-            RunsDestination(navController, uiState, runsUiState, coachCallbacks, onSelectRunningStage, onHealthConnectAction, onLaunchNrc, onSyncRuns)
+            RunsDestination(navController, uiState, runsUiState, coachCallbacks, onSelectRunningStage, onHealthConnectAction, onLaunchNrc, onSyncRuns, clockMillis)
         }
         composable(TopLevelTab.STRENGTH.route) {
             StrengthDestination(navController, uiState.settings, coachCallbacks)
@@ -840,6 +854,7 @@ private fun FitNavHost(
                 navController = navController,
                 gymExperienceMode = uiState.settings.gymExperienceMode,
                 coachCallbacks = coachCallbacks,
+                clockMillis = clockMillis,
             )
         }
     }
@@ -1010,6 +1025,7 @@ private fun SettingsDestination(
         onSaveGeminiApiKey = coachCallbacks.onSaveGeminiApiKey,
         onClearGeminiApiKey = coachCallbacks.onClearGeminiApiKey,
         onSaveAthleteProfile = coachCallbacks.onSaveAthleteProfile,
+        onSetTimerFiveSecondAudioCueEnabled = coachCallbacks.onSetTimerFiveSecondAudioCueEnabled,
         onSelectGymExperienceMode = coachCallbacks.onSelectGymExperienceMode,
     )
 }
@@ -1021,12 +1037,14 @@ private fun SettingsDestination(
  * @param navController Active [NavHostController] managing active workout entry and exit pops.
  * @param gymExperienceMode Active [GymExperienceMode] governing exercise swap breadth.
  * @param coachCallbacks [ShellCoachCallbacks] supplying `strengthViewState` and logger callbacks.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds for elapsed timer.
  */
 @Composable
 private fun ActiveWorkoutDestination(
     navController: NavHostController,
     gymExperienceMode: GymExperienceMode,
     coachCallbacks: ShellCoachCallbacks,
+    clockMillis: () -> Long,
 ) {
     val strengthState = coachCallbacks.strengthViewState
     val activeSession = strengthState.activeSession
@@ -1052,6 +1070,7 @@ private fun ActiveWorkoutDestination(
         viewState = strengthState,
         callbacks = wrappedCallbacks,
         onBack = { popFromActiveWorkout(navController) },
+        clockMillis = clockMillis,
         gymExperienceMode = gymExperienceMode,
     )
     if (showIncompleteFinishDialog) {
@@ -1167,6 +1186,7 @@ private fun TemplateStudioDestination(
  * @param coachCallbacks [ShellCoachCallbacks] providing Strength templates, completed lifts, and start action.
  * @param onLaunchNrc Callback invoked when launching Nike Run Club.
  * @param onSyncRuns Callback invoked when pulling to refresh runs on Today.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds.
  */
 @Composable
 private fun TodayDestination(
@@ -1176,18 +1196,21 @@ private fun TodayDestination(
     coachCallbacks: ShellCoachCallbacks,
     onLaunchNrc: () -> Unit,
     onSyncRuns: () -> Unit,
+    clockMillis: () -> Long,
 ) {
     val strengthState = coachCallbacks.strengthViewState
     val hybridSummary = evaluateTodayHybridSummary(
         runsUiState = runsUiState,
         completedSessions = strengthState.completedSessions,
         settings = settings,
+        clockMillis = clockMillis,
     )
     val preRunBriefing = resolveShellPreRunBriefing(
         settings = settings,
         runsUiState = runsUiState,
         coachUiState = coachCallbacks.coachUiState,
         fatigueWarning = hybridSummary.fatigueWarning,
+        clockMillis = clockMillis,
     )
     val nextRecommendedTemplate = resolveNextRecommendedTemplate(
         templates = strengthState.templates,
@@ -1234,16 +1257,18 @@ private fun TodayDestination(
  * @param runsUiState Current [RunsUiState] containing analyzed runs and weekly run count.
  * @param completedSessions Completed Room strength sessions newest first.
  * @param settings Active [UserSettings] supplying weekly goal and Zone 2 BPM bounds.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds.
  */
 private fun evaluateTodayHybridSummary(
     runsUiState: RunsUiState,
     completedSessions: List<CompletedStrengthWorkoutSummary>,
     settings: UserSettings,
+    clockMillis: () -> Long = System::currentTimeMillis,
 ): HybridTodaySummary {
     val latestRunTimestamp = runsUiState.analyzedRuns.maxOfOrNull { run -> run.startTimeEpochMillis } ?: NO_WORKOUT_TIMESTAMP_MILLIS
     val latestStrengthTimestamp = completedSessions.maxOfOrNull { session -> session.completedAtEpochMillis } ?: NO_WORKOUT_TIMESTAMP_MILLIS
     val latestWorkoutTimestamp = maxOf(latestRunTimestamp, latestStrengthTimestamp)
-    val referenceMillis = maxOf(System.currentTimeMillis(), latestWorkoutTimestamp)
+    val referenceMillis = maxOf(clockMillis(), latestWorkoutTimestamp)
     val evaluated = HybridReadinessAnalyzer.evaluate(
         runs = runsUiState.analyzedRuns,
         completedStrengthSessions = completedSessions,
@@ -1288,6 +1313,7 @@ private fun resolveNextRecommendedTemplate(
  * @param onHealthConnectAction Callback invoked from the Health Connect readiness CTA.
  * @param onLaunchNrc Callback invoked when launching Nike Run Club.
  * @param onSyncRuns Callback invoked when tapping `"Sync"`.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds.
  */
 @Composable
 private fun RunsDestination(
@@ -1299,17 +1325,20 @@ private fun RunsDestination(
     onHealthConnectAction: () -> Unit,
     onLaunchNrc: () -> Unit,
     onSyncRuns: () -> Unit,
+    clockMillis: () -> Long,
 ) {
     val hybridSummary = evaluateTodayHybridSummary(
         runsUiState = runsUiState,
         completedSessions = coachCallbacks.strengthViewState.completedSessions,
         settings = uiState.settings,
+        clockMillis = clockMillis,
     )
     val preRunBriefing = resolveShellPreRunBriefing(
         settings = uiState.settings,
         runsUiState = runsUiState,
         coachUiState = coachCallbacks.coachUiState,
         fatigueWarning = hybridSummary.fatigueWarning,
+        clockMillis = clockMillis,
     )
     RunsScreen(
         settings = uiState.settings,
@@ -1333,16 +1362,18 @@ private fun RunsDestination(
  * @param runsUiState Current [RunsUiState] supplying analyzed runs.
  * @param coachUiState Current [CoachUiState] supplying Coach cues, dismissal state, and body notes.
  * @param fatigueWarning Optional active [LowerBodyFatigueWarning] from recent heavy lower-body lifts.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds.
  */
 private fun resolveShellPreRunBriefing(
     settings: UserSettings,
     runsUiState: RunsUiState,
     coachUiState: CoachUiState,
     fatigueWarning: LowerBodyFatigueWarning?,
+    clockMillis: () -> Long = System::currentTimeMillis,
 ): PreRunBriefing {
     val latestRunTimestamp = runsUiState.analyzedRuns.maxOfOrNull { run -> run.startTimeEpochMillis }
         ?: NO_WORKOUT_TIMESTAMP_MILLIS
-    val referenceMillis = maxOf(System.currentTimeMillis(), latestRunTimestamp)
+    val referenceMillis = maxOf(clockMillis(), latestRunTimestamp)
     val autoCue = NextRunFocusEngine.buildAutoCue(
         runs = runsUiState.analyzedRuns,
         zone2FloorBpm = settings.zone2FloorBpm,
