@@ -101,6 +101,7 @@ class MainActivity : ComponentActivity() {
                 apiKeyVault = appContainer.apiKeyVault,
                 heartRateSource = appContainer.strengthHeartRateSource,
                 healthConnectStrengthGateway = appContainer.healthConnectStrengthGateway,
+                companionGateway = appContainer.strengthCompanionGateway,
             ),
         )
         FitTheme {
