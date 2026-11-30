@@ -119,6 +119,7 @@ private const val PREVIEW_HEIGHT_DP = 891
  * @param viewState Parent [StrengthHubViewState] supplying rest timer, circuit player, library, and finish prompt.
  * @param callbacks [StrengthLoggerCallbacks] dispatching set, timer, circuit, tailor, and finish actions.
  * @param onBack Callback minimizing the workout back to the Strength Hub without discarding it.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds for elapsed time display.
  * @param modifier Optional [Modifier] applied to the full-screen root container.
  */
 @Composable
@@ -127,9 +128,13 @@ fun ActiveStrengthScreen(
     viewState: StrengthHubViewState,
     callbacks: StrengthLoggerCallbacks,
     onBack: () -> Unit,
+    clockMillis: () -> Long = System::currentTimeMillis,
     modifier: Modifier = Modifier,
 ) {
-    val elapsedSeconds = rememberElapsedWorkoutSeconds(startedAtEpochMillis = session.startedAtEpochMillis)
+    val elapsedSeconds = rememberElapsedWorkoutSeconds(
+        startedAtEpochMillis = session.startedAtEpochMillis,
+        clockMillis = clockMillis,
+    )
     val anySetCompleted = session.exerciseGroups.any { group ->
         group.sets.any { set -> set.isCompleted }
     }
@@ -415,14 +420,18 @@ private fun ElapsedTimeBadge(elapsedSeconds: Long) {
  * Tracks live elapsed workout seconds from [startedAtEpochMillis] on a 1-second Compose ticker.
  *
  * @param startedAtEpochMillis UTC epoch timestamp when the workout began.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds.
  * @return Non-negative elapsed workout duration in whole seconds.
  */
 @Composable
-private fun rememberElapsedWorkoutSeconds(startedAtEpochMillis: Long): Long {
-    var nowMillis by remember(startedAtEpochMillis) { mutableLongStateOf(System.currentTimeMillis()) }
+private fun rememberElapsedWorkoutSeconds(
+    startedAtEpochMillis: Long,
+    clockMillis: () -> Long = System::currentTimeMillis,
+): Long {
+    var nowMillis by remember(startedAtEpochMillis) { mutableLongStateOf(clockMillis()) }
     LaunchedEffect(startedAtEpochMillis) {
         while (true) {
-            nowMillis = System.currentTimeMillis()
+            nowMillis = clockMillis()
             delay(TICK_DELAY_MILLIS)
         }
     }

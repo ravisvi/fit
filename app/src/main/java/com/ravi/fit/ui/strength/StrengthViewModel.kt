@@ -70,6 +70,7 @@ import kotlinx.coroutines.launch
  * @property settingsRepository Optional [SettingsRepository] supplying Gemini model and athlete profile settings.
  * @property apiKeyVault Optional [ApiKeyVault] checking whether a Gemini API key is configured before refining.
  * @property monotonicClockMillis Monotonic elapsed-millisecond clock anchoring wall-clock rest and circuit timers.
+ * @property clockMillis Wall-clock provider returning current UTC epoch milliseconds for continuity and tailoring.
  */
 class StrengthViewModel(
     private val repository: StrengthRepository,
@@ -79,6 +80,7 @@ class StrengthViewModel(
     private val settingsRepository: SettingsRepository? = null,
     private val apiKeyVault: ApiKeyVault? = null,
     private val monotonicClockMillis: () -> Long = { SystemClock.elapsedRealtime() },
+    private val clockMillis: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
     private val restTimerFlow = MutableStateFlow(RestTimerState())
@@ -215,7 +217,7 @@ class StrengthViewModel(
         val template = (snapshot.templates + snapshot.archivedTemplates)
             .firstOrNull { candidate -> candidate.templateId == templateId } ?: return
         tailorRefineJob?.cancel()
-        val nowMillis = System.currentTimeMillis()
+        val nowMillis = clockMillis()
         val cueContext = resolveTemplateCueContext(template, latestCoachingCues, nowMillis)
         val exerciseLibrary = snapshot.exercises.ifEmpty { StrengthSeedCatalog.defaultExercises() }
         val baselineVariants = StrengthContinuityEngine.buildAllTailoredVariants(
@@ -1204,7 +1206,7 @@ class StrengthViewModel(
         }
         val cached = exactKey?.let(variants::get)
         if (cached != null) return cached
-        val nowMillis = System.currentTimeMillis()
+        val nowMillis = clockMillis()
         val cueContext = resolveTemplateCueContext(template, latestCoachingCues, nowMillis)
         val exerciseLibrary = uiState.value.exercises.ifEmpty { StrengthSeedCatalog.defaultExercises() }
         return StrengthContinuityEngine.buildTailoredPlan(
@@ -1333,7 +1335,7 @@ class StrengthViewModel(
         completedSessions: List<CompletedStrengthWorkoutSummary>,
         cues: List<CoachingCueEntity>,
     ): Map<String, TemplateContinuityStatus> {
-        val nowMillis = System.currentTimeMillis()
+        val nowMillis = clockMillis()
         val bodyNote = decodeActiveBodyNote(cues, nowMillis)
         val focusCues = decodeStrengthFocusCues(cues)
         val acceptedSwaps = decodeAcceptedStrengthSwaps(cues, nowMillis)

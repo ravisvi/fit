@@ -150,7 +150,7 @@ class Phase6StudioAndHybridGuardrailUiTest {
      */
     @Test
     fun hybridToday_rendersRingStreakGuardrailAboveNrc_andStartsNextLiftLight() {
-        val nowMillis = System.currentTimeMillis()
+        val nowMillis = FIXED_WEDNESDAY_NOW_MILLIS
         val rawRuns = buildCurrentAndPriorWeeksRuns(nowMillis = nowMillis)
         val fixture = createPhase6Fixture(rawRuns = rawRuns, initialClockMillis = nowMillis)
         seedCompletedHeavySquatSession(fixture = fixture, nowMillis = nowMillis)
@@ -444,7 +444,12 @@ class Phase6StudioAndHybridGuardrailUiTest {
             store,
             viewModelFactory {
                 initializer {
-                    StrengthViewModel(strengthRepo, HapticCueEmitter {}, tickDelayMillis = MANUAL_TICK_DISABLED)
+                    StrengthViewModel(
+                        repository = strengthRepo,
+                        hapticCueEmitter = HapticCueEmitter {},
+                        tickDelayMillis = MANUAL_TICK_DISABLED,
+                        clockMillis = { fixtureClock.nowMillis },
+                    )
                 }
             },
         )[StrengthViewModel::class.java]
@@ -487,6 +492,7 @@ class Phase6StudioAndHybridGuardrailUiTest {
                     onRequestHealthPermissions = {},
                     runsViewModel = fixture.runsViewModel,
                     strengthViewModel = fixture.strengthViewModel,
+                    clockMillis = { fixture.clockMillis },
                 )
             }
         }
@@ -772,6 +778,7 @@ class Phase6StudioAndHybridGuardrailUiTest {
         private const val MANUAL_TICK_DISABLED: Long = 0L
         private const val AWAIT_TIMEOUT_MILLIS: Long = 6_000L
         private const val AWAIT_POLL_MILLIS: Long = 15L
+        private val FIXED_WEDNESDAY_NOW_MILLIS: Long = Instant.parse("2026-11-25T16:00:00Z").toEpochMilli()
 
         private const val ONE_MINUTE_MILLIS: Long = 60_000L
         private const val TEN_MINUTES_MILLIS: Long = 600_000L
