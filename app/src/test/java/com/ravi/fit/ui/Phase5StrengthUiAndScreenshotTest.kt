@@ -10,10 +10,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.printToString
@@ -77,6 +77,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 /**
  * End-to-end Robolectric + Compose UI regression, semantics, and deterministic Pixel (`411dp × 891dp`,
@@ -260,13 +261,11 @@ class Phase5StrengthUiAndScreenshotTest {
         fixture.advanceClock(WORKOUT_DURATION_MILLIS)
         composeRule.onNodeWithTag("finish_strength_workout_button").performScrollTo().performClick()
         awaitCondition { fixture.strengthViewModel.uiState.value.showFinishTemplatePrompt }
-        composeRule.onNodeWithTag("finish_template_choice_prompt").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("finish_template_choice_prompt").assertIsDisplayed()
         composeRule.onNodeWithTag("finish_keep_template_button")
-            .performScrollTo()
             .assertIsDisplayed()
             .assertTextEquals(KEEP_ORIGINAL_TEMPLATE_LABEL)
         composeRule.onNodeWithTag("finish_update_template_button")
-            .performScrollTo()
             .assertIsDisplayed()
             .assertTextEquals(UPDATE_TEMPLATE_LABEL)
         capturePixelScreenshot(SHOT_03_FINISH_TEMPLATE_PROMPT_LIGHT)
@@ -279,7 +278,7 @@ class Phase5StrengthUiAndScreenshotTest {
      * @param fixture Active [Phase5UiFixture] holding Strength and Coach ViewModels.
      */
     private fun confirmUpdateTemplateVerifyHistoryAndStrengthCoachLight(fixture: Phase5UiFixture) {
-        composeRule.onNodeWithTag("finish_update_template_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("finish_update_template_button").performClick()
         awaitCondition {
             val state = fixture.strengthViewModel.uiState.value
             val squatTemplate = state.templates.firstOrNull { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT }
@@ -605,7 +604,26 @@ class Phase5StrengthUiAndScreenshotTest {
         assertTrue("Expected non-zero hostView height for $pngFileName", view.height > ZERO_INT)
 
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(bitmap))
+        val canvas = Canvas(bitmap)
+        view.draw(canvas)
+        ShadowDialog.getLatestDialog()?.takeIf { dialog -> dialog.isShowing }?.window?.decorView?.let { dialogView ->
+            dialogView.measure(
+                View.MeasureSpec.makeMeasureSpec(view.width, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(view.height, View.MeasureSpec.AT_MOST),
+            )
+            val dialogWidth = dialogView.measuredWidth.coerceAtLeast(SINGLE_COUNT)
+            val dialogHeight = dialogView.measuredHeight.coerceAtLeast(SINGLE_COUNT)
+            dialogView.layout(ZERO_INT, ZERO_INT, dialogWidth, dialogHeight)
+            if (dialogWidth < view.width || dialogHeight < view.height) {
+                canvas.drawColor(DIALOG_SCRIM_ARGB)
+            }
+            val offsetX = ((view.width - dialogWidth) / 2f).coerceAtLeast(0f)
+            val offsetY = ((view.height - dialogHeight) / 2f).coerceAtLeast(0f)
+            canvas.save()
+            canvas.translate(offsetX, offsetY)
+            dialogView.draw(canvas)
+            canvas.restore()
+        }
         assertNonBlankRenderedBitmap(bitmap = bitmap, pngFileName = pngFileName)
 
         val reportDir = File(SCREENSHOT_REPORT_DIR_PATH).apply { mkdirs() }
@@ -615,7 +633,11 @@ class Phase5StrengthUiAndScreenshotTest {
         }
         assertTrue("Expected non-empty PNG output for $pngFileName", pngFile.isFile && pngFile.length() > ZERO_LONG)
         val semanticsFile = File(reportDir, pngFileName.removeSuffix(PNG_SUFFIX) + SEMANTICS_SUFFIX)
-        semanticsFile.writeText(composeRule.onRoot().printToString())
+        val roots = composeRule.onAllNodes(isRoot()).fetchSemanticsNodes()
+        val semanticsDump = List(roots.size) { index ->
+            composeRule.onAllNodes(isRoot())[index].printToString()
+        }.joinToString(separator = "\n--- ROOT ---\n")
+        semanticsFile.writeText(semanticsDump)
     }
 
     /**
@@ -907,6 +929,7 @@ class Phase5StrengthUiAndScreenshotTest {
         private const val PNG_SUFFIX = ".png"
         private const val SEMANTICS_SUFFIX = ".semantics.txt"
         private const val FULL_PNG_QUALITY = 100
+        private const val DIALOG_SCRIM_ARGB = 0x52000000
         private const val PIXEL_GRID_SAMPLES = 24
         private const val MIN_DISTINCT_COLORS = 2
         private const val ZERO_INT = 0
@@ -945,8 +968,8 @@ class Phase5StrengthUiAndScreenshotTest {
         private const val TITLE_HOME_CIRCUIT = "Home Full Body (Timed Circuit)"
         private const val START_WORKOUT_LABEL = "Start Workout"
         private const val EARLY_RIR_ZERO_SNIPPET = "RIR 0 hit early"
-        private const val KEEP_ORIGINAL_TEMPLATE_LABEL = "Keep Original Template"
-        private const val UPDATE_TEMPLATE_LABEL = "Update Template"
+        private const val KEEP_ORIGINAL_TEMPLATE_LABEL = "Finish & Keep Original Template"
+        private const val UPDATE_TEMPLATE_LABEL = "Finish & Update Template"
         private const val ACTIVE_IN_COACH_LABEL = "Active in AI Coach ✓"
         private const val ZERO_AUDIO_FOCUS_SUBTITLE = "Haptics-Only Timer • Zero Audio Focus"
 

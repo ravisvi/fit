@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -27,6 +28,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,6 +99,9 @@ private val FocusPillCornerRadius = 10.dp
 /** Extra horizontal separation between `"✨ Tailor"` and `"Finish"` to prevent mis-taps. */
 private val TailorFinishExtraSpacing = 4.dp
 
+/** Vertical spacing between explanatory copy and buttons inside [FinishTemplateChoiceDialog]. */
+private val FinishDialogSpacing = 12.dp
+
 private const val FULL_WEIGHT = 1f
 private const val SINGLE_LINE = 1
 private const val MILLIS_PER_SECOND = 1_000L
@@ -142,6 +147,7 @@ fun ActiveStrengthScreen(
                 elapsedSeconds = elapsedSeconds,
                 focusBadge = session.sessionFocusBadge,
                 showCollapsedFocusBadge = anySetCompleted,
+                finishButtonEnabled = !viewState.showFinishTemplatePrompt,
                 onBack = onBack,
                 onOpenTailor = { callbacks.onOpenTailorSheet(session.sourceTemplateId, true) },
                 onFinish = callbacks.onRequestFinish,
@@ -199,6 +205,70 @@ fun ActiveStrengthScreen(
             onStartRawTemplate = callbacks.onStartRawTemplate,
         )
     }
+
+    if (viewState.showFinishTemplatePrompt) {
+        FinishTemplateChoiceDialog(callbacks = callbacks)
+    }
+}
+
+/**
+ * Modal confirmation dialog hosted at the screen level when structural mid-workout changes exist,
+ * ensuring tapping sticky or bottom `"Finish"` always presents clear completion choices regardless
+ * of scroll offset.
+ *
+ * @param callbacks [StrengthLoggerCallbacks] dispatching Keep Original, Update Template, or Keep Lifting.
+ */
+@Composable
+private fun FinishTemplateChoiceDialog(
+    callbacks: StrengthLoggerCallbacks,
+) {
+    AlertDialog(
+        onDismissRequest = callbacks.onDismissFinishPrompt,
+        title = { Text(text = "Finish Workout?") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(FinishDialogSpacing),
+            ) {
+                Text(
+                    text = "You adapted exercises or sets during this workout. Save changes to your master template?",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Button(
+                    onClick = callbacks.onConfirmFinishKeepTemplate,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = TouchTargetMinSize)
+                        .testTag("finish_keep_template_button"),
+                ) {
+                    Text(text = "Finish & Keep Original Template")
+                }
+                OutlinedButton(
+                    onClick = callbacks.onConfirmFinishUpdateTemplate,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = TouchTargetMinSize)
+                        .testTag("finish_update_template_button"),
+                ) {
+                    Text(text = "Finish & Update Template")
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                onClick = callbacks.onDismissFinishPrompt,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinSize)
+                    .testTag("finish_dismiss_prompt_button"),
+            ) {
+                Text(text = "Keep Lifting")
+            }
+        },
+        modifier = Modifier.testTag("finish_template_choice_prompt"),
+    )
 }
 
 /**
@@ -209,6 +279,7 @@ fun ActiveStrengthScreen(
  * @param elapsedSeconds Live elapsed duration in whole seconds.
  * @param focusBadge Optional focus badge text displayed once a set is completed.
  * @param showCollapsedFocusBadge `true` once Set 1 is completed and the inline focus card collapses.
+ * @param finishButtonEnabled Whether the sticky `"Finish"` button accepts taps (disabled while modal is open).
  * @param onBack Callback popping back to the Strength Hub while keeping the workout active.
  * @param onOpenTailor Callback opening [TailorWorkoutSheet] to adjust remaining uncompleted sets.
  * @param onFinish Callback initiating workout completion.
@@ -219,6 +290,7 @@ private fun ActiveWorkoutStickyTopBar(
     elapsedSeconds: Long,
     focusBadge: String?,
     showCollapsedFocusBadge: Boolean,
+    finishButtonEnabled: Boolean,
     onBack: () -> Unit,
     onOpenTailor: () -> Unit,
     onFinish: () -> Unit,
@@ -276,6 +348,7 @@ private fun ActiveWorkoutStickyTopBar(
             Spacer(modifier = Modifier.width(TailorFinishExtraSpacing))
             Button(
                 onClick = onFinish,
+                enabled = finishButtonEnabled,
                 modifier = Modifier
                     .defaultMinSize(minHeight = TouchTargetMinSize)
                     .testTag("top_finish_workout_button"),

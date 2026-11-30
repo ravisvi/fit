@@ -280,7 +280,7 @@ data class StrengthLoggerCallbacks(
  * @param session Active mutable [ActiveWorkoutSession] being logged.
  * @param restTimer Current haptics-only [RestTimerState] countdown snapshot.
  * @param availableExercises Movement-Pattern Exercise Library entries available for swaps and additions.
- * @param showFinishTemplatePrompt Whether to display the Keep vs. Update Template confirmation card.
+ * @param showFinishTemplatePrompt Whether the screen-level finish template prompt is open, disabling the bottom finish button.
  * @param callbacks [StrengthLoggerCallbacks] dispatching user actions to the ViewModel.
  * @param modifier Optional [Modifier] applied to the outer card.
  * @param circuitPlayer Current [CircuitPlayerState] driving [GuidedCircuitPlayerCard] on circuits.
@@ -1443,7 +1443,7 @@ private fun SetRirSelectorRow(
 
 /**
  * Bottom controls of [ActiveStrengthWorkoutCard] containing `+ Add Exercise`, session notes input,
- * the conditional structural-change template prompt, and Finish / Discard buttons.
+ * and Finish / Discard buttons.
  *
  * @param sessionId Stable session identifier scoping local IME draft state across sessions.
  * @param notes Current workout session notes text.
@@ -1451,7 +1451,7 @@ private fun SetRirSelectorRow(
  * @param showAddPicker Whether the modal [ExercisePickerSheet] is open.
  * @param onOpenAddPicker Callback opening [ExercisePickerSheet].
  * @param onDismissAddPicker Callback closing [ExercisePickerSheet].
- * @param showFinishTemplatePrompt Whether to show the Keep vs. Update Template choice card.
+ * @param showFinishTemplatePrompt Whether the screen-level finish template dialog is open.
  * @param onRequestDiscard Callback opening the discard confirmation dialog.
  * @param callbacks [StrengthLoggerCallbacks] dispatching add-exercise, notes, and finish actions.
  */
@@ -1496,61 +1496,31 @@ private fun ActiveSessionBottomControls(
             maxLines = SESSION_NOTES_MAX_LINES,
             modifier = Modifier.fillMaxWidth().testTag("strength_session_notes_input"),
         )
-        if (showFinishTemplatePrompt) {
-            FinishTemplateChoicePromptCard(callbacks = callbacks)
-        }
-        SessionFinishAndDiscardRow(onRequestFinish = callbacks.onRequestFinish, onRequestDiscard = onRequestDiscard)
-    }
-}
-
-/**
- * Structural adaptation prompt asking whether mid-workout exercise/set changes should overwrite
- * the master template or keep the original template intact.
- *
- * @param callbacks [StrengthLoggerCallbacks] handling Keep Original, Update Template, and Cancel.
- */
-@Composable
-private fun FinishTemplateChoicePromptCard(callbacks: StrengthLoggerCallbacks) {
-    Card(
-        modifier = Modifier.fillMaxWidth().testTag("finish_template_choice_prompt"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-    ) {
-        Column(modifier = Modifier.padding(ExerciseCardPadding), verticalArrangement = Arrangement.spacedBy(InlineGap)) {
-            Text(
-                text = "You adapted exercises or sets during this workout. Save changes to your master template?",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-            OutlinedButton(
-                onClick = callbacks.onConfirmFinishKeepTemplate,
-                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = TouchTargetMinSize).testTag("finish_keep_template_button"),
-            ) { Text(text = "Keep Original Template") }
-            Button(
-                onClick = callbacks.onConfirmFinishUpdateTemplate,
-                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = TouchTargetMinSize).testTag("finish_update_template_button"),
-            ) { Text(text = "Update Template") }
-            TextButton(
-                onClick = callbacks.onDismissFinishPrompt,
-                modifier = Modifier.align(Alignment.End).defaultMinSize(minHeight = TouchTargetMinSize).testTag("finish_dismiss_prompt_button"),
-            ) { Text(text = "Cancel") }
-        }
+        SessionFinishAndDiscardRow(
+            finishEnabled = !showFinishTemplatePrompt,
+            onRequestFinish = callbacks.onRequestFinish,
+            onRequestDiscard = onRequestDiscard,
+        )
     }
 }
 
 /**
  * Primary `"Finish Workout"` and secondary `"Discard"` action row at the bottom of the logger.
  *
+ * @param finishEnabled Whether `"Finish Workout"` accepts taps (disabled while the finish modal is open).
  * @param onRequestFinish Callback invoked when `"Finish Workout"` is clicked.
  * @param onRequestDiscard Callback invoked when `"Discard"` is clicked to open confirmation.
  */
 @Composable
 private fun SessionFinishAndDiscardRow(
+    finishEnabled: Boolean,
     onRequestFinish: () -> Unit,
     onRequestDiscard: () -> Unit,
 ) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(InlineGap)) {
         Button(
             onClick = onRequestFinish,
+            enabled = finishEnabled,
             modifier = Modifier
                 .weight(FLEX_WEIGHT)
                 .defaultMinSize(minHeight = TouchTargetMinSize)
@@ -1610,7 +1580,7 @@ private fun ActiveStrengthWorkoutCardPreview() {
             ActiveStrengthWorkoutCard(
                 session = buildPreviewActiveSession(),
                 restTimer = RestTimerState(isRunning = true, label = "Rest Timer", remainingSeconds = PREVIEW_REMAINING_SECONDS, totalSeconds = PREVIEW_REST_SECONDS),
-                showFinishTemplatePrompt = true,
+                showFinishTemplatePrompt = false,
             )
         }
     }
