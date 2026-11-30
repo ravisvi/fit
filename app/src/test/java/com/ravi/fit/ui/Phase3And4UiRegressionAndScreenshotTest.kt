@@ -214,36 +214,129 @@ class Phase3And4UiRegressionAndScreenshotTest {
     }
 
     /**
+     * Verifies [CoachPromptBuilder.buildWorkoutTelemetryBrief] preserves sub-second precision when
+     * computing lap duration and derived pace (e.g., `95_900 ms` / `400 m` -> `1:36` & `4:00 /km`).
+     */
+    @Test
+    fun coachPromptBuilder_preservesSubSecondLapPrecision() {
+        val baseRun = AerobicAnalyzer.analyzeRun(buildLapFallbackRunRecord(), LAP_Z2_FLOOR_BPM, LAP_Z2_CEILING_BPM)
+        val subSecondLap = LapInterval(
+            startTimeEpochMillis = LAP_RUN_START_MILLIS,
+            endTimeEpochMillis = LAP_RUN_START_MILLIS + SUBSECOND_TRACK_LAP_MILLIS,
+            lengthMeters = SUBSECOND_TRACK_LAP_METERS,
+        )
+        val brief = CoachPromptBuilder.buildWorkoutTelemetryBrief(
+            RunCoachContext(
+                run = baseRun.copy(laps = listOf(subSecondLap)),
+                zone2FloorBpm = LAP_Z2_FLOOR_BPM,
+                zone2CeilingBpm = LAP_Z2_CEILING_BPM,
+                runningStage = RunningStage.BASE_BUILDER_60M,
+                baseBuilderProgress = BaseBuilderProgress(),
+                recentRuns = listOf(baseRun),
+            ),
+        )
+        assertTrue(brief.contains("- Lap 1: 1:36 | 0.40 km | Pace 4:00 /km"))
+    }
+
+    /**
+     * Verifies auto-laps without a trailing partial lap (`4 × 1000m` `[0..24m]` + `[24m..29m30s]`
+     * tail on a `4850m` run) keep `6:00 /km` on `Km 1–4` and emit `Km 5 (0.85 km)` with tail HR.
+     */
+    @Test
+    fun splitAnalyzer_autoLapsWithUnlappedTail_preservesTailTelemetryAndPaces() {
+        val splits = SplitAnalyzer.computeKilometerSplits(
+            buildAutoLapsWithTailRunRecord(),
+            LAP_Z2_FLOOR_BPM,
+            LAP_Z2_CEILING_BPM,
+        )
+        assertEquals(EXPECTED_AUTO_LAP_SPLIT_COUNT, splits.size)
+        for (index in ZERO_INT until AUTO_LAP_FULL_COUNT) {
+            assertEquals(LAP_ONE_PACE_SEC, splits[index].paceSecondsPerKm)
+            assertFalse(splits[index].isPartialSplit)
+        }
+        val tailSplit = splits[AUTO_LAP_FULL_COUNT]
+        assertTrue(tailSplit.isPartialSplit)
+        assertEquals(AUTO_LAP_TAIL_METERS, tailSplit.distanceMeters, DISTANCE_ASSERT_TOLERANCE_METERS)
+        assertEquals(EXPECTED_AUTO_LAP_TAIL_PACE_SEC, tailSplit.paceSecondsPerKm)
+        assertEquals(AUTO_LAP_TAIL_HR_AVG_BPM, tailSplit.avgHeartRateBpm)
+        assertEquals(AUTO_LAP_TAIL_HR_MAX_BPM, tailSplit.maxHeartRateBpm)
+    }
+
+    /**
+     * Verifies a single manual lap `[0..6m]` (`1000m` or `null`) inside a `30m` `5000m` speed-less
+     * run expands across `[0..30m]` without compressing all `5.0 km` into the first `6m`.
+     */
+    @Test
+    fun splitAnalyzer_singleManualLapInLongerRun_expandsAcrossFullSession() {
+        val measuredManualSplits = SplitAnalyzer.computeKilometerSplits(
+            buildSingleManualLapRunRecord(manualLapLengthMeters = FULL_KM_METERS),
+            LAP_Z2_FLOOR_BPM,
+            LAP_Z2_CEILING_BPM,
+        )
+        val unmeasuredManualSplits = SplitAnalyzer.computeKilometerSplits(
+            buildSingleManualLapRunRecord(manualLapLengthMeters = null),
+            LAP_Z2_FLOOR_BPM,
+            LAP_Z2_CEILING_BPM,
+        )
+        listOf(measuredManualSplits, unmeasuredManualSplits).forEach { splits ->
+            assertEquals(EXPECTED_MANUAL_LAP_SPLIT_COUNT, splits.size)
+            splits.forEach { split ->
+                assertEquals(LAP_ONE_PACE_SEC, split.paceSecondsPerKm)
+                assertFalse(split.isPartialSplit)
+            }
+        }
+    }
+
+    /**
+     * Verifies a `2s` stop-button tail with minor GPS overshoot (`10,080m` or `10,040m` across
+     * `10 × 1000m` laps) caps unmeasured gap speed so the `2s` tail never becomes a bogus split.
+     */
+    @Test
+    fun splitAnalyzer_stopButtonTailWithGpsOvershoot_capsGapSpeedWithoutBogusSplit() {
+        val overshootSplits = SplitAnalyzer.computeKilometerSplits(
+            buildStopButtonOvershootRunRecord(TEN_K_OVERSHOOT_METERS),
+            LAP_Z2_FLOOR_BPM,
+            LAP_Z2_CEILING_BPM,
+        )
+        assertEquals(EXPECTED_TEN_K_FULL_COUNT, overshootSplits.count { split -> !split.isPartialSplit })
+        val trailingPartial = overshootSplits.last()
+        assertTrue(trailingPartial.isPartialSplit)
+        assertTrue(trailingPartial.durationSeconds >= MIN_REALISTIC_PARTIAL_DURATION_SEC)
+        assertTrue((trailingPartial.paceSecondsPerKm ?: ZERO_INT) >= MIN_REALISTIC_PARTIAL_PACE_SEC)
+
+        val subThresholdSplits = SplitAnalyzer.computeKilometerSplits(
+            buildStopButtonOvershootRunRecord(TEN_K_SUB_THRESHOLD_METERS),
+            LAP_Z2_FLOOR_BPM,
+            LAP_Z2_CEILING_BPM,
+        )
+        assertEquals(EXPECTED_TEN_K_FULL_COUNT, subThresholdSplits.size)
+    }
+
+    /**
+     * Verifies mixed `lengthMeters` (`null` + measured) when `officialDistanceMeters == null`
+     * still emits splits from measured laps totaling `>= 50.0 m`.
+     */
+    @Test
+    fun splitAnalyzer_mixedLapLengthsWithoutOfficialDistance_keepsMeasuredLaps() {
+        val splits = SplitAnalyzer.computeKilometerSplits(
+            buildMixedLapWithoutOfficialDistanceRunRecord(),
+            LAP_Z2_FLOOR_BPM,
+            LAP_Z2_CEILING_BPM,
+        )
+        assertEquals(EXPECTED_LAP_SPLIT_COUNT, splits.size)
+        assertEquals(LAP_ONE_PACE_SEC, splits[ZERO_INT].paceSecondsPerKm)
+        assertEquals(LAP_ONE_PACE_SEC, splits[SINGLE_INDEX_OFFSET].paceSecondsPerKm)
+        assertTrue(splits[LAP_THIRD_INDEX].isPartialSplit)
+        assertEquals(LAP_PARTIAL_METERS, splits[LAP_THIRD_INDEX].distanceMeters, DISTANCE_ASSERT_TOLERANCE_METERS)
+    }
+
+    /**
      * Verifies [PerKilometerSplitsCard] renders `Avg / Max BPM` and `% Z2` on two compact lines
-     * with clean `-- / -- BPM` fallback and zero text clipping at `1.3x` accessibility font scale.
+     * with clean `-- / -- BPM` / `--% Z2` fallback and zero text clipping at `1.3x` font scale.
      */
     @Test
     fun perKilometerSplitsCard_displaysAvgAndMaxBpmWithoutClipping_atLargeFontScale() {
-        val sampleSplits = listOf(
-            KilometerSplit(
-                kilometerIndex = SINGLE_INDEX_OFFSET,
-                distanceMeters = FULL_KM_METERS,
-                durationSeconds = LAP_ONE_DURATION_MILLIS / MILLIS_PER_SECOND,
-                paceSecondsPerKm = LAP_ONE_PACE_SEC,
-                avgHeartRateBpm = SPLIT_CARD_AVG_BPM,
-                maxHeartRateBpm = SPLIT_CARD_MAX_BPM,
-                inZone2Percent = SPLIT_CARD_Z2_PCT,
-                avgCadenceSpm = STEADY_RUN_CADENCE_SPM.toInt(),
-                runningPercent = FULL_PERCENT_INT,
-            ),
-            KilometerSplit(
-                kilometerIndex = LAP_THIRD_INDEX,
-                distanceMeters = LAP_PARTIAL_METERS,
-                durationSeconds = LAP_THREE_DURATION_MILLIS / MILLIS_PER_SECOND,
-                paceSecondsPerKm = LAP_THREE_PACE_SEC,
-                avgHeartRateBpm = null,
-                maxHeartRateBpm = null,
-                inZone2Percent = ZERO_INT,
-                avgCadenceSpm = null,
-                runningPercent = FULL_PERCENT_INT,
-                isPartialSplit = true,
-            ),
-        )
+        val sampleSplits = buildLargeFontSampleSplits()
         composeRule.setContent {
             hostView = LocalView.current
             val baseDensity = LocalDensity.current
@@ -262,10 +355,40 @@ class Phase3And4UiRegressionAndScreenshotTest {
         composeRule.onNodeWithText("135 / 148 BPM").assertIsDisplayed()
         composeRule.onNodeWithText("94% Z2").assertIsDisplayed()
         composeRule.onNodeWithText("-- BPM").assertIsDisplayed()
-        composeRule.onNodeWithText("0% Z2").assertIsDisplayed()
+        composeRule.onNodeWithText("--% Z2").assertIsDisplayed()
         assertNoSplitTextVisualOverflow()
         capturePixelScreenshot(SHOT_07_SPLITS_LARGE_FONT_LIGHT)
     }
+
+    /**
+     * Builds two [KilometerSplit] samples (one with full HR/cadence and one partial split with
+     * unrecorded HR) for large-font `PerKilometerSplitsCard` rendering and overflow tests.
+     */
+    private fun buildLargeFontSampleSplits(): List<KilometerSplit> = listOf(
+        KilometerSplit(
+            kilometerIndex = SINGLE_INDEX_OFFSET,
+            distanceMeters = FULL_KM_METERS,
+            durationSeconds = LAP_ONE_DURATION_MILLIS / MILLIS_PER_SECOND,
+            paceSecondsPerKm = LAP_ONE_PACE_SEC,
+            avgHeartRateBpm = SPLIT_CARD_AVG_BPM,
+            maxHeartRateBpm = SPLIT_CARD_MAX_BPM,
+            inZone2Percent = SPLIT_CARD_Z2_PCT,
+            avgCadenceSpm = STEADY_RUN_CADENCE_SPM.toInt(),
+            runningPercent = FULL_PERCENT_INT,
+        ),
+        KilometerSplit(
+            kilometerIndex = LAP_THIRD_INDEX,
+            distanceMeters = LAP_PARTIAL_METERS,
+            durationSeconds = LAP_THREE_DURATION_MILLIS / MILLIS_PER_SECOND,
+            paceSecondsPerKm = LAP_THREE_PACE_SEC,
+            avgHeartRateBpm = null,
+            maxHeartRateBpm = null,
+            inZone2Percent = ZERO_INT,
+            avgCadenceSpm = null,
+            runningPercent = FULL_PERCENT_INT,
+            isPartialSplit = true,
+        ),
+    )
 
     /**
      * Asserts `TodayScreen` shows `"1 / 3 Workouts This Week"` for the deduplicated run and captures
@@ -696,6 +819,113 @@ class Phase3And4UiRegressionAndScreenshotTest {
             laps = listOf(
                 LapInterval(start, mid, null),
                 LapInterval(mid, end, null),
+            ),
+        )
+    }
+
+    /**
+     * Builds a `4850m` speed-less run with `4 × 1000m` auto-laps `[0..24m]` plus an un-lapped
+     * `[24m..29m30s]` tail carrying late-run HR samples.
+     *
+     * @return [RawRunRecord] exercising trailing unmeasured-tail allocation.
+     */
+    private fun buildAutoLapsWithTailRunRecord(): RawRunRecord {
+        val start = LAP_RUN_START_MILLIS
+        val laps = List(AUTO_LAP_FULL_COUNT) { index ->
+            val lapStart = start + (index * LAP_ONE_DURATION_MILLIS)
+            LapInterval(lapStart, lapStart + LAP_ONE_DURATION_MILLIS, FULL_KM_METERS)
+        }
+        val autoLapsEnd = start + (AUTO_LAP_FULL_COUNT * LAP_ONE_DURATION_MILLIS)
+        val sessionEnd = autoLapsEnd + AUTO_LAP_TAIL_DURATION_MILLIS
+        return RawRunRecord(
+            sessionId = "auto-laps-with-tail-run",
+            title = "Auto-Laps With Tail",
+            startTimeEpochMillis = start,
+            endTimeEpochMillis = sessionEnd,
+            distanceMeters = AUTO_LAP_TOTAL_DISTANCE_METERS,
+            heartRateSamples = listOf(
+                HeartRateSamplePoint(start + MILLIS_PER_SECOND, LAP_ONE_START_BPM),
+                HeartRateSamplePoint(autoLapsEnd + AUTO_LAP_TAIL_HR_OFFSET_ONE_MILLIS, AUTO_LAP_TAIL_HR_FIRST_BPM),
+                HeartRateSamplePoint(autoLapsEnd + AUTO_LAP_TAIL_HR_OFFSET_TWO_MILLIS, AUTO_LAP_TAIL_HR_MAX_BPM),
+            ),
+            speedSamples = emptyList(),
+            laps = laps,
+        )
+    }
+
+    /**
+     * Builds a `30m` (`5000m`) speed-less run containing only a single manual lap `[0..6m]`.
+     *
+     * @param manualLapLengthMeters Optional distance recorded on the single manual lap.
+     * @return [RawRunRecord] exercising full-session expansion around a single manual lap.
+     */
+    private fun buildSingleManualLapRunRecord(manualLapLengthMeters: Double?): RawRunRecord {
+        val start = LAP_RUN_START_MILLIS
+        val manualLapEnd = start + LAP_ONE_DURATION_MILLIS
+        val sessionEnd = start + MANUAL_LAP_SESSION_DURATION_MILLIS
+        return RawRunRecord(
+            sessionId = "single-manual-lap-run",
+            title = "Single Manual Lap",
+            startTimeEpochMillis = start,
+            endTimeEpochMillis = sessionEnd,
+            distanceMeters = MANUAL_LAP_SESSION_DISTANCE_METERS,
+            heartRateSamples = emptyList(),
+            speedSamples = emptyList(),
+            laps = listOf(LapInterval(start, manualLapEnd, manualLapLengthMeters)),
+        )
+    }
+
+    /**
+     * Builds a speed-less `10 × 1000m` auto-lap run (`[0..60m]`) followed by a `2s` stop-button
+     * tail `[60m..60m02s]` with official distance [officialDistanceMeters].
+     *
+     * @param officialDistanceMeters Session-level official distance including GPS overshoot.
+     * @return [RawRunRecord] exercising unmeasured gap speed capping.
+     */
+    private fun buildStopButtonOvershootRunRecord(officialDistanceMeters: Double): RawRunRecord {
+        val start = LAP_RUN_START_MILLIS
+        val laps = List(EXPECTED_TEN_K_FULL_COUNT) { index ->
+            val lapStart = start + (index * LAP_ONE_DURATION_MILLIS)
+            LapInterval(lapStart, lapStart + LAP_ONE_DURATION_MILLIS, FULL_KM_METERS)
+        }
+        val sessionEnd = start + (EXPECTED_TEN_K_FULL_COUNT * LAP_ONE_DURATION_MILLIS) + STOP_BUTTON_TAIL_MILLIS
+        return RawRunRecord(
+            sessionId = "stop-button-overshoot-run",
+            title = "10K Stop-Button Overshoot",
+            startTimeEpochMillis = start,
+            endTimeEpochMillis = sessionEnd,
+            distanceMeters = officialDistanceMeters,
+            heartRateSamples = emptyList(),
+            speedSamples = emptyList(),
+            laps = laps,
+        )
+    }
+
+    /**
+     * Builds a speed-less run with `officialDistanceMeters == null` mixing measured laps
+     * (`1000m`, `1000m`, `500m`) and an unmeasured cooldown lap (`lengthMeters = null`).
+     *
+     * @return [RawRunRecord] verifying measured laps remain intact without session distance.
+     */
+    private fun buildMixedLapWithoutOfficialDistanceRunRecord(): RawRunRecord {
+        val start = LAP_RUN_START_MILLIS
+        val lap1End = start + LAP_ONE_DURATION_MILLIS
+        val lap2End = lap1End + LAP_ONE_DURATION_MILLIS
+        val lap3End = lap2End + LAP_THREE_DURATION_MILLIS
+        val cooldownEnd = lap3End + LAP_THREE_DURATION_MILLIS
+        return RawRunRecord(
+            sessionId = "mixed-laps-no-official-distance",
+            title = "Mixed Laps No Total Distance",
+            startTimeEpochMillis = start,
+            endTimeEpochMillis = cooldownEnd,
+            distanceMeters = null,
+            heartRateSamples = emptyList(),
+            speedSamples = emptyList(),
+            laps = listOf(
+                LapInterval(start, lap1End, FULL_KM_METERS),
+                LapInterval(lap1End, lap2End, FULL_KM_METERS),
+                LapInterval(lap2End, lap3End, LAP_PARTIAL_METERS),
+                LapInterval(lap3End, cooldownEnd, null),
             ),
         )
     }
@@ -1256,6 +1486,29 @@ class Phase3And4UiRegressionAndScreenshotTest {
         private const val EXPECTED_SANITIZED_LAP_COUNT = 3
         private const val EXPECTED_LAP_SPLIT_COUNT = 3
         private const val EXPECTED_DURATION_LAP_SPLIT_COUNT = 2
+        private const val SUBSECOND_TRACK_LAP_MILLIS = 95_900L
+        private const val SUBSECOND_TRACK_LAP_METERS = 400.0
+        private const val AUTO_LAP_FULL_COUNT = 4
+        private const val EXPECTED_AUTO_LAP_SPLIT_COUNT = 5
+        private const val AUTO_LAP_TAIL_DURATION_MILLIS = 330_000L
+        private const val AUTO_LAP_TOTAL_DISTANCE_METERS = 4_850.0
+        private const val AUTO_LAP_TAIL_METERS = 850.0
+        private const val EXPECTED_AUTO_LAP_TAIL_PACE_SEC = 388
+        private const val AUTO_LAP_TAIL_HR_OFFSET_ONE_MILLIS = 60_000L
+        private const val AUTO_LAP_TAIL_HR_OFFSET_TWO_MILLIS = 240_000L
+        private const val AUTO_LAP_TAIL_HR_FIRST_BPM = 141
+        private const val AUTO_LAP_TAIL_HR_AVG_BPM = 142
+        private const val AUTO_LAP_TAIL_HR_MAX_BPM = 143
+        private const val MANUAL_LAP_SESSION_DURATION_MILLIS = 1_800_000L
+        private const val MANUAL_LAP_SESSION_DISTANCE_METERS = 5_000.0
+        private const val EXPECTED_MANUAL_LAP_SPLIT_COUNT = 5
+        private const val EXPECTED_TEN_K_FULL_COUNT = 10
+        private const val STOP_BUTTON_TAIL_MILLIS = 2_000L
+        private const val TEN_K_OVERSHOOT_METERS = 10_080.0
+        private const val TEN_K_SUB_THRESHOLD_METERS = 10_040.0
+        private const val MIN_REALISTIC_PARTIAL_DURATION_SEC = 20L
+        private const val MIN_REALISTIC_PARTIAL_PACE_SEC = 300
+        private const val DISTANCE_ASSERT_TOLERANCE_METERS = 1e-3
         private const val LAP_THIRD_INDEX = 2
         private const val LAP_ONE_PACE_SEC = 360
         private const val LAP_TWO_PACE_SEC = 420

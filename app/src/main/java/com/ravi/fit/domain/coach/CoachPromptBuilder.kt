@@ -10,6 +10,7 @@ import com.ravi.fit.domain.strength.TailoredWorkoutPlan
 import com.ravi.fit.domain.strength.WorkoutTemplate
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Pure-Kotlin prompt & workout-brief builder for the unified Running + Strength Cloud Gemini
@@ -24,7 +25,8 @@ object CoachPromptBuilder {
 
     private const val MAX_RECENT_RUNS_IN_CONTEXT: Int = 5
     private const val METERS_PER_KILOMETER: Double = 1000.0
-    private const val MILLIS_PER_SECOND: Long = 1000L
+    private const val MILLIS_PER_SECOND_DOUBLE: Double = 1000.0
+    private const val ZERO_MILLIS: Long = 0L
     private const val ZERO_SECONDS: Long = 0L
     private const val ZERO_METERS: Double = 0.0
     private const val FIRST_LAP_INDEX: Int = 1
@@ -293,13 +295,14 @@ object CoachPromptBuilder {
         lapNumber: Int,
         lap: LapInterval,
     ): String {
-        val durationSeconds = ((lap.endTimeEpochMillis - lap.startTimeEpochMillis) / MILLIS_PER_SECOND)
-            .coerceAtLeast(ZERO_SECONDS)
+        val elapsedMillis = (lap.endTimeEpochMillis - lap.startTimeEpochMillis).coerceAtLeast(ZERO_MILLIS)
+        val elapsedSeconds = elapsedMillis / MILLIS_PER_SECOND_DOUBLE
+        val durationSeconds = elapsedSeconds.roundToLong().coerceAtLeast(ZERO_SECONDS)
         val durationLabel = RunFormatters.formatDuration(durationSeconds)
         val distanceLabel = RunFormatters.formatDistanceKm(lap.lengthMeters)
         val paceSecondsPerKm = lap.lengthMeters
-            ?.takeIf { meters -> meters.isFinite() && meters > ZERO_METERS && durationSeconds > ZERO_SECONDS }
-            ?.let { meters -> ((durationSeconds * METERS_PER_KILOMETER) / meters).roundToInt() }
+            ?.takeIf { meters -> meters.isFinite() && meters > ZERO_METERS && elapsedMillis > ZERO_MILLIS }
+            ?.let { meters -> ((elapsedSeconds * METERS_PER_KILOMETER) / meters).roundToInt() }
         val paceLabel = RunFormatters.formatPaceMinPerKm(paceSecondsPerKm)
         return "- Lap $lapNumber: $durationLabel | $distanceLabel | Pace $paceLabel"
     }

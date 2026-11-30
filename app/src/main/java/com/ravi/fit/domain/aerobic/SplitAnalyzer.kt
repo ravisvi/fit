@@ -44,6 +44,7 @@ object SplitAnalyzer {
     private const val ZERO_FRACTION: Double = 0.0
     private const val UNIT_FRACTION: Double = 1.0
     private const val SPLIT_BOUNDARY_EPSILON_METERS: Double = 1e-6
+    private const val MAX_LAP_GAP_SPEED_MPS: Double = 6.5
     private const val PERCENT_SCALE_DOUBLE: Double = 100.0
     private const val ZERO_PERCENT_INT: Int = 0
     private const val FULL_PERCENT_INT: Int = 100
@@ -535,7 +536,12 @@ object SplitAnalyzer {
             officialDistanceMeters = officialDistanceMeters,
         )
         if (speedSegments.isNotEmpty()) return speedSegments
-        val lapSegments = buildLapDistanceSegments(sanitizeSessionLaps(raw), officialDistanceMeters)
+        val lapSegments = buildLapDistanceSegments(
+            laps = sanitizeSessionLaps(raw),
+            sessionStartMillis = raw.startTimeEpochMillis,
+            sessionEndMillis = raw.endTimeEpochMillis,
+            officialDistanceMeters = officialDistanceMeters,
+        )
         if (lapSegments.isNotEmpty()) return lapSegments
         if (officialDistanceMeters == null || officialDistanceMeters < MIN_PARTIAL_SPLIT_METERS) return emptyList()
         return listOf(
@@ -548,77 +554,177 @@ object SplitAnalyzer {
     }
 
     /**
-     * Builds chronological [DistanceSegment] intervals from sanitized [laps], using lap distances
-     * (scaled to [officialDistanceMeters] when present) or duration-proportional [officialDistanceMeters]
-     * distribution when lap lengths are absent.
+     * Builds chronological [DistanceSegment] intervals from sanitized [laps].
+     *
+     * When [officialDistanceMeters] is present (`>= MIN_PARTIAL_SPLIT_METERS`), [laps] is expanded
+     * into a monotonic full-session partition across `[sessionStartMillis, sessionEndMillis]` so
+     * un-lapped leading/internal/trailing windows preserve full-session telemetry and realistic paces.
+     * When [officialDistanceMeters] is absent, only laps with positive `lengthMeters` are emitted.
      *
      * @param laps Sanitized chronological [LapInterval] entries within session bounds.
+     * @param sessionStartMillis Session start UTC timestamp in milliseconds.
+     * @param sessionEndMillis Session end UTC timestamp in milliseconds.
      * @param officialDistanceMeters Optional positive official session distance in meters.
      */
     private fun buildLapDistanceSegments(
         laps: List<LapInterval>,
+        sessionStartMillis: Long,
+        sessionEndMillis: Long,
         officialDistanceMeters: Double?,
     ): List<DistanceSegment> {
         if (laps.isEmpty()) return emptyList()
-        if (laps.all { lap -> lap.lengthMeters != null }) {
-            return buildScaledKnownLapSegments(laps, officialDistanceMeters)
-        }
-        if (officialDistanceMeters == null || officialDistanceMeters < MIN_PARTIAL_SPLIT_METERS) return emptyList()
-        return buildDurationDistributedLapSegments(laps, officialDistanceMeters)
+        if (officialDistanceMeters == null) return buildUnscaledMeasuredLapSegments(laps)
+        if (officialDistanceMeters < MIN_PARTIAL_SPLIT_METERS) return emptyList()
+        val partition = expandLapsToFullSessionPartition(laps, sessionStartMillis, sessionEndMillis)
+        if (partition.isEmpty()) return emptyList()
+        return buildPartitionedLapSegments(partition, officialDistanceMeters)
     }
 
     /**
-     * Converts laps with known positive distances into [DistanceSegment]s, scaling proportionally to
-     * [officialDistanceMeters] when provided.
+     * Emits unscaled [DistanceSegment]s solely from laps carrying positive `lengthMeters` when
+     * session-level [RawRunRecord.distanceMeters] is absent, provided total distance meets
+     * [MIN_PARTIAL_SPLIT_METERS].
      *
-     * @param laps Non-empty sanitized [LapInterval] list where every entry has positive `lengthMeters`.
-     * @param officialDistanceMeters Optional positive official session distance in meters.
+     * @param laps Sanitized chronological [LapInterval] entries within session bounds.
      */
-    private fun buildScaledKnownLapSegments(
+    private fun buildUnscaledMeasuredLapSegments(laps: List<LapInterval>): List<DistanceSegment> {
+        val measuredLaps = laps.filter { lap -> (lap.lengthMeters ?: ZERO_METERS) > ZERO_METERS }
+        val totalMeasuredMeters = measuredLaps.sumOf { lap -> lap.lengthMeters ?: ZERO_METERS }
+        if (!totalMeasuredMeters.isFinite() || totalMeasuredMeters < MIN_PARTIAL_SPLIT_METERS) return emptyList()
+        return measuredLaps.map { lap ->
+            DistanceSegment(lap.startTimeEpochMillis, lap.endTimeEpochMillis, lap.lengthMeters ?: ZERO_METERS)
+        }
+    }
+
+    /**
+     * Expands sanitized [laps] into a monotonic full-session partition covering
+     * `[sessionStartMillis, sessionEndMillis]` by inserting unmeasured (`lengthMeters = null`)
+     * gap intervals for any uncovered positive-duration leading, internal, or trailing windows.
+     *
+     * @param laps Non-empty sanitized chronological [LapInterval] list.
+     * @param sessionStartMillis Session start UTC timestamp in milliseconds.
+     * @param sessionEndMillis Session end UTC timestamp in milliseconds.
+     */
+    private fun expandLapsToFullSessionPartition(
         laps: List<LapInterval>,
-        officialDistanceMeters: Double?,
+        sessionStartMillis: Long,
+        sessionEndMillis: Long,
+    ): List<LapInterval> {
+        if (sessionEndMillis <= sessionStartMillis || laps.isEmpty()) return emptyList()
+        val partition = mutableListOf<LapInterval>()
+        var cursorMillis = sessionStartMillis
+        for (lap in laps) {
+            if (lap.startTimeEpochMillis > cursorMillis) {
+                partition += LapInterval(cursorMillis, lap.startTimeEpochMillis, null)
+            }
+            partition += lap
+            cursorMillis = lap.endTimeEpochMillis
+        }
+        if (cursorMillis < sessionEndMillis) {
+            partition += LapInterval(cursorMillis, sessionEndMillis, null)
+        }
+        return partition
+    }
+
+    /**
+     * Allocates [officialDistanceMeters] across a full-session [partition] of measured laps and
+     * unmeasured gap intervals.
+     *
+     * @param partition Monotonic full-session [LapInterval] partition.
+     * @param officialDistanceMeters Positive official session distance in meters (`>= MIN_PARTIAL_SPLIT_METERS`).
+     */
+    private fun buildPartitionedLapSegments(
+        partition: List<LapInterval>,
+        officialDistanceMeters: Double,
     ): List<DistanceSegment> {
-        val totalLapMeters = laps.sumOf { lap -> lap.lengthMeters ?: ZERO_METERS }
-        if (!totalLapMeters.isFinite() || totalLapMeters <= ZERO_METERS) return emptyList()
-        if (officialDistanceMeters == null && totalLapMeters < MIN_PARTIAL_SPLIT_METERS) return emptyList()
-        val scale = if (officialDistanceMeters != null) officialDistanceMeters / totalLapMeters else UNIT_FRACTION
-        return laps.map { lap ->
+        val knownMeters = partition.sumOf { interval -> interval.lengthMeters ?: ZERO_METERS }
+        val unmeasuredDurationMillis = partition
+            .filter { interval -> interval.lengthMeters == null }
+            .sumOf { interval -> interval.endTimeEpochMillis - interval.startTimeEpochMillis }
+        return when {
+            unmeasuredDurationMillis == ZERO_MILLIS ->
+                buildScaledPartitionSegments(partition, officialDistanceMeters, knownMeters)
+            knownMeters <= ZERO_METERS ->
+                buildDurationDistributedPartitionSegments(partition, officialDistanceMeters)
+            else ->
+                allocateMixedLapPartition(partition, officialDistanceMeters, knownMeters, unmeasuredDurationMillis)
+        }
+    }
+
+    /**
+     * Scales a fully measured [partition] proportionally so segment distances sum to [officialDistanceMeters].
+     *
+     * @param partition Full-session [LapInterval] list where every interval has positive `lengthMeters`.
+     * @param officialDistanceMeters Positive official session distance in meters.
+     * @param knownMeters Sum of measured lap distances across [partition].
+     */
+    private fun buildScaledPartitionSegments(
+        partition: List<LapInterval>,
+        officialDistanceMeters: Double,
+        knownMeters: Double,
+    ): List<DistanceSegment> {
+        if (!knownMeters.isFinite() || knownMeters <= ZERO_METERS) return emptyList()
+        val scale = officialDistanceMeters / knownMeters
+        return partition.map { interval ->
             DistanceSegment(
-                startEpochMillis = lap.startTimeEpochMillis,
-                endEpochMillis = lap.endTimeEpochMillis,
-                distanceMeters = (lap.lengthMeters ?: ZERO_METERS) * scale,
+                startEpochMillis = interval.startTimeEpochMillis,
+                endEpochMillis = interval.endTimeEpochMillis,
+                distanceMeters = (interval.lengthMeters ?: ZERO_METERS) * scale,
             )
         }
     }
 
     /**
-     * Allocates [officialDistanceMeters] across [laps] using known lap lengths where available and
-     * proportional lap duration for laps without recorded distances.
+     * Distributes [officialDistanceMeters] proportionally by duration across an unmeasured [partition].
      *
-     * @param laps Non-empty sanitized [LapInterval] list with one or more missing `lengthMeters`.
-     * @param officialDistanceMeters Positive official session distance in meters (`>= MIN_PARTIAL_SPLIT_METERS`).
+     * @param partition Full-session [LapInterval] list with no measured lap distances.
+     * @param officialDistanceMeters Positive official session distance in meters.
      */
-    private fun buildDurationDistributedLapSegments(
-        laps: List<LapInterval>,
+    private fun buildDurationDistributedPartitionSegments(
+        partition: List<LapInterval>,
         officialDistanceMeters: Double,
     ): List<DistanceSegment> {
-        val knownMeters = laps.sumOf { lap -> lap.lengthMeters ?: ZERO_METERS }
-        val missingDurationMillis = laps
-            .filter { lap -> lap.lengthMeters == null }
-            .sumOf { lap -> lap.endTimeEpochMillis - lap.startTimeEpochMillis }
-        val remainingMeters = officialDistanceMeters - knownMeters
-        if (knownMeters > ZERO_METERS && remainingMeters > ZERO_METERS && missingDurationMillis > ZERO_MILLIS) {
-            return laps.map { lap ->
-                val distance = lap.lengthMeters ?: (remainingMeters *
-                    ((lap.endTimeEpochMillis - lap.startTimeEpochMillis).toDouble() / missingDurationMillis))
-                DistanceSegment(lap.startTimeEpochMillis, lap.endTimeEpochMillis, distance)
-            }
-        }
-        val totalDurationMillis = laps.sumOf { lap -> lap.endTimeEpochMillis - lap.startTimeEpochMillis }
+        val totalDurationMillis = partition.sumOf { interval -> interval.endTimeEpochMillis - interval.startTimeEpochMillis }
         if (totalDurationMillis <= ZERO_MILLIS) return emptyList()
-        return laps.map { lap ->
-            val fraction = (lap.endTimeEpochMillis - lap.startTimeEpochMillis).toDouble() / totalDurationMillis
-            DistanceSegment(lap.startTimeEpochMillis, lap.endTimeEpochMillis, officialDistanceMeters * fraction)
+        return partition.map { interval ->
+            val fraction = (interval.endTimeEpochMillis - interval.startTimeEpochMillis).toDouble() / totalDurationMillis
+            DistanceSegment(interval.startTimeEpochMillis, interval.endTimeEpochMillis, officialDistanceMeters * fraction)
+        }
+    }
+
+    /**
+     * Allocates `(officialDistanceMeters - knownMeters).coerceAtLeast(0.0)` across unmeasured gap
+     * intervals capped at [MAX_LAP_GAP_SPEED_MPS], then normalizes positive-distance intervals to sum
+     * to [officialDistanceMeters] (omitting `0.0 m` intervals).
+     *
+     * @param partition Monotonic full-session [LapInterval] partition mixing measured and unmeasured spans.
+     * @param officialDistanceMeters Positive official session distance in meters.
+     * @param knownMeters Positive sum of measured lap distances in [partition].
+     * @param unmeasuredDurationMillis Positive total duration of unmeasured intervals in milliseconds.
+     */
+    private fun allocateMixedLapPartition(
+        partition: List<LapInterval>,
+        officialDistanceMeters: Double,
+        knownMeters: Double,
+        unmeasuredDurationMillis: Long,
+    ): List<DistanceSegment> {
+        val rawGapMeters = (officialDistanceMeters - knownMeters).coerceAtLeast(ZERO_METERS)
+        val maxPlausibleGapMeters = (unmeasuredDurationMillis / MILLIS_PER_SECOND_DOUBLE) * MAX_LAP_GAP_SPEED_MPS
+        val totalUnmeasuredMeters = minOf(rawGapMeters, maxPlausibleGapMeters)
+        val rawDistances = partition.map { interval ->
+            interval.lengthMeters ?: (totalUnmeasuredMeters *
+                ((interval.endTimeEpochMillis - interval.startTimeEpochMillis).toDouble() / unmeasuredDurationMillis))
+        }
+        val positiveSum = rawDistances.filter { meters -> meters > ZERO_METERS }.sum()
+        if (!positiveSum.isFinite() || positiveSum <= ZERO_METERS) return emptyList()
+        val scale = officialDistanceMeters / positiveSum
+        return partition.mapIndexedNotNull { index, interval ->
+            val rawMeters = rawDistances[index]
+            if (rawMeters <= ZERO_METERS) {
+                null
+            } else {
+                DistanceSegment(interval.startTimeEpochMillis, interval.endTimeEpochMillis, rawMeters * scale)
+            }
         }
     }
 

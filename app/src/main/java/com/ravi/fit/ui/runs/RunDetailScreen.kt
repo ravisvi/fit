@@ -1308,12 +1308,26 @@ private fun SplitHeartRateCell(
             color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
-            text = "${split.inZone2Percent}% Z2",
+            text = formatSplitZone2Label(split),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
+
+/**
+ * Formats the Zone 2 adherence percentage line for a [KilometerSplit], displaying `"--% Z2"`
+ * when neither average nor peak heart rate was recorded so missing HR is not misread as `0%`.
+ *
+ * @param split [KilometerSplit] supplying HR availability and Zone 2 percentage.
+ * @return Formatted `"<pct>% Z2"` label or `"--% Z2"` when HR is unavailable.
+ */
+private fun formatSplitZone2Label(split: KilometerSplit): String =
+    if (split.avgHeartRateBpm == null && split.maxHeartRateBpm == null) {
+        "$PLACEHOLDER_BPM% Z2"
+    } else {
+        "${split.inZone2Percent}% Z2"
+    }
 
 /**
  * Formats the Avg/Max BPM line for a [KilometerSplit] (e.g., `"135 / 148 BPM"`, or `"-- BPM"`
