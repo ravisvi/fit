@@ -49,7 +49,12 @@ class WearCompanionActivity : ComponentActivity() {
             var hasSensorPermission by remember { mutableStateOf(hasBodySensorsPermission()) }
             val permissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
-                onResult = { granted -> hasSensorPermission = granted },
+                onResult = { granted ->
+                    hasSensorPermission = granted
+                    if (granted) {
+                        manager.retryActiveLeaseRegistration()
+                    }
+                },
             )
             MaterialTheme(colorScheme = darkColorScheme()) {
                 WearStrengthHrStatusScreen(
