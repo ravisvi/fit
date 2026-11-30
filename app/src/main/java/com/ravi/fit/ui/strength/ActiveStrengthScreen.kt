@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.ravi.fit.data.settings.GymExperienceMode
 import com.ravi.fit.domain.aerobic.RunFormatters
 import com.ravi.fit.domain.strength.ActiveExerciseGroup
 import com.ravi.fit.domain.strength.ActiveWorkoutSession
@@ -119,6 +120,7 @@ private const val PREVIEW_HEIGHT_DP = 891
  * @param viewState Parent [StrengthHubViewState] supplying rest timer, circuit player, library, and finish prompt.
  * @param callbacks [StrengthLoggerCallbacks] dispatching set, timer, circuit, tailor, and finish actions.
  * @param onBack Callback minimizing the workout back to the Strength Hub without discarding it.
+ * @param gymExperienceMode Active [GymExperienceMode] controlling `⇄ Swap` breadth.
  * @param modifier Optional [Modifier] applied to the full-screen root container.
  */
 @Composable
@@ -127,6 +129,7 @@ fun ActiveStrengthScreen(
     viewState: StrengthHubViewState,
     callbacks: StrengthLoggerCallbacks,
     onBack: () -> Unit,
+    gymExperienceMode: GymExperienceMode = GymExperienceMode.BEGINNER,
     modifier: Modifier = Modifier,
 ) {
     val elapsedSeconds = rememberElapsedWorkoutSeconds(startedAtEpochMillis = session.startedAtEpochMillis)
@@ -178,6 +181,7 @@ fun ActiveStrengthScreen(
                     callbacks = callbacks,
                     circuitPlayer = viewState.circuitPlayer,
                     showInlineRestBanner = false,
+                    gymExperienceMode = gymExperienceMode,
                 )
             }
         }

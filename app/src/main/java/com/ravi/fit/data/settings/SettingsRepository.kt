@@ -71,6 +71,13 @@ interface SettingsRepository {
      * @param profileSummary Athlete profile description (restores default if blank).
      */
     suspend fun updateAthleteProfileSummary(profileSummary: String) {}
+
+    /**
+     * Updates the persisted [GymExperienceMode] governing exercise substitution breadth.
+     *
+     * @param mode Target [GymExperienceMode] (`BEGINNER` or `ADVANCED`) to persist.
+     */
+    suspend fun updateGymExperienceMode(mode: GymExperienceMode) {}
 }
 
 /**
@@ -183,6 +190,17 @@ class DataStoreSettingsRepository(
     }
 
     /**
+     * Persists the selected [GymExperienceMode] by its enum entry name.
+     *
+     * @param mode Target [GymExperienceMode] to store.
+     */
+    override suspend fun updateGymExperienceMode(mode: GymExperienceMode) {
+        dataStore.edit { preferences ->
+            preferences[KEY_GYM_EXPERIENCE_MODE] = mode.name
+        }
+    }
+
+    /**
      * Converts raw [Preferences] entries into a validated [UserSettings] instance.
      *
      * @param preferences Snapshot of stored DataStore [Preferences] keys and values.
@@ -195,6 +213,7 @@ class DataStoreSettingsRepository(
         val stage = parseRunningStage(preferences[KEY_RUNNING_STAGE])
         val coachModel = GeminiCoachModel.fromStoredValue(preferences[KEY_COACH_MODEL])
         val profile = preferences[KEY_ATHLETE_PROFILE_SUMMARY] ?: RunCoachContext.DEFAULT_ATHLETE_PROFILE
+        val gymMode = parseGymExperienceMode(preferences[KEY_GYM_EXPERIENCE_MODE])
         return sanitizeSettings(
             rawFloorBpm = rawFloor,
             rawCeilingBpm = rawCeiling,
@@ -202,6 +221,7 @@ class DataStoreSettingsRepository(
             stage = stage,
             coachModel = coachModel,
             athleteProfileSummary = profile,
+            gymExperienceMode = gymMode,
         )
     }
 
@@ -216,6 +236,19 @@ class DataStoreSettingsRepository(
         if (rawStage == null) return RunningStage.BASE_BUILDER_60M
         return RunningStage.entries.firstOrNull { it.name == rawStage }
             ?: RunningStage.BASE_BUILDER_60M
+    }
+
+    /**
+     * Safely resolves a persisted [GymExperienceMode] string, defaulting to
+     * [GymExperienceMode.BEGINNER] when absent or unrecognized.
+     *
+     * @param rawMode Stored enum name or `null` if not yet written.
+     * @return Matching [GymExperienceMode] entry or [GymExperienceMode.BEGINNER].
+     */
+    private fun parseGymExperienceMode(rawMode: String?): GymExperienceMode {
+        if (rawMode == null) return GymExperienceMode.BEGINNER
+        return GymExperienceMode.entries.firstOrNull { it.name == rawMode }
+            ?: GymExperienceMode.BEGINNER
     }
 
     /**
@@ -242,6 +275,9 @@ class DataStoreSettingsRepository(
 
         /** Preferences key storing the athlete profile & goal context passed to the AI Coach. */
         private val KEY_ATHLETE_PROFILE_SUMMARY = stringPreferencesKey("athlete_profile_summary")
+
+        /** Preferences key storing the serialized [GymExperienceMode] enum entry name. */
+        private val KEY_GYM_EXPERIENCE_MODE = stringPreferencesKey("gym_experience_mode")
 
         /**
          * Creates a Preferences [DataStore] backed by `fit_user_settings.preferences_pb` in the

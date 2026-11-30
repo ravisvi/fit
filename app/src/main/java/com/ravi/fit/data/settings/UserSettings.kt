@@ -20,6 +20,23 @@ enum class RunningStage {
 }
 
 /**
+ * Controls how exercise substitution (`⇄ Swap`) behaves during live strength workouts.
+ */
+enum class GymExperienceMode {
+    /**
+     * Guided swap mode showing same-pattern movements plus curated primary-muscle equivalents
+     * so newer lifters stay within safe biomechanical guardrails.
+     */
+    BEGINNER,
+
+    /**
+     * Extended swap mode unlocking broader cross-pattern muscle-group substitutes, full
+     * exercise library search, and on-the-fly custom exercise creation directly inside Swap.
+     */
+    ADVANCED,
+}
+
+/**
  * Immutable snapshot of user-configurable training settings persisted on the device.
  *
  * @property zone2FloorBpm Lower heart-rate bound (in BPM) for the aerobic Zone 2 target window.
@@ -28,6 +45,7 @@ enum class RunningStage {
  * @property runningStage Active aerobic progression mode governing the Runs experience.
  * @property coachModel Selected Cloud Gemini model preset used by the AI Performance Coach.
  * @property athleteProfileSummary Personal athlete background and goal context sent to the AI Coach.
+ * @property gymExperienceMode Active [GymExperienceMode] governing strength exercise swap scope.
  */
 data class UserSettings(
     val zone2FloorBpm: Int = DEFAULT_FLOOR_BPM,
@@ -36,6 +54,7 @@ data class UserSettings(
     val runningStage: RunningStage = RunningStage.BASE_BUILDER_60M,
     val coachModel: GeminiCoachModel = GeminiCoachModel.GEMINI_2_5_PRO,
     val athleteProfileSummary: String = RunCoachContext.DEFAULT_ATHLETE_PROFILE,
+    val gymExperienceMode: GymExperienceMode = GymExperienceMode.BEGINNER,
 ) {
     /**
      * Default physiological bounds and validation constants for [UserSettings].
@@ -79,6 +98,7 @@ data class UserSettings(
  * @param stage Validated [RunningStage] mode to attach to the resulting settings.
  * @param coachModel Selected [GeminiCoachModel] preset for AI coaching.
  * @param athleteProfileSummary User-curated athlete context string (falls back to default if blank).
+ * @param gymExperienceMode Validated [GymExperienceMode] controlling swap scope during strength workouts.
  * @return A sanitized [UserSettings] respecting all physiological and goal bounds.
  */
 fun sanitizeSettings(
@@ -88,6 +108,7 @@ fun sanitizeSettings(
     stage: RunningStage,
     coachModel: GeminiCoachModel = GeminiCoachModel.GEMINI_2_5_PRO,
     athleteProfileSummary: String = RunCoachContext.DEFAULT_ATHLETE_PROFILE,
+    gymExperienceMode: GymExperienceMode = GymExperienceMode.BEGINNER,
 ): UserSettings {
     val sanitizedWeeklyGoal = rawWeeklyGoal.coerceIn(
         UserSettings.MIN_WEEKLY_GOAL,
@@ -107,6 +128,7 @@ fun sanitizeSettings(
         runningStage = stage,
         coachModel = coachModel,
         athleteProfileSummary = sanitizedProfile,
+        gymExperienceMode = gymExperienceMode,
     )
 }
 

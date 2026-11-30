@@ -87,6 +87,8 @@ private const val PREVIEW_WIDTH_DP = 411
  * @param onSelectExercise Callback invoked when an existing [ExerciseDefinition] is tapped.
  * @param onDismiss Callback invoked when the sheet is dismissed or closed.
  * @param onCreateCustomExercise Optional callback `(name, pattern, isTimed)` enabling custom exercise creation.
+ * @param title Header title displayed at the top of the sheet.
+ * @param customSubmitLabel Action label shown on the custom-exercise submit button.
  * @param modifier Optional [Modifier] applied to the [ModalBottomSheet].
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,6 +98,8 @@ fun ExercisePickerSheet(
     onSelectExercise: (ExerciseDefinition) -> Unit,
     onDismiss: () -> Unit,
     onCreateCustomExercise: ((String, MovementPattern, Boolean) -> Unit)? = null,
+    title: String = "Exercise Library",
+    customSubmitLabel: String = "Create & Add",
     modifier: Modifier = Modifier,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -109,6 +113,8 @@ fun ExercisePickerSheet(
             onSelectExercise = onSelectExercise,
             onDismiss = onDismiss,
             onCreateCustomExercise = onCreateCustomExercise,
+            title = title,
+            customSubmitLabel = customSubmitLabel,
         )
     }
 }
@@ -121,6 +127,8 @@ fun ExercisePickerSheet(
  * @param onSelectExercise Callback invoked when an exercise option is chosen.
  * @param onDismiss Callback invoked when `"Close"` is pressed.
  * @param onCreateCustomExercise Optional callback creating and adding a custom exercise.
+ * @param title Sheet header title text.
+ * @param customSubmitLabel Label displayed on the custom exercise creation submit button.
  */
 @Composable
 private fun ExercisePickerSheetContent(
@@ -128,6 +136,8 @@ private fun ExercisePickerSheetContent(
     onSelectExercise: (ExerciseDefinition) -> Unit,
     onDismiss: () -> Unit,
     onCreateCustomExercise: ((String, MovementPattern, Boolean) -> Unit)?,
+    title: String = "Exercise Library",
+    customSubmitLabel: String = "Create & Add",
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedPattern by rememberSaveable { mutableStateOf<MovementPattern?>(null) }
@@ -146,7 +156,7 @@ private fun ExercisePickerSheetContent(
             .padding(start = SheetHorizontalPadding, end = SheetHorizontalPadding, bottom = SheetBottomPadding),
         verticalArrangement = Arrangement.spacedBy(SectionSpacing),
     ) {
-        PickerSheetHeader(onDismiss = onDismiss)
+        PickerSheetHeader(title = title, onDismiss = onDismiss)
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
@@ -168,24 +178,29 @@ private fun ExercisePickerSheetContent(
                 showCreator = showCustomCreator,
                 onToggleCreator = { showCustomCreator = !showCustomCreator },
                 onCreateCustomExercise = onCreateCustomExercise,
+                submitLabel = customSubmitLabel,
             )
         }
     }
 }
 
 /**
- * Top header row of [ExercisePickerSheetContent] pairing `"Exercise Library"` with a `"Close"` button.
+ * Top header row of [ExercisePickerSheetContent] pairing [title] with a `"Close"` button.
  *
+ * @param title Header title displayed on the left side of the row.
  * @param onDismiss Callback invoked when `"Close"` is clicked.
  */
 @Composable
-private fun PickerSheetHeader(onDismiss: () -> Unit) {
+private fun PickerSheetHeader(
+    title: String,
+    onDismiss: () -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "Exercise Library",
+            text = title,
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(FLEX_WEIGHT),
@@ -308,12 +323,14 @@ private fun PickerExerciseOptionButton(
  * @param showCreator Whether the custom exercise creator panel is currently expanded.
  * @param onToggleCreator Callback toggling [showCreator].
  * @param onCreateCustomExercise Callback invoked with `(name, pattern, isTimed)` on submit.
+ * @param submitLabel Label displayed on the custom exercise creation submit button.
  */
 @Composable
 private fun CustomExerciseExpandableSection(
     showCreator: Boolean,
     onToggleCreator: () -> Unit,
     onCreateCustomExercise: (String, MovementPattern, Boolean) -> Unit,
+    submitLabel: String,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(TightSpacing)) {
         OutlinedButton(
@@ -327,6 +344,7 @@ private fun CustomExerciseExpandableSection(
         }
         if (showCreator) {
             CustomExerciseCreatorPanel(
+                submitLabel = submitLabel,
                 onCreate = { name, pattern, isTimed ->
                     onCreateCustomExercise(name, pattern, isTimed)
                     onToggleCreator()
@@ -339,10 +357,12 @@ private fun CustomExerciseExpandableSection(
 /**
  * Inline form creating a brand-new [ExerciseDefinition] tagged with a [MovementPattern].
  *
+ * @param submitLabel Text shown on the submit button (e.g., `"Create & Add"` or `"Create & Swap"`).
  * @param onCreate Callback invoked with `(name, pattern, isTimedDefault)` on submit.
  */
 @Composable
 private fun CustomExerciseCreatorPanel(
+    submitLabel: String,
     onCreate: (String, MovementPattern, Boolean) -> Unit,
 ) {
     var customName by rememberSaveable { mutableStateOf("") }
@@ -367,6 +387,7 @@ private fun CustomExerciseCreatorPanel(
             CustomTimedModeAndSubmitRow(
                 customName = customName,
                 isTimed = isTimed,
+                submitLabel = submitLabel,
                 onToggleTimed = { isTimed = !isTimed },
                 onSubmit = {
                     onCreate(customName, customPattern, isTimed)
@@ -408,13 +429,15 @@ private fun CustomPatternSelectionStrip(
  *
  * @param customName Current text entered for the custom exercise name.
  * @param isTimed Whether the custom exercise defaults to timed seconds.
+ * @param submitLabel Label displayed on the primary submit button.
  * @param onToggleTimed Toggles [isTimed].
- * @param onSubmit Invoked when `"Create & Add"` is clicked.
+ * @param onSubmit Invoked when [submitLabel] is clicked.
  */
 @Composable
 private fun CustomTimedModeAndSubmitRow(
     customName: String,
     isTimed: Boolean,
+    submitLabel: String,
     onToggleTimed: () -> Unit,
     onSubmit: () -> Unit,
 ) {
@@ -437,7 +460,7 @@ private fun CustomTimedModeAndSubmitRow(
                 .defaultMinSize(minHeight = TouchTargetMinHeight)
                 .testTag("create_custom_exercise_submit_button"),
         ) {
-            Text("Create & Add")
+            Text(submitLabel)
         }
     }
 }

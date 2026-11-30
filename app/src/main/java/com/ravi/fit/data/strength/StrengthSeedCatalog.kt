@@ -1,11 +1,23 @@
 package com.ravi.fit.data.strength
 
+import com.ravi.fit.data.settings.GymExperienceMode
 import com.ravi.fit.domain.strength.ExerciseDefinition
 import com.ravi.fit.domain.strength.MovementPattern
 import com.ravi.fit.domain.strength.TemplateExerciseSlot
 import com.ravi.fit.domain.strength.WorkoutTemplate
 import org.json.JSONArray
 import org.json.JSONObject
+
+/**
+ * Grouped exercise substitution candidates returned for `⇄ Swap` in Beginner and Advanced modes.
+ *
+ * @property curatedSubstitutes Primary same-pattern and curated primary-muscle equivalents shown in all modes.
+ * @property extendedSubstitutes Broader cross-pattern muscle-group substitutes unlocked in [GymExperienceMode.ADVANCED].
+ */
+data class SwapSubstituteOptions(
+    val curatedSubstitutes: List<ExerciseDefinition>,
+    val extendedSubstitutes: List<ExerciseDefinition>,
+)
 
 /**
  * Pre-seeded Movement-Pattern Exercise Library, the 4 personal strength & timed-circuit templates
@@ -92,6 +104,11 @@ object StrengthSeedCatalog {
         name = "Weighted Push-ups",
         movementPattern = MovementPattern.HORIZONTAL_PUSH,
     )
+    private val CLOSE_GRIP_BENCH_PRESS = ExerciseDefinition(
+        exerciseId = "close_grip_bench_press",
+        name = "Close-Grip Bench Press",
+        movementPattern = MovementPattern.HORIZONTAL_PUSH,
+    )
 
     private val OVERHEAD_BARBELL_PRESS = ExerciseDefinition(
         exerciseId = "overhead_barbell_press",
@@ -111,6 +128,26 @@ object StrengthSeedCatalog {
     private val SEATED_DB_SHOULDER_PRESS = ExerciseDefinition(
         exerciseId = "seated_db_shoulder_press",
         name = "Seated DB Shoulder Press",
+        movementPattern = MovementPattern.VERTICAL_PUSH,
+    )
+    private val CABLE_TRICEPS_EXTENSION = ExerciseDefinition(
+        exerciseId = "cable_triceps_extension",
+        name = "Cable Triceps Extension",
+        movementPattern = MovementPattern.VERTICAL_PUSH,
+    )
+    private val DUMBBELL_TRICEPS_EXTENSION = ExerciseDefinition(
+        exerciseId = "dumbbell_triceps_extension",
+        name = "Dumbbell Triceps Extension",
+        movementPattern = MovementPattern.VERTICAL_PUSH,
+    )
+    private val TRICEPS_ROPE_PUSHDOWN = ExerciseDefinition(
+        exerciseId = "triceps_rope_pushdown",
+        name = "Triceps Rope Pushdown",
+        movementPattern = MovementPattern.VERTICAL_PUSH,
+    )
+    private val DUMBBELL_LATERAL_RAISE = ExerciseDefinition(
+        exerciseId = "dumbbell_lateral_raise",
+        name = "Dumbbell Lateral Raise",
         movementPattern = MovementPattern.VERTICAL_PUSH,
     )
 
@@ -134,6 +171,16 @@ object StrengthSeedCatalog {
         name = "Front Squat",
         movementPattern = MovementPattern.SQUAT,
     )
+    private val LEG_EXTENSION = ExerciseDefinition(
+        exerciseId = "leg_extension",
+        name = "Leg Extension",
+        movementPattern = MovementPattern.SQUAT,
+    )
+    private val STANDING_CALF_RAISE = ExerciseDefinition(
+        exerciseId = "standing_calf_raise",
+        name = "Standing Calf Raise",
+        movementPattern = MovementPattern.SQUAT,
+    )
 
     private val CONVENTIONAL_DEADLIFT = ExerciseDefinition(
         exerciseId = "conventional_deadlift",
@@ -153,6 +200,11 @@ object StrengthSeedCatalog {
     private val KICKSTAND_RDLS = ExerciseDefinition(
         exerciseId = "kickstand_rdls",
         name = "Kickstand RDLs",
+        movementPattern = MovementPattern.HINGE,
+    )
+    private val LEG_CURL = ExerciseDefinition(
+        exerciseId = "leg_curl",
+        name = "Seated / Lying Leg Curl",
         movementPattern = MovementPattern.HINGE,
     )
 
@@ -176,6 +228,11 @@ object StrengthSeedCatalog {
         name = "Wide-Grip Lat Pulldown",
         movementPattern = MovementPattern.VERTICAL_PULL,
     )
+    private val DUMBBELL_BICEPS_CURL = ExerciseDefinition(
+        exerciseId = "dumbbell_biceps_curl",
+        name = "Dumbbell Biceps Curl",
+        movementPattern = MovementPattern.VERTICAL_PULL,
+    )
 
     private val FACE_PULLS = ExerciseDefinition(
         exerciseId = "face_pulls",
@@ -190,6 +247,16 @@ object StrengthSeedCatalog {
     private val SINGLE_ARM_DB_ROW = ExerciseDefinition(
         exerciseId = "single_arm_db_row",
         name = "Single-Arm DB Row",
+        movementPattern = MovementPattern.HORIZONTAL_PULL,
+    )
+    private val CHEST_SUPPORTED_DB_ROW = ExerciseDefinition(
+        exerciseId = "chest_supported_db_row",
+        name = "Chest-Supported DB Row",
+        movementPattern = MovementPattern.HORIZONTAL_PULL,
+    )
+    private val HAMMER_CURL = ExerciseDefinition(
+        exerciseId = "hammer_curl",
+        name = "Hammer Curl",
         movementPattern = MovementPattern.HORIZONTAL_PULL,
     )
 
@@ -235,6 +302,113 @@ object StrengthSeedCatalog {
         movementPattern = MovementPattern.CARRY,
         isTimedDefault = true,
     )
+
+    private val CURATED_SWAP_IDS_BY_EXERCISE: Map<String, List<String>> = mapOf(
+        WEIGHTED_BODYWEIGHT_DIPS.exerciseId to listOf(
+            CABLE_TRICEPS_EXTENSION.exerciseId,
+            DUMBBELL_TRICEPS_EXTENSION.exerciseId,
+            TRICEPS_ROPE_PUSHDOWN.exerciseId,
+            CLOSE_GRIP_BENCH_PRESS.exerciseId,
+            WEIGHTED_PUSH_UPS.exerciseId,
+            DUMBBELL_FLOOR_PRESS.exerciseId,
+        ),
+        BARBELL_BENCH_PRESS.exerciseId to listOf(
+            CLOSE_GRIP_BENCH_PRESS.exerciseId,
+            DUMBBELL_FLOOR_PRESS.exerciseId,
+            INCLINE_DB_BENCH_PRESS.exerciseId,
+            WEIGHTED_BODYWEIGHT_DIPS.exerciseId,
+        ),
+        OVERHEAD_BARBELL_PRESS.exerciseId to listOf(
+            NEUTRAL_GRIP_DB_PRESS.exerciseId,
+            SEATED_DB_SHOULDER_PRESS.exerciseId,
+            DUMBBELL_LATERAL_RAISE.exerciseId,
+            INCLINE_DB_BENCH_PRESS.exerciseId,
+        ),
+        PULL_UPS_NEGATIVES.exerciseId to listOf(
+            ASSISTED_PULL_UPS.exerciseId,
+            WIDE_GRIP_LAT_PULLDOWN.exerciseId,
+            SINGLE_ARM_LAT_PULLDOWNS.exerciseId,
+            DUMBBELL_BICEPS_CURL.exerciseId,
+        ),
+        ASSISTED_PULL_UPS.exerciseId to listOf(
+            SINGLE_ARM_LAT_PULLDOWNS.exerciseId,
+            WIDE_GRIP_LAT_PULLDOWN.exerciseId,
+            PULL_UPS_NEGATIVES.exerciseId,
+            CHEST_SUPPORTED_DB_ROW.exerciseId,
+        ),
+        SEATED_CABLE_ROW.exerciseId to listOf(
+            CHEST_SUPPORTED_DB_ROW.exerciseId,
+            SINGLE_ARM_DB_ROW.exerciseId,
+            FACE_PULLS.exerciseId,
+            HAMMER_CURL.exerciseId,
+        ),
+        BARBELL_BACK_SQUAT.exerciseId to listOf(
+            FRONT_SQUAT.exerciseId,
+            GOBLET_SQUATS.exerciseId,
+            BULGARIAN_SPLIT_SQUATS.exerciseId,
+            LEG_EXTENSION.exerciseId,
+        ),
+        CONVENTIONAL_DEADLIFT.exerciseId to listOf(
+            ROMANIAN_DEADLIFT.exerciseId,
+            SINGLE_LEG_RDL.exerciseId,
+            KICKSTAND_RDLS.exerciseId,
+            LEG_CURL.exerciseId,
+        ),
+    )
+
+    private val RELATED_PATTERNS_BY_PATTERN: Map<MovementPattern, List<MovementPattern>> = mapOf(
+        MovementPattern.VERTICAL_PUSH to listOf(MovementPattern.HORIZONTAL_PUSH),
+        MovementPattern.HORIZONTAL_PUSH to listOf(MovementPattern.VERTICAL_PUSH),
+        MovementPattern.SQUAT to listOf(MovementPattern.HINGE),
+        MovementPattern.HINGE to listOf(MovementPattern.SQUAT),
+        MovementPattern.VERTICAL_PULL to listOf(MovementPattern.HORIZONTAL_PULL),
+        MovementPattern.HORIZONTAL_PULL to listOf(MovementPattern.VERTICAL_PULL),
+        MovementPattern.CORE to listOf(MovementPattern.CARRY),
+        MovementPattern.CARRY to listOf(MovementPattern.CORE),
+    )
+
+    /**
+     * Resolves curated and extended swap options for [currentExerciseId] and [currentPattern]
+     * according to the athlete's active [mode].
+     *
+     * @param currentExerciseId Identifier of the active exercise slot being swapped.
+     * @param currentPattern Biomechanical [MovementPattern] of the active exercise slot.
+     * @param availableExercises Complete Movement-Pattern Exercise Library available on device.
+     * @param mode Active [GymExperienceMode] (`BEGINNER` vs. `ADVANCED`).
+     * @return [SwapSubstituteOptions] containing curated matches and optional extended substitutes.
+     */
+    fun resolveSwapCandidates(
+        currentExerciseId: String,
+        currentPattern: MovementPattern,
+        availableExercises: List<ExerciseDefinition>,
+        mode: GymExperienceMode,
+    ): SwapSubstituteOptions {
+        val byId = availableExercises.associateBy(ExerciseDefinition::exerciseId)
+        val curatedExplicit = CURATED_SWAP_IDS_BY_EXERCISE[currentExerciseId].orEmpty()
+            .mapNotNull { id -> byId[id] }
+            .filter { candidate -> candidate.exerciseId != currentExerciseId }
+        val samePattern = availableExercises.filter { candidate ->
+            candidate.movementPattern == currentPattern && candidate.exerciseId != currentExerciseId
+        }
+        val curatedCombined = (curatedExplicit + samePattern).distinctBy(ExerciseDefinition::exerciseId)
+        if (mode == GymExperienceMode.BEGINNER) {
+            return SwapSubstituteOptions(
+                curatedSubstitutes = curatedCombined,
+                extendedSubstitutes = emptyList(),
+            )
+        }
+        val curatedIds = curatedCombined.mapTo(HashSet()) { it.exerciseId }
+        val relatedPatterns = RELATED_PATTERNS_BY_PATTERN[currentPattern].orEmpty().toSet()
+        val extended = availableExercises.filter { candidate ->
+            candidate.exerciseId != currentExerciseId &&
+                candidate.exerciseId !in curatedIds &&
+                candidate.movementPattern in relatedPatterns
+        }
+        return SwapSubstituteOptions(
+            curatedSubstitutes = curatedCombined,
+            extendedSubstitutes = extended,
+        )
+    }
 
     /**
      * Returns the complete pre-seeded Movement-Pattern Exercise Library spanning all 8
@@ -297,10 +471,15 @@ object StrengthSeedCatalog {
         DUMBBELL_FLOOR_PRESS,
         INCLINE_DB_BENCH_PRESS,
         WEIGHTED_PUSH_UPS,
+        CLOSE_GRIP_BENCH_PRESS,
         OVERHEAD_BARBELL_PRESS,
         NEUTRAL_GRIP_DB_PRESS,
         WEIGHTED_BODYWEIGHT_DIPS,
         SEATED_DB_SHOULDER_PRESS,
+        CABLE_TRICEPS_EXTENSION,
+        DUMBBELL_TRICEPS_EXTENSION,
+        TRICEPS_ROPE_PUSHDOWN,
+        DUMBBELL_LATERAL_RAISE,
     )
 
     /**
@@ -311,10 +490,13 @@ object StrengthSeedCatalog {
         GOBLET_SQUATS,
         BULGARIAN_SPLIT_SQUATS,
         FRONT_SQUAT,
+        LEG_EXTENSION,
+        STANDING_CALF_RAISE,
         CONVENTIONAL_DEADLIFT,
         ROMANIAN_DEADLIFT,
         SINGLE_LEG_RDL,
         KICKSTAND_RDLS,
+        LEG_CURL,
     )
 
     /**
@@ -325,9 +507,12 @@ object StrengthSeedCatalog {
         ASSISTED_PULL_UPS,
         SINGLE_ARM_LAT_PULLDOWNS,
         WIDE_GRIP_LAT_PULLDOWN,
+        DUMBBELL_BICEPS_CURL,
         FACE_PULLS,
         SEATED_CABLE_ROW,
         SINGLE_ARM_DB_ROW,
+        CHEST_SUPPORTED_DB_ROW,
+        HAMMER_CURL,
     )
 
     /**
