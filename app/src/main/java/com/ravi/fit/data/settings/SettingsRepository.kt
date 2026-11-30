@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -71,6 +72,13 @@ interface SettingsRepository {
      * @param profileSummary Athlete profile description (restores default if blank).
      */
     suspend fun updateAthleteProfileSummary(profileSummary: String) {}
+
+    /**
+     * Persists whether the opt-in non-focus-stealing 5-second rest/circuit audio cue is enabled.
+     *
+     * @param enabled `true` to emit a lightweight 5-second countdown chime without interrupting music.
+     */
+    suspend fun updateTimerFiveSecondAudioCueEnabled(enabled: Boolean) {}
 }
 
 /**
@@ -183,6 +191,17 @@ class DataStoreSettingsRepository(
     }
 
     /**
+     * Persists the opt-in 5-second timer countdown audio cue preference in [dataStore].
+     *
+     * @param enabled `true` to enable the non-focus-stealing 5-second countdown chime.
+     */
+    override suspend fun updateTimerFiveSecondAudioCueEnabled(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[KEY_TIMER_FIVE_SECOND_AUDIO_CUE_ENABLED] = enabled
+        }
+    }
+
+    /**
      * Converts raw [Preferences] entries into a validated [UserSettings] instance.
      *
      * @param preferences Snapshot of stored DataStore [Preferences] keys and values.
@@ -195,6 +214,7 @@ class DataStoreSettingsRepository(
         val stage = parseRunningStage(preferences[KEY_RUNNING_STAGE])
         val coachModel = GeminiCoachModel.fromStoredValue(preferences[KEY_COACH_MODEL])
         val profile = preferences[KEY_ATHLETE_PROFILE_SUMMARY] ?: RunCoachContext.DEFAULT_ATHLETE_PROFILE
+        val fiveSecondCueEnabled = preferences[KEY_TIMER_FIVE_SECOND_AUDIO_CUE_ENABLED] ?: false
         return sanitizeSettings(
             rawFloorBpm = rawFloor,
             rawCeilingBpm = rawCeiling,
@@ -202,6 +222,7 @@ class DataStoreSettingsRepository(
             stage = stage,
             coachModel = coachModel,
             athleteProfileSummary = profile,
+            timerFiveSecondAudioCueEnabled = fiveSecondCueEnabled,
         )
     }
 
@@ -242,6 +263,10 @@ class DataStoreSettingsRepository(
 
         /** Preferences key storing the athlete profile & goal context passed to the AI Coach. */
         private val KEY_ATHLETE_PROFILE_SUMMARY = stringPreferencesKey("athlete_profile_summary")
+
+        /** Preferences key storing whether the opt-in 5-second timer countdown audio cue is enabled. */
+        private val KEY_TIMER_FIVE_SECOND_AUDIO_CUE_ENABLED =
+            booleanPreferencesKey("timer_five_second_audio_cue_enabled")
 
         /**
          * Creates a Preferences [DataStore] backed by `fit_user_settings.preferences_pb` in the

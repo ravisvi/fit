@@ -151,6 +151,17 @@ class SettingsViewModel(
     }
 
     /**
+     * Persists whether the opt-in 5-second timer countdown audio cue is enabled.
+     *
+     * @param enabled `true` to enable the non-focus-stealing 5-second countdown cue.
+     */
+    fun setTimerFiveSecondAudioCueEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.updateTimerFiveSecondAudioCueEnabled(enabled)
+        }
+    }
+
+    /**
      * Encrypts and stores [rawApiKey] in [apiKeyVault] off the main thread without writing to DataStore or logs.
      *
      * @param rawApiKey Raw Gemini API key pasted by the user.

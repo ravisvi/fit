@@ -175,6 +175,7 @@ private const val NEXT_TEMPLATE_STEP = 1
  * @property onSaveGeminiApiKey Callback invoked to encrypt and save a Gemini API key in Settings.
  * @property onClearGeminiApiKey Callback invoked to delete a stored on-device Gemini API key.
  * @property onSaveAthleteProfile Callback invoked to persist personal athlete profile context.
+ * @property onSetTimerFiveSecondAudioCueEnabled Callback invoked to toggle the 5-second timer audio cue.
  * @property strengthViewState Reactive [StrengthHubViewState] driving templates, active lift, and history.
  * @property strengthCallbacks [StrengthLoggerCallbacks] forwarding set, swap, timer, tailor, and finish actions.
  * @property onAcceptProposedRunFocus Callback invoked when the athlete confirms a proposed pre-run focus update.
@@ -193,6 +194,7 @@ data class ShellCoachCallbacks(
     val onSaveGeminiApiKey: (String) -> Unit = {},
     val onClearGeminiApiKey: () -> Unit = {},
     val onSaveAthleteProfile: (String) -> Unit = {},
+    val onSetTimerFiveSecondAudioCueEnabled: (Boolean) -> Unit = {},
     val strengthViewState: StrengthHubViewState = StrengthHubViewState(),
     val strengthCallbacks: StrengthLoggerCallbacks = StrengthLoggerCallbacks(),
     val onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit = {},
@@ -280,6 +282,7 @@ private fun buildShellCoachCallbacks(
     onSaveGeminiApiKey = viewModel::saveGeminiApiKey,
     onClearGeminiApiKey = viewModel::clearGeminiApiKey,
     onSaveAthleteProfile = viewModel::saveAthleteProfile,
+    onSetTimerFiveSecondAudioCueEnabled = viewModel::setTimerFiveSecondAudioCueEnabled,
     strengthViewState = strengthViewState,
     strengthCallbacks = buildStrengthLoggerCallbacks(strengthViewModel),
     onAcceptProposedRunFocus = { cue -> coachViewModel?.acceptProposedRunFocus(cue) },
@@ -1001,6 +1004,7 @@ private fun SettingsDestination(
         onSaveGeminiApiKey = coachCallbacks.onSaveGeminiApiKey,
         onClearGeminiApiKey = coachCallbacks.onClearGeminiApiKey,
         onSaveAthleteProfile = coachCallbacks.onSaveAthleteProfile,
+        onSetTimerFiveSecondAudioCueEnabled = coachCallbacks.onSetTimerFiveSecondAudioCueEnabled,
     )
 }
 
