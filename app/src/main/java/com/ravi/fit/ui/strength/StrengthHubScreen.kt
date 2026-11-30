@@ -89,6 +89,9 @@ private val CompactArrowMinWidth = 38.dp
 /** Horizontal padding inside routine management row buttons. */
 private val ManagementButtonHorizontalPadding = 8.dp
 
+/** Maximum elapsed age (`24h`) during which a completed workout can be reopened directly. */
+private const val RECENT_RESUME_WINDOW_MILLIS = 86_400_000L
+
 /** Vertical padding inside routine management row buttons. */
 private val ManagementButtonVerticalPadding = 4.dp
 
@@ -166,6 +169,7 @@ private val DefaultStrengthRoutines: List<StrengthRoutineSummary> = listOf(
  * @param callbacks [StrengthLoggerCallbacks] dispatching logger, timer, template, and coach actions.
  * @param coachContent Optional composable slot rendering the unified Strength AI Coach card.
  * @param onResumeActiveWorkout Callback opening the full-screen active workout route when resuming.
+ * @param onReopenCompletedWorkout Callback reopening a recently completed session by `sessionId`.
  * @param modifier Optional [Modifier] applied to the scrollable root container.
  */
 @Composable
@@ -174,6 +178,7 @@ fun StrengthHubScreen(
     callbacks: StrengthLoggerCallbacks = StrengthLoggerCallbacks(),
     coachContent: (@Composable () -> Unit)? = null,
     onResumeActiveWorkout: () -> Unit = {},
+    onReopenCompletedWorkout: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -194,7 +199,9 @@ fun StrengthHubScreen(
             CompletedStrengthSessionsSection(
                 sessions = viewState.completedSessions,
                 selectedCoachSessionId = viewState.selectedCoachSessionId,
+                hasActiveSession = viewState.activeSession != null,
                 onSelectForCoach = callbacks.onSelectCompletedSessionForCoach,
+                onReopenCompletedWorkout = onReopenCompletedWorkout,
             )
         }
         coachContent?.invoke()
@@ -811,14 +818,19 @@ private fun RoutineTitleRow(title: String) {
  *
  * @param sessions Ordered list of [CompletedStrengthWorkoutSummary] entries.
  * @param selectedCoachSessionId Optional `sessionId` currently focused in the Strength AI Coach.
+ * @param hasActiveSession `true` when another workout session is currently active (hides `"Resume Workout"`).
  * @param onSelectForCoach Callback invoked with `sessionId` when `"Coach Review"` is pressed.
+ * @param onReopenCompletedWorkout Callback invoked with `sessionId` when `"Resume Workout"` is pressed.
  */
 @Composable
 private fun CompletedStrengthSessionsSection(
     sessions: List<CompletedStrengthWorkoutSummary>,
     selectedCoachSessionId: String?,
+    hasActiveSession: Boolean,
     onSelectForCoach: (String) -> Unit,
+    onReopenCompletedWorkout: (String) -> Unit,
 ) {
+    val nowEpochMillis = System.currentTimeMillis()
     Column(
         modifier = Modifier.fillMaxWidth().testTag("completed_strength_sessions_section"),
         verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
@@ -832,25 +844,45 @@ private fun CompletedStrengthSessionsSection(
             CompletedStrengthSessionCard(
                 summary = summary,
                 isSelectedForCoach = summary.sessionId == selectedCoachSessionId,
+                canResume = isRecentSessionEligibleForResume(summary, hasActiveSession, nowEpochMillis),
                 onSelectForCoach = onSelectForCoach,
+                onReopenCompletedWorkout = onReopenCompletedWorkout,
             )
         }
     }
 }
 
 /**
+ * Returns `true` when [summary] was completed within [RECENT_RESUME_WINDOW_MILLIS] and no
+ * other active workout blocks resuming it.
+ *
+ * @param summary Completed workout summary candidate.
+ * @param hasActiveSession Whether an `ACTIVE` workout already exists.
+ * @param nowEpochMillis Current UTC epoch timestamp in milliseconds.
+ */
+private fun isRecentSessionEligibleForResume(
+    summary: CompletedStrengthWorkoutSummary,
+    hasActiveSession: Boolean,
+    nowEpochMillis: Long,
+): Boolean = !hasActiveSession && summary.completedAtEpochMillis >= nowEpochMillis - RECENT_RESUME_WINDOW_MILLIS
+
+/**
  * Summary card for a single [CompletedStrengthWorkoutSummary] displaying sets, volume, duration,
- * optional notes, and the `"Coach Review"` trigger button.
+ * optional notes, `"Coach Review"`, and a `"Resume Workout"` action for eligible recent lifts.
  *
  * @param summary Completed workout snapshot to render.
  * @param isSelectedForCoach `true` when this workout is currently active in the AI Coach card.
+ * @param canResume `true` when this recent workout can be reopened as `ACTIVE`.
  * @param onSelectForCoach Callback invoked with `summary.sessionId` when `"Coach Review"` is clicked.
+ * @param onReopenCompletedWorkout Callback invoked with `summary.sessionId` when `"Resume Workout"` is clicked.
  */
 @Composable
 private fun CompletedStrengthSessionCard(
     summary: CompletedStrengthWorkoutSummary,
     isSelectedForCoach: Boolean,
+    canResume: Boolean,
     onSelectForCoach: (String) -> Unit,
+    onReopenCompletedWorkout: (String) -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().testTag("completed_session_${summary.sessionId}"),
@@ -869,7 +901,35 @@ private fun CompletedStrengthSessionCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (canResume) {
+                ResumeCompletedWorkoutButton(
+                    sessionId = summary.sessionId,
+                    onReopen = onReopenCompletedWorkout,
+                )
+            }
         }
+    }
+}
+
+/**
+ * Full-width `>= 48.dp` button reopening a recently finished session into the live logger.
+ *
+ * @param sessionId Unique completed workout session identifier.
+ * @param onReopen Callback invoked with [sessionId] when clicked.
+ */
+@Composable
+private fun ResumeCompletedWorkoutButton(
+    sessionId: String,
+    onReopen: (String) -> Unit,
+) {
+    FilledTonalButton(
+        onClick = { onReopen(sessionId) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = TouchTargetMinHeight)
+            .testTag("resume_completed_session_$sessionId"),
+    ) {
+        Text(text = "Resume Workout", style = MaterialTheme.typography.labelLarge)
     }
 }
 
