@@ -4,7 +4,17 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.view.View
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
@@ -18,6 +28,9 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.printToString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import com.ravi.fit.data.ai.ApiKeyVault
 import com.ravi.fit.data.ai.CoachHttpTransport
 import com.ravi.fit.data.ai.GeminiCoachClient
@@ -40,17 +53,26 @@ import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.settings.adjustCeilingBpm
 import com.ravi.fit.data.settings.adjustFloorBpm
 import com.ravi.fit.data.settings.adjustWeeklyGoal
+import com.ravi.fit.domain.aerobic.AerobicAnalyzer
+import com.ravi.fit.domain.aerobic.AnalyzedRun
+import com.ravi.fit.domain.aerobic.BaseBuilderProgress
 import com.ravi.fit.domain.aerobic.CadenceSamplePoint
 import com.ravi.fit.domain.aerobic.HeartRateSamplePoint
+import com.ravi.fit.domain.aerobic.KilometerSplit
+import com.ravi.fit.domain.aerobic.LapInterval
 import com.ravi.fit.domain.aerobic.RawRunRecord
 import com.ravi.fit.domain.aerobic.RunTag
 import com.ravi.fit.domain.aerobic.SpeedSamplePoint
+import com.ravi.fit.domain.aerobic.SplitAnalyzer
+import com.ravi.fit.domain.aerobic.ZoneBreakdown
 import com.ravi.fit.domain.coach.ApiKeySource
 import com.ravi.fit.domain.coach.ApiKeyVaultStatus
+import com.ravi.fit.domain.coach.CoachPromptBuilder
 import com.ravi.fit.domain.coach.GeminiCoachModel
 import com.ravi.fit.domain.coach.RunCoachContext
 import com.ravi.fit.ui.coach.CoachViewModel
 import com.ravi.fit.ui.navigation.FitApp
+import com.ravi.fit.ui.runs.PerKilometerSplitsCard
 import com.ravi.fit.ui.runs.RunsViewModel
 import com.ravi.fit.ui.settings.SettingsViewModel
 import com.ravi.fit.ui.theme.FitTheme
@@ -125,6 +147,127 @@ class Phase3And4UiRegressionAndScreenshotTest {
     }
 
     /**
+     * Verifies [SplitAnalyzer.sanitizeSessionLaps] clamps out-of-bounds laps, trims overlaps,
+     * drops invalid durations, resolves per-km splits from `laps` when `speedSamples` is empty,
+     * and wires sanitized laps onto [AnalyzedRun.laps].
+     */
+    @Test
+    fun splitAnalyzerAndAerobicAnalyzer_sanitizesDeviceLaps_andUsesLapsWhenSpeedSamplesEmpty() {
+        val messyOverlapRun = buildOverlappingOutOfBoundsLapRunRecord()
+        val sanitizedMessy = SplitAnalyzer.sanitizeSessionLaps(messyOverlapRun)
+        assertEquals(EXPECTED_SANITIZED_LAP_COUNT, sanitizedMessy.size)
+        assertEquals(LAP_RUN_START_MILLIS, sanitizedMessy[ZERO_INT].startTimeEpochMillis)
+        assertEquals(LAP_RUN_START_MILLIS + LAP_ONE_DURATION_MILLIS, sanitizedMessy[ZERO_INT].endTimeEpochMillis)
+        assertEquals(LAP_RUN_START_MILLIS + LAP_ONE_DURATION_MILLIS, sanitizedMessy[SINGLE_INDEX_OFFSET].startTimeEpochMillis)
+
+        val rawWithLaps = buildLapFallbackRunRecord()
+        val sanitizedLaps = SplitAnalyzer.sanitizeSessionLaps(rawWithLaps)
+        assertEquals(EXPECTED_SANITIZED_LAP_COUNT, sanitizedLaps.size)
+        assertEquals(LAP_RUN_START_MILLIS, sanitizedLaps[ZERO_INT].startTimeEpochMillis)
+
+        val splits = SplitAnalyzer.computeKilometerSplits(rawWithLaps, LAP_Z2_FLOOR_BPM, LAP_Z2_CEILING_BPM)
+        assertEquals(EXPECTED_LAP_SPLIT_COUNT, splits.size)
+        assertEquals(LAP_ONE_PACE_SEC, splits[ZERO_INT].paceSecondsPerKm)
+        assertEquals(EXPECTED_LAP_ONE_AVG_BPM, splits[ZERO_INT].avgHeartRateBpm)
+        assertEquals(LAP_ONE_MAX_BPM, splits[ZERO_INT].maxHeartRateBpm)
+        assertEquals(LAP_TWO_PACE_SEC, splits[SINGLE_INDEX_OFFSET].paceSecondsPerKm)
+        assertTrue(splits[LAP_THIRD_INDEX].isPartialSplit)
+        assertEquals(LAP_THREE_PACE_SEC, splits[LAP_THIRD_INDEX].paceSecondsPerKm)
+
+        val durationOnlyLapSplits = SplitAnalyzer.computeKilometerSplits(
+            buildDurationOnlyLapFallbackRunRecord(),
+            LAP_Z2_FLOOR_BPM,
+            LAP_Z2_CEILING_BPM,
+        )
+        assertEquals(EXPECTED_DURATION_LAP_SPLIT_COUNT, durationOnlyLapSplits.size)
+
+        val analyzed = AerobicAnalyzer.analyzeRun(rawWithLaps, LAP_Z2_FLOOR_BPM, LAP_Z2_CEILING_BPM)
+        assertEquals(EXPECTED_SANITIZED_LAP_COUNT, analyzed.laps.size)
+    }
+
+    /**
+     * Verifies [CoachPromptBuilder.buildWorkoutBrief] appends `### Device-Recorded Laps:` with
+     * duration, distance, and derived pace when `laps` is non-empty, and omits it when empty.
+     */
+    @Test
+    fun coachPromptBuilder_includesDeviceRecordedLaps_whenLapsPresent() {
+        val runWithLaps = AerobicAnalyzer.analyzeRun(buildLapFallbackRunRecord(), LAP_Z2_FLOOR_BPM, LAP_Z2_CEILING_BPM)
+        val contextWithLaps = RunCoachContext(
+            run = runWithLaps,
+            zone2FloorBpm = LAP_Z2_FLOOR_BPM,
+            zone2CeilingBpm = LAP_Z2_CEILING_BPM,
+            runningStage = RunningStage.BASE_BUILDER_60M,
+            baseBuilderProgress = BaseBuilderProgress(),
+            recentRuns = listOf(runWithLaps),
+        )
+        val briefWithLaps = CoachPromptBuilder.buildWorkoutTelemetryBrief(contextWithLaps)
+
+        assertTrue(briefWithLaps.contains("### Device-Recorded Laps:"))
+        assertTrue(briefWithLaps.contains("- Lap 1: 6:00 | 1.00 km | Pace 6:00 /km"))
+        assertTrue(briefWithLaps.contains("- Lap 2: 7:00 | 1.00 km | Pace 7:00 /km"))
+        assertTrue(briefWithLaps.contains("- Lap 3: 4:00 | 0.50 km | Pace 8:00 /km"))
+
+        val briefWithoutLaps = CoachPromptBuilder.buildWorkoutTelemetryBrief(
+            contextWithLaps.copy(run = runWithLaps.copy(laps = emptyList())),
+        )
+        assertFalse(briefWithoutLaps.contains("### Device-Recorded Laps:"))
+    }
+
+    /**
+     * Verifies [PerKilometerSplitsCard] renders `Avg / Max BPM` and `% Z2` on two compact lines
+     * with clean `-- / -- BPM` fallback and zero text clipping at `1.3x` accessibility font scale.
+     */
+    @Test
+    fun perKilometerSplitsCard_displaysAvgAndMaxBpmWithoutClipping_atLargeFontScale() {
+        val sampleSplits = listOf(
+            KilometerSplit(
+                kilometerIndex = SINGLE_INDEX_OFFSET,
+                distanceMeters = FULL_KM_METERS,
+                durationSeconds = LAP_ONE_DURATION_MILLIS / MILLIS_PER_SECOND,
+                paceSecondsPerKm = LAP_ONE_PACE_SEC,
+                avgHeartRateBpm = SPLIT_CARD_AVG_BPM,
+                maxHeartRateBpm = SPLIT_CARD_MAX_BPM,
+                inZone2Percent = SPLIT_CARD_Z2_PCT,
+                avgCadenceSpm = STEADY_RUN_CADENCE_SPM.toInt(),
+                runningPercent = FULL_PERCENT_INT,
+            ),
+            KilometerSplit(
+                kilometerIndex = LAP_THIRD_INDEX,
+                distanceMeters = LAP_PARTIAL_METERS,
+                durationSeconds = LAP_THREE_DURATION_MILLIS / MILLIS_PER_SECOND,
+                paceSecondsPerKm = LAP_THREE_PACE_SEC,
+                avgHeartRateBpm = null,
+                maxHeartRateBpm = null,
+                inZone2Percent = ZERO_INT,
+                avgCadenceSpm = null,
+                runningPercent = FULL_PERCENT_INT,
+                isPartialSplit = true,
+            ),
+        )
+        composeRule.setContent {
+            hostView = LocalView.current
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = LARGE_FONT_SCALE),
+            ) {
+                FitTheme(darkTheme = false) {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        Box(modifier = Modifier.padding(SPLIT_CARD_TEST_PADDING_DP.dp)) {
+                            PerKilometerSplitsCard(splits = sampleSplits)
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.onNodeWithText("135 / 148 BPM").assertIsDisplayed()
+        composeRule.onNodeWithText("94% Z2").assertIsDisplayed()
+        composeRule.onNodeWithText("-- BPM").assertIsDisplayed()
+        composeRule.onNodeWithText("0% Z2").assertIsDisplayed()
+        assertNoSplitTextVisualOverflow()
+        capturePixelScreenshot(SHOT_07_SPLITS_LARGE_FONT_LIGHT)
+    }
+
+    /**
      * Asserts `TodayScreen` shows `"1 / 3 Workouts This Week"` for the deduplicated run and captures
      * `01_phase3_today_dedup_1of3_light.png`.
      */
@@ -158,6 +301,7 @@ class Phase3And4UiRegressionAndScreenshotTest {
         composeRule.onNodeWithText("Run vs. Walk Durability").assertIsDisplayed()
         composeRule.onNodeWithTag("run_splits_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("split_row_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("129 / 134 BPM").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("split_row_4").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("split_row_5").performScrollTo().assertIsDisplayed()
         capturePixelScreenshot(SHOT_02_RUN_DETAIL_SPLITS_LIGHT)
@@ -225,6 +369,8 @@ class Phase3And4UiRegressionAndScreenshotTest {
         assertTrue(sharedBrief.contains("### Per-Kilometer Splits:"))
         assertTrue(sharedBrief.contains("- Km 1: Pace"))
         assertTrue(sharedBrief.contains("- Km 4: Pace"))
+        assertTrue(sharedBrief.contains("### Device-Recorded Laps:"))
+        assertTrue(sharedBrief.contains("- Lap 1:"))
     }
 
     /**
@@ -451,7 +597,135 @@ class Phase3And4UiRegressionAndScreenshotTest {
                 durationSeconds = RUN_34M_DURATION_SECONDS,
                 spmForSecond = ::resolveFitbitRunCadenceAtSecond,
             ),
+            laps = buildCanonicalFitbitLaps34Min(endMillis),
         )
+    }
+
+    /**
+     * Builds two device-recorded lap segments covering the 34-minute Fitbit run for end-to-end
+     * [AnalyzedRun.laps] and [CoachPromptBuilder] telemetry brief verification.
+     *
+     * @param endEpochMillis Session end UTC timestamp in milliseconds.
+     * @return Two-lap chronological [LapInterval] list.
+     */
+    private fun buildCanonicalFitbitLaps34Min(endEpochMillis: Long): List<LapInterval> {
+        val midpointMillis = RUN_34M_START_EPOCH_MILLIS + (MIDPOINT_SECOND * MILLIS_PER_SECOND)
+        return listOf(
+            LapInterval(RUN_34M_START_EPOCH_MILLIS, midpointMillis, CANONICAL_LAP_ONE_METERS),
+            LapInterval(midpointMillis, endEpochMillis, RUN_34M_DISTANCE_METERS - CANONICAL_LAP_ONE_METERS),
+        )
+    }
+
+    /**
+     * Builds a [RawRunRecord] with out-of-order, out-of-bounds, overlapping, and zero-duration
+     * [LapInterval] entries to verify [SplitAnalyzer.sanitizeSessionLaps] clamping and trimming.
+     */
+    private fun buildOverlappingOutOfBoundsLapRunRecord(): RawRunRecord {
+        val lap1Start = LAP_RUN_START_MILLIS
+        val lap1End = lap1Start + LAP_ONE_DURATION_MILLIS
+        val lap2End = lap1End + LAP_TWO_DURATION_MILLIS
+        val lap3End = lap2End + LAP_THREE_DURATION_MILLIS
+        return RawRunRecord(
+            sessionId = "lap-messy-sanitize-run",
+            title = "Messy Laps Run",
+            startTimeEpochMillis = lap1Start,
+            endTimeEpochMillis = lap3End,
+            distanceMeters = LAP_TOTAL_DISTANCE_METERS,
+            heartRateSamples = emptyList(),
+            speedSamples = emptyList(),
+            laps = listOf(
+                LapInterval(lap1End - LAP_OVERLAP_MILLIS, lap2End, FULL_KM_METERS),
+                LapInterval(lap1Start - LAP_OUT_OF_BOUNDS_OFFSET_MILLIS, lap1End, FULL_KM_METERS),
+                LapInterval(lap2End, lap2End, ZERO_DOUBLE),
+                LapInterval(lap2End, lap3End + LAP_OUT_OF_BOUNDS_OFFSET_MILLIS, LAP_PARTIAL_METERS),
+            ),
+        )
+    }
+
+    /**
+     * Builds a speed-less [RawRunRecord] with out-of-order and zero-duration noise laps whose
+     * valid laps cover `[0..360s]`, `[360..780s]`, and `[780..1020s]` at `1000m / 1000m / 500m`.
+     *
+     * @return [RawRunRecord] containing `3` valid sanitized laps totaling `2.50 km`.
+     */
+    private fun buildLapFallbackRunRecord(): RawRunRecord {
+        val lap1Start = LAP_RUN_START_MILLIS
+        val lap1End = lap1Start + LAP_ONE_DURATION_MILLIS
+        val lap2End = lap1End + LAP_TWO_DURATION_MILLIS
+        val lap3End = lap2End + LAP_THREE_DURATION_MILLIS
+        return RawRunRecord(
+            sessionId = "lap-fallback-run",
+            title = "Lap-Only Zone 2 Run",
+            startTimeEpochMillis = lap1Start,
+            endTimeEpochMillis = lap3End,
+            distanceMeters = LAP_TOTAL_DISTANCE_METERS,
+            heartRateSamples = listOf(
+                HeartRateSamplePoint(lap1Start + MILLIS_PER_SECOND, LAP_ONE_START_BPM),
+                HeartRateSamplePoint(lap1Start + LAP_HALF_OFFSET_MILLIS, LAP_ONE_MAX_BPM),
+                HeartRateSamplePoint(lap1End + MILLIS_PER_SECOND, LAP_TWO_AVG_BPM),
+                HeartRateSamplePoint(lap2End + MILLIS_PER_SECOND, LAP_TWO_AVG_BPM),
+            ),
+            speedSamples = emptyList(),
+            laps = listOf(
+                LapInterval(lap1End, lap2End, FULL_KM_METERS),
+                LapInterval(lap1Start, lap1End, FULL_KM_METERS),
+                LapInterval(lap2End, lap2End, ZERO_DOUBLE),
+                LapInterval(lap2End, lap3End, LAP_PARTIAL_METERS),
+            ),
+        )
+    }
+
+    /**
+     * Builds a speed-less [RawRunRecord] whose sanitized laps omit `lengthMeters` so
+     * [SplitAnalyzer] distributes `distanceMeters` proportionally by lap duration.
+     *
+     * @return [RawRunRecord] with `2` equal-duration unmeasured laps totaling `2.00 km`.
+     */
+    private fun buildDurationOnlyLapFallbackRunRecord(): RawRunRecord {
+        val start = LAP_RUN_START_MILLIS
+        val mid = start + LAP_ONE_DURATION_MILLIS
+        val end = mid + LAP_ONE_DURATION_MILLIS
+        return RawRunRecord(
+            sessionId = "lap-duration-only-run",
+            title = "Duration Lap Run",
+            startTimeEpochMillis = start,
+            endTimeEpochMillis = end,
+            distanceMeters = LAP_DURATION_ONLY_DISTANCE_METERS,
+            heartRateSamples = listOf(HeartRateSamplePoint(start + MILLIS_PER_SECOND, LAP_ONE_START_BPM)),
+            speedSamples = emptyList(),
+            laps = listOf(
+                LapInterval(start, mid, null),
+                LapInterval(mid, end, null),
+            ),
+        )
+    }
+
+    /**
+     * Asserts no text node inside the active Compose tree exceeds its layout width or wraps the
+     * `"Avg / Max BPM"` cell onto multiple lines at `1.3x` font scale.
+     */
+    private fun assertNoSplitTextVisualOverflow() {
+        val rootNode = composeRule.onRoot().fetchSemanticsNode()
+        val stack = ArrayDeque(listOf(rootNode))
+        while (stack.isNotEmpty()) {
+            val node = stack.removeFirst()
+            val action = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)
+            if (action != null) {
+                val results = mutableListOf<TextLayoutResult>()
+                action.action?.invoke(results)
+                results.forEach { layout ->
+                    val labelText = layout.layoutInput.text.text
+                    val lineClipped = (ZERO_INT until layout.lineCount).any { line ->
+                        (layout.getLineRight(line) - layout.getLineLeft(line)) - layout.size.width > TEXT_CLIP_EPSILON_PX
+                    }
+                    assertFalse("Unexpected horizontal clipping on split text: $labelText", lineClipped)
+                    if (labelText.endsWith("BPM") || labelText.endsWith("/km") || labelText.endsWith("%")) {
+                        assertEquals("Expected single-line split cell for '$labelText'", SINGLE_INDEX_OFFSET, layout.lineCount)
+                    }
+                }
+            }
+            node.children.forEach { child -> stack.addLast(child) }
+        }
     }
 
     /**
@@ -964,6 +1238,41 @@ class Phase3And4UiRegressionAndScreenshotTest {
         private const val SHOT_04_SETTINGS_VAULT_DARK = "04_phase4_settings_ai_coach_vault_dark.png"
         private const val SHOT_05_RUN_COACH_CHAT_DARK = "05_phase4_run_detail_coach_chat_dark.png"
         private const val SHOT_06_STRENGTH_COACH_DARK = "06_phase4_strength_hub_coach_dark.png"
+        private const val SHOT_07_SPLITS_LARGE_FONT_LIGHT = "07_phase3_splits_avg_max_130font_light.png"
+
+        private const val ZERO_DOUBLE = 0.0
+        private const val FULL_KM_METERS = 1_000.0
+        private const val LAP_PARTIAL_METERS = 500.0
+        private const val LAP_TOTAL_DISTANCE_METERS = 2_500.0
+        private const val LAP_DURATION_ONLY_DISTANCE_METERS = 2_000.0
+        private const val CANONICAL_LAP_ONE_METERS = 2_256.0
+        private const val LAP_RUN_START_MILLIS = 1_795_700_000_000L
+        private const val LAP_ONE_DURATION_MILLIS = 360_000L
+        private const val LAP_TWO_DURATION_MILLIS = 420_000L
+        private const val LAP_THREE_DURATION_MILLIS = 240_000L
+        private const val LAP_HALF_OFFSET_MILLIS = 180_000L
+        private const val LAP_OVERLAP_MILLIS = 30_000L
+        private const val LAP_OUT_OF_BOUNDS_OFFSET_MILLIS = 10_000L
+        private const val EXPECTED_SANITIZED_LAP_COUNT = 3
+        private const val EXPECTED_LAP_SPLIT_COUNT = 3
+        private const val EXPECTED_DURATION_LAP_SPLIT_COUNT = 2
+        private const val LAP_THIRD_INDEX = 2
+        private const val LAP_ONE_PACE_SEC = 360
+        private const val LAP_TWO_PACE_SEC = 420
+        private const val LAP_THREE_PACE_SEC = 480
+        private const val LAP_Z2_FLOOR_BPM = 126
+        private const val LAP_Z2_CEILING_BPM = 144
+        private const val LAP_ONE_START_BPM = 133
+        private const val EXPECTED_LAP_ONE_AVG_BPM = 137
+        private const val LAP_ONE_MAX_BPM = 141
+        private const val LAP_TWO_AVG_BPM = 138
+        private const val SPLIT_CARD_AVG_BPM = 135
+        private const val SPLIT_CARD_MAX_BPM = 148
+        private const val SPLIT_CARD_Z2_PCT = 94
+        private const val FULL_PERCENT_INT = 100
+        private const val LARGE_FONT_SCALE = 1.3f
+        private const val SPLIT_CARD_TEST_PADDING_DP = 16
+        private const val TEXT_CLIP_EPSILON_PX = 2f
 
         private const val ALIAS_NOTE_AGE_MILLIS = 60_000L
         private val UTC_ZONE: ZoneId = ZoneId.of("UTC")

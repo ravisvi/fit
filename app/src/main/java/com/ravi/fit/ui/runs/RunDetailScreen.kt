@@ -94,7 +94,7 @@ private val CompactSpacing = 4.dp
 private val InlineSpacing = 8.dp
 
 /** Horizontal spacing between columns in the per-kilometer splits table. */
-private val SplitColumnSpacing = 6.dp
+private val SplitColumnSpacing = 4.dp
 
 /** Vertical padding around each per-kilometer split row. */
 private val SplitRowVerticalPadding = 4.dp
@@ -124,16 +124,16 @@ private const val INITIAL_COACH_OFFSET_Y = 0
 private const val EQUAL_COLUMN_WEIGHT = 1f
 
 /** Relative horizontal weight for the `"Split"` column in [PerKilometerSplitsCard]. */
-private const val SPLIT_LABEL_WEIGHT = 1.15f
+private const val SPLIT_LABEL_WEIGHT = 1.05f
 
 /** Relative horizontal weight for the `"Pace"` column in [PerKilometerSplitsCard]. */
-private const val SPLIT_PACE_WEIGHT = 0.95f
+private const val SPLIT_PACE_WEIGHT = 0.98f
 
 /** Relative horizontal weight for the `"HR / Z2"` column in [PerKilometerSplitsCard]. */
-private const val SPLIT_HR_Z2_WEIGHT = 1.25f
+private const val SPLIT_HR_Z2_WEIGHT = 1.32f
 
 /** Relative horizontal weight for the `"Run %"` column in [PerKilometerSplitsCard]. */
-private const val SPLIT_RUN_PCT_WEIGHT = 0.60f
+private const val SPLIT_RUN_PCT_WEIGHT = 0.65f
 
 /** Running percentage threshold (`95%`) at or above which a split renders as continuous running. */
 private const val CONTINUOUS_SPLIT_RUN_PERCENT_THRESHOLD = 95
@@ -1193,7 +1193,7 @@ private fun formatDurabilityProgressionCaption(durability: RunWalkDurability): S
 }
 
 /**
- * Per-kilometer splits table card displaying split label (+ cadence), pace, Avg HR / Zone 2 share,
+ * Per-kilometer splits table card displaying split label (+ cadence), pace, Avg/Max HR & Zone 2 share,
  * and running percentage for every recorded kilometer segment.
  *
  * @param splits Ordered list of [KilometerSplit] rows to render.
@@ -1276,12 +1276,7 @@ private fun KilometerSplitRow(split: KilometerSplit) {
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(SPLIT_PACE_WEIGHT),
         )
-        Text(
-            text = "${split.avgHeartRateBpm ?: PLACEHOLDER_BPM} BPM (${split.inZone2Percent}%)",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(SPLIT_HR_Z2_WEIGHT),
-        )
+        SplitHeartRateCell(split = split, modifier = Modifier.weight(SPLIT_HR_Z2_WEIGHT))
         Text(
             text = "${split.runningPercent}%",
             style = MaterialTheme.typography.labelLarge,
@@ -1291,6 +1286,48 @@ private fun KilometerSplitRow(split: KilometerSplit) {
         )
     }
 }
+
+/**
+ * Third cell inside [KilometerSplitRow] pairing `"Avg / Max BPM"` with Zone 2 share (`"% Z2"`).
+ *
+ * @param split [KilometerSplit] supplying average BPM, peak BPM, and Zone 2 percentage.
+ * @param modifier [Modifier] controlling column weight.
+ */
+@Composable
+private fun SplitHeartRateCell(
+    split: KilometerSplit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+    ) {
+        Text(
+            text = formatSplitHeartRateLabel(split),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = "${split.inZone2Percent}% Z2",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * Formats the Avg/Max BPM line for a [KilometerSplit] (e.g., `"135 / 148 BPM"`, or `"-- BPM"`
+ * when both values are unavailable).
+ *
+ * @param split [KilometerSplit] supplying [KilometerSplit.avgHeartRateBpm] and [KilometerSplit.maxHeartRateBpm].
+ * @return Compact `"<avg> / <max> BPM"` string, or `"-- BPM"` when HR is unavailable.
+ */
+private fun formatSplitHeartRateLabel(split: KilometerSplit): String =
+    if (split.avgHeartRateBpm == null && split.maxHeartRateBpm == null) {
+        "$PLACEHOLDER_BPM BPM"
+    } else {
+        "${split.avgHeartRateBpm ?: PLACEHOLDER_BPM} / ${split.maxHeartRateBpm ?: PLACEHOLDER_BPM} BPM"
+    }
 
 /**
  * Leftmost cell inside [KilometerSplitRow] pairing `"Km N"` (or partial distance) with optional cadence.

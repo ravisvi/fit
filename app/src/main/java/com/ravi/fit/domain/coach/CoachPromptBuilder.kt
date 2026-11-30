@@ -2,6 +2,7 @@ package com.ravi.fit.domain.coach
 
 import com.ravi.fit.domain.aerobic.AnalyzedRun
 import com.ravi.fit.domain.aerobic.KilometerSplit
+import com.ravi.fit.domain.aerobic.LapInterval
 import com.ravi.fit.domain.aerobic.RunFormatters
 import com.ravi.fit.domain.aerobic.RunWalkDurability
 import com.ravi.fit.domain.strength.SetType
@@ -23,6 +24,10 @@ object CoachPromptBuilder {
 
     private const val MAX_RECENT_RUNS_IN_CONTEXT: Int = 5
     private const val METERS_PER_KILOMETER: Double = 1000.0
+    private const val MILLIS_PER_SECOND: Long = 1000L
+    private const val ZERO_SECONDS: Long = 0L
+    private const val ZERO_METERS: Double = 0.0
+    private const val FIRST_LAP_INDEX: Int = 1
     private const val PLACEHOLDER_METRIC: String = "--"
 
     /**
@@ -152,6 +157,7 @@ object CoachPromptBuilder {
         appendRunOverviewSection(this, context)
         appendRunWalkSection(this, run.runWalkDurability)
         appendKilometerSplitsSection(this, run.splits)
+        appendDeviceLapsSection(this, run.laps)
         if (run.notes.isNotBlank()) {
             appendLine("Athlete Notes: \"${run.notes.trim()}\"")
         }
@@ -258,6 +264,44 @@ object CoachPromptBuilder {
         return "- $label: Pace $pace | Avg HR ${split.avgHeartRateBpm ?: PLACEHOLDER_METRIC} BPM " +
             "(Max ${split.maxHeartRateBpm ?: PLACEHOLDER_METRIC}) | ${split.inZone2Percent}% Z2 | " +
             "Cadence $cadence | ${split.runningPercent}% Running"
+    }
+
+    /**
+     * Appends device-recorded [LapInterval] summaries to [builder] when [laps] is non-empty.
+     *
+     * @param builder Target [StringBuilder] receiving the device-recorded lap summary block.
+     * @param laps Sanitized chronological list of [LapInterval] entries for the run.
+     */
+    private fun appendDeviceLapsSection(
+        builder: StringBuilder,
+        laps: List<LapInterval>,
+    ) {
+        if (laps.isEmpty()) return
+        builder.appendLine("### Device-Recorded Laps:")
+        laps.forEachIndexed { index, lap ->
+            builder.appendLine(formatSingleLapPromptLine(index + FIRST_LAP_INDEX, lap))
+        }
+    }
+
+    /**
+     * Formats one [LapInterval] into a compact bullet showing duration, distance, and derived pace.
+     *
+     * @param lapNumber 1-based lap number.
+     * @param lap Device-recorded [LapInterval] to format.
+     */
+    private fun formatSingleLapPromptLine(
+        lapNumber: Int,
+        lap: LapInterval,
+    ): String {
+        val durationSeconds = ((lap.endTimeEpochMillis - lap.startTimeEpochMillis) / MILLIS_PER_SECOND)
+            .coerceAtLeast(ZERO_SECONDS)
+        val durationLabel = RunFormatters.formatDuration(durationSeconds)
+        val distanceLabel = RunFormatters.formatDistanceKm(lap.lengthMeters)
+        val paceSecondsPerKm = lap.lengthMeters
+            ?.takeIf { meters -> meters.isFinite() && meters > ZERO_METERS && durationSeconds > ZERO_SECONDS }
+            ?.let { meters -> ((durationSeconds * METERS_PER_KILOMETER) / meters).roundToInt() }
+        val paceLabel = RunFormatters.formatPaceMinPerKm(paceSecondsPerKm)
+        return "- Lap $lapNumber: $durationLabel | $distanceLabel | Pace $paceLabel"
     }
 
     /**

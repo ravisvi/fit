@@ -121,6 +121,7 @@ object AerobicAnalyzer {
             avgCadenceSpm = SplitAnalyzer.computeAverageCadenceSpm(raw),
             splits = SplitAnalyzer.computeKilometerSplits(raw, safeFloorBpm, safeCeilingBpm),
             runWalkDurability = SplitAnalyzer.computeRunWalkDurability(raw, durationSeconds),
+            laps = SplitAnalyzer.sanitizeSessionLaps(raw),
         )
     }
 

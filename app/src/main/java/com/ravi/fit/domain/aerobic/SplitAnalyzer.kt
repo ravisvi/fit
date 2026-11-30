@@ -198,7 +198,8 @@ object SplitAnalyzer {
         val validHrSamples = filterValidHeartRateSamples(raw)
         val officialDistanceMeters = raw.distanceMeters?.takeIf { meters -> meters.isFinite() && meters > ZERO_METERS }
         val segments = resolveSplitSegments(raw, validSpeedSamples, officialDistanceMeters)
-        val windows = sliceSegmentsIntoSplitWindows(segments, raw.endTimeEpochMillis)
+        val windowEndMillis = segments.lastOrNull()?.endEpochMillis ?: raw.endTimeEpochMillis
+        val windows = sliceSegmentsIntoSplitWindows(segments, windowEndMillis)
         if (windows.isEmpty()) return emptyList()
         val sessionMovementSamples = resolveSessionMovementSamples(validSpeedSamples, validCadenceSamples)
         return windows.mapIndexed { index, window ->
@@ -447,10 +448,78 @@ object SplitAnalyzer {
     }
 
     /**
-     * Resolves chronological [DistanceSegment] intervals via speed-stream integration when
-     * positive speed distance exists, or falls back to uniform session distance partitioning.
+     * Filters, clamps, and chronologically orders [RawRunRecord.laps] inside `[startTimeEpochMillis, endTimeEpochMillis]`,
+     * discarding invalid/non-positive intervals and trimming overlapping boundaries.
      *
-     * @param raw Raw run session payload providing start and end timestamps.
+     * @param raw Raw run session payload containing device-recorded [LapInterval] entries.
+     * @return Sanitized, non-overlapping chronological list of [LapInterval] segments.
+     */
+    fun sanitizeSessionLaps(raw: RawRunRecord): List<LapInterval> {
+        if (raw.endTimeEpochMillis <= raw.startTimeEpochMillis || raw.laps.isEmpty()) return emptyList()
+        val bounded = raw.laps
+            .mapNotNull { lap -> clampLapToSession(lap, raw.startTimeEpochMillis, raw.endTimeEpochMillis) }
+            .sortedWith(compareBy<LapInterval>({ it.startTimeEpochMillis }, { it.endTimeEpochMillis }))
+        return trimOverlappingLaps(bounded)
+    }
+
+    /**
+     * Clamps a single [LapInterval] into `[sessionStartMillis, sessionEndMillis]` and validates
+     * positive duration and finite positive length.
+     *
+     * @param lap Candidate device lap interval.
+     * @param sessionStartMillis Inclusive session start UTC timestamp in milliseconds.
+     * @param sessionEndMillis Inclusive session end UTC timestamp in milliseconds.
+     */
+    private fun clampLapToSession(
+        lap: LapInterval,
+        sessionStartMillis: Long,
+        sessionEndMillis: Long,
+    ): LapInterval? {
+        if (lap.endTimeEpochMillis <= lap.startTimeEpochMillis) return null
+        val clampedStart = lap.startTimeEpochMillis.coerceIn(sessionStartMillis, sessionEndMillis)
+        val clampedEnd = lap.endTimeEpochMillis.coerceIn(sessionStartMillis, sessionEndMillis)
+        if (clampedEnd <= clampedStart) return null
+        val validLength = lap.lengthMeters?.takeIf { meters -> meters.isFinite() && meters > ZERO_METERS }
+        val originalDuration = (lap.endTimeEpochMillis - lap.startTimeEpochMillis).toDouble()
+        val clampedLength = validLength?.let { meters ->
+            meters * ((clampedEnd - clampedStart).toDouble() / originalDuration)
+        }
+        return LapInterval(
+            startTimeEpochMillis = clampedStart,
+            endTimeEpochMillis = clampedEnd,
+            lengthMeters = clampedLength,
+        )
+    }
+
+    /**
+     * Removes or trims overlapping lap intervals so downstream segment slicing remains monotonic.
+     *
+     * @param sortedLaps Chronologically sorted valid [LapInterval] list within session bounds.
+     */
+    private fun trimOverlappingLaps(sortedLaps: List<LapInterval>): List<LapInterval> {
+        val result = mutableListOf<LapInterval>()
+        var lastEndMillis = Long.MIN_VALUE
+        for (lap in sortedLaps) {
+            val adjustedStart = maxOf(lap.startTimeEpochMillis, lastEndMillis)
+            if (lap.endTimeEpochMillis <= adjustedStart) continue
+            val adjustedLength = if (adjustedStart > lap.startTimeEpochMillis && lap.lengthMeters != null) {
+                val originalDuration = (lap.endTimeEpochMillis - lap.startTimeEpochMillis).toDouble()
+                lap.lengthMeters * ((lap.endTimeEpochMillis - adjustedStart).toDouble() / originalDuration)
+            } else {
+                lap.lengthMeters
+            }
+            result += LapInterval(adjustedStart, lap.endTimeEpochMillis, adjustedLength)
+            lastEndMillis = lap.endTimeEpochMillis
+        }
+        return result
+    }
+
+    /**
+     * Resolves chronological [DistanceSegment] intervals via speed-stream integration when
+     * positive speed distance exists, otherwise via sanitized device-recorded laps, or finally
+     * falls back to uniform session distance partitioning.
+     *
+     * @param raw Raw run session payload providing start and end timestamps and optional laps.
      * @param validSpeedSamples Chronologically sorted valid speed samples.
      * @param officialDistanceMeters Positive finite session distance in meters, if recorded.
      */
@@ -466,6 +535,8 @@ object SplitAnalyzer {
             officialDistanceMeters = officialDistanceMeters,
         )
         if (speedSegments.isNotEmpty()) return speedSegments
+        val lapSegments = buildLapDistanceSegments(sanitizeSessionLaps(raw), officialDistanceMeters)
+        if (lapSegments.isNotEmpty()) return lapSegments
         if (officialDistanceMeters == null || officialDistanceMeters < MIN_PARTIAL_SPLIT_METERS) return emptyList()
         return listOf(
             DistanceSegment(
@@ -474,6 +545,81 @@ object SplitAnalyzer {
                 distanceMeters = officialDistanceMeters,
             ),
         )
+    }
+
+    /**
+     * Builds chronological [DistanceSegment] intervals from sanitized [laps], using lap distances
+     * (scaled to [officialDistanceMeters] when present) or duration-proportional [officialDistanceMeters]
+     * distribution when lap lengths are absent.
+     *
+     * @param laps Sanitized chronological [LapInterval] entries within session bounds.
+     * @param officialDistanceMeters Optional positive official session distance in meters.
+     */
+    private fun buildLapDistanceSegments(
+        laps: List<LapInterval>,
+        officialDistanceMeters: Double?,
+    ): List<DistanceSegment> {
+        if (laps.isEmpty()) return emptyList()
+        if (laps.all { lap -> lap.lengthMeters != null }) {
+            return buildScaledKnownLapSegments(laps, officialDistanceMeters)
+        }
+        if (officialDistanceMeters == null || officialDistanceMeters < MIN_PARTIAL_SPLIT_METERS) return emptyList()
+        return buildDurationDistributedLapSegments(laps, officialDistanceMeters)
+    }
+
+    /**
+     * Converts laps with known positive distances into [DistanceSegment]s, scaling proportionally to
+     * [officialDistanceMeters] when provided.
+     *
+     * @param laps Non-empty sanitized [LapInterval] list where every entry has positive `lengthMeters`.
+     * @param officialDistanceMeters Optional positive official session distance in meters.
+     */
+    private fun buildScaledKnownLapSegments(
+        laps: List<LapInterval>,
+        officialDistanceMeters: Double?,
+    ): List<DistanceSegment> {
+        val totalLapMeters = laps.sumOf { lap -> lap.lengthMeters ?: ZERO_METERS }
+        if (!totalLapMeters.isFinite() || totalLapMeters <= ZERO_METERS) return emptyList()
+        if (officialDistanceMeters == null && totalLapMeters < MIN_PARTIAL_SPLIT_METERS) return emptyList()
+        val scale = if (officialDistanceMeters != null) officialDistanceMeters / totalLapMeters else UNIT_FRACTION
+        return laps.map { lap ->
+            DistanceSegment(
+                startEpochMillis = lap.startTimeEpochMillis,
+                endEpochMillis = lap.endTimeEpochMillis,
+                distanceMeters = (lap.lengthMeters ?: ZERO_METERS) * scale,
+            )
+        }
+    }
+
+    /**
+     * Allocates [officialDistanceMeters] across [laps] using known lap lengths where available and
+     * proportional lap duration for laps without recorded distances.
+     *
+     * @param laps Non-empty sanitized [LapInterval] list with one or more missing `lengthMeters`.
+     * @param officialDistanceMeters Positive official session distance in meters (`>= MIN_PARTIAL_SPLIT_METERS`).
+     */
+    private fun buildDurationDistributedLapSegments(
+        laps: List<LapInterval>,
+        officialDistanceMeters: Double,
+    ): List<DistanceSegment> {
+        val knownMeters = laps.sumOf { lap -> lap.lengthMeters ?: ZERO_METERS }
+        val missingDurationMillis = laps
+            .filter { lap -> lap.lengthMeters == null }
+            .sumOf { lap -> lap.endTimeEpochMillis - lap.startTimeEpochMillis }
+        val remainingMeters = officialDistanceMeters - knownMeters
+        if (knownMeters > ZERO_METERS && remainingMeters > ZERO_METERS && missingDurationMillis > ZERO_MILLIS) {
+            return laps.map { lap ->
+                val distance = lap.lengthMeters ?: (remainingMeters *
+                    ((lap.endTimeEpochMillis - lap.startTimeEpochMillis).toDouble() / missingDurationMillis))
+                DistanceSegment(lap.startTimeEpochMillis, lap.endTimeEpochMillis, distance)
+            }
+        }
+        val totalDurationMillis = laps.sumOf { lap -> lap.endTimeEpochMillis - lap.startTimeEpochMillis }
+        if (totalDurationMillis <= ZERO_MILLIS) return emptyList()
+        return laps.map { lap ->
+            val fraction = (lap.endTimeEpochMillis - lap.startTimeEpochMillis).toDouble() / totalDurationMillis
+            DistanceSegment(lap.startTimeEpochMillis, lap.endTimeEpochMillis, officialDistanceMeters * fraction)
+        }
     }
 
     /**
