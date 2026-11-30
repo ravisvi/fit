@@ -100,6 +100,9 @@ class StrengthViewModel(
     private var tailorRefineJob: Job? = null
     private var restTimerEndElapsedMillis: Long = 0L
     private var circuitPhaseEndElapsedMillis: Long = 0L
+    private var timerFiveSecondAudioCueEnabled: Boolean = false
+    private var restFiveSecondCueArmed: Boolean = false
+    private var circuitFiveSecondCueArmed: Boolean = false
 
     private val catalogAndContinuityFlow = combine(
         repository.templatesFlow.onStart { emit(emptyList()) },
@@ -145,6 +148,13 @@ class StrengthViewModel(
     init {
         viewModelScope.launch {
             repository.ensureSeeded()
+        }
+        settingsRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.settingsFlow.collect { settings ->
+                    timerFiveSecondAudioCueEnabled = settings.timerFiveSecondAudioCueEnabled
+                }
+            }
         }
     }
 
@@ -801,9 +811,10 @@ class StrengthViewModel(
     fun startQuickTimer(label: String, durationSeconds: Int) {
         val safeSeconds = durationSeconds.coerceAtLeast(MIN_TIMER_SECONDS)
         timerJob?.cancel()
+        restFiveSecondCueArmed = safeSeconds > FIVE_SECOND_CUE_THRESHOLD_SECONDS
         restTimerFlow.value = RestTimerState(true, label, safeSeconds, safeSeconds)
-        if (tickDelayMillis <= 0L) return
         restTimerEndElapsedMillis = monotonicClockMillis() + safeSeconds * MILLIS_PER_SECOND
+        if (tickDelayMillis <= 0L) return
         timerJob = viewModelScope.launch {
             while (restTimerFlow.value.isRunning && restTimerFlow.value.remainingSeconds > 0) {
                 delay(tickDelayMillis)
@@ -813,44 +824,64 @@ class StrengthViewModel(
     }
 
     /**
-     * Advances the active countdown by `1` second and emits a haptic buzz on completion.
+     * Advances the active countdown by `1` second, emitting the opt-in 5-second warning cue at `5s`
+     * and a haptic buzz on completion.
      */
     internal fun stepTimerDownOneSecond() {
         val current = restTimerFlow.value
         if (!current.isRunning) return
         val nextRemaining = current.remainingSeconds - 1
         if (nextRemaining <= 0) {
-            timerJob?.cancel()
-            restTimerEndElapsedMillis = 0L
-            restTimerFlow.value = RestTimerState()
-            hapticCueEmitter.triggerTimerCompletedBuzz()
+            completeRestTimer()
         } else {
             restTimerFlow.value = current.copy(remainingSeconds = nextRemaining)
+            maybeTriggerRestFiveSecondCue(nextRemaining)
         }
     }
 
     /**
      * Recomputes rest timer remaining seconds from [monotonicClockMillis] so background/doze never drifts.
      */
-    private fun stepTimerFromWallClock() {
+    internal fun stepTimerFromWallClock() {
         val current = restTimerFlow.value
         if (!current.isRunning) return
         val remainingMillis = restTimerEndElapsedMillis - monotonicClockMillis()
         if (remainingMillis <= 0L) {
-            timerJob?.cancel()
-            restTimerEndElapsedMillis = 0L
-            restTimerFlow.value = RestTimerState()
-            hapticCueEmitter.triggerTimerCompletedBuzz()
+            completeRestTimer()
         } else {
             val nextRemaining = ceilMillisToSeconds(remainingMillis)
             if (nextRemaining != current.remainingSeconds) {
                 restTimerFlow.value = current.copy(remainingSeconds = nextRemaining)
             }
+            maybeTriggerRestFiveSecondCue(nextRemaining)
         }
     }
 
     /**
-     * Adds [extraSeconds] (e.g., `+15s`) to an active rest/circuit countdown.
+     * Finishes the running rest timer, disarms any pending 5-second warning, and emits completion haptics.
+     */
+    private fun completeRestTimer() {
+        timerJob?.cancel()
+        restTimerEndElapsedMillis = 0L
+        restFiveSecondCueArmed = false
+        restTimerFlow.value = RestTimerState()
+        hapticCueEmitter.triggerTimerCompletedBuzz()
+    }
+
+    /**
+     * Emits the opt-in 5-second countdown cue once when [nextRemaining] enters `1..5` while armed.
+     *
+     * @param nextRemaining Remaining rest timer seconds after the latest tick or wall-clock sync.
+     */
+    private fun maybeTriggerRestFiveSecondCue(nextRemaining: Int) {
+        if (!shouldTriggerFiveSecondCue(isArmed = restFiveSecondCueArmed, nextRemainingSeconds = nextRemaining)) return
+        restFiveSecondCueArmed = false
+        hapticCueEmitter.triggerFiveSecondCountdownCue()
+    }
+
+    /**
+     * Adds [extraSeconds] (e.g., `+15s`) to an active rest/circuit countdown and re-arms the 5s cue
+     * whenever the updated remaining duration rises back above `5s`.
      *
      * @param extraSeconds Additional seconds to add.
      */
@@ -865,6 +896,7 @@ class StrengthViewModel(
         }
         val latest = restTimerFlow.value
         if (latest.isRunning) {
+            restFiveSecondCueArmed = latest.remainingSeconds > FIVE_SECOND_CUE_THRESHOLD_SECONDS
             restTimerEndElapsedMillis = monotonicClockMillis() + latest.remainingSeconds * MILLIS_PER_SECOND
         }
     }
@@ -875,6 +907,7 @@ class StrengthViewModel(
     fun skipTimer() {
         timerJob?.cancel()
         restTimerEndElapsedMillis = 0L
+        restFiveSecondCueArmed = false
         restTimerFlow.value = RestTimerState()
     }
 
@@ -885,18 +918,21 @@ class StrengthViewModel(
         val session = uiState.value.activeSession ?: return
         val started = CircuitPlayerReducer.start(session)
         circuitPlayerFlow.value = started
+        circuitFiveSecondCueArmed = shouldArmCircuitFiveSecondCue(started)
         if (started.isActive) {
+            circuitPhaseEndElapsedMillis = monotonicClockMillis() + started.remainingSeconds * MILLIS_PER_SECOND
             launchCircuitTickerIfActive()
         }
     }
 
     /**
-     * Pauses or resumes the running guided circuit countdown.
+     * Pauses or resumes the running guided circuit countdown while preserving 5-second cue arming.
      */
     fun togglePauseGuidedCircuit() {
         circuitPlayerFlow.update(CircuitPlayerReducer::togglePause)
         val updated = circuitPlayerFlow.value
         if (updated.isActive && !updated.isPaused && updated.phase != CircuitPhase.COMPLETED) {
+            circuitPhaseEndElapsedMillis = monotonicClockMillis() + updated.remainingSeconds * MILLIS_PER_SECOND
             launchCircuitTickerIfActive()
         } else {
             circuitJob?.cancel()
@@ -904,15 +940,19 @@ class StrengthViewModel(
     }
 
     /**
-     * Adds [extraSeconds] (e.g., `+15s`) to the current guided circuit phase countdown.
+     * Adds [extraSeconds] (e.g., `+15s`) to the current guided circuit phase countdown and re-arms
+     * the 5-second cue whenever remaining time rises above `5s`.
      *
      * @param extraSeconds Additional seconds to add to the current phase.
      */
     fun addGuidedCircuitSeconds(extraSeconds: Int) {
         circuitPlayerFlow.update { current -> CircuitPlayerReducer.addSeconds(current, extraSeconds) }
         val latest = circuitPlayerFlow.value
-        if (latest.isActive && !latest.isPaused && latest.phase != CircuitPhase.COMPLETED) {
-            circuitPhaseEndElapsedMillis = monotonicClockMillis() + latest.remainingSeconds * MILLIS_PER_SECOND
+        if (latest.isActive && latest.phase != CircuitPhase.COMPLETED) {
+            circuitFiveSecondCueArmed = shouldArmCircuitFiveSecondCue(latest)
+            if (!latest.isPaused) {
+                circuitPhaseEndElapsedMillis = monotonicClockMillis() + latest.remainingSeconds * MILLIS_PER_SECOND
+            }
         }
     }
 
@@ -924,7 +964,9 @@ class StrengthViewModel(
         val session = uiState.value.activeSession ?: return
         val next = CircuitPlayerReducer.advancePhase(circuitPlayerFlow.value, session)
         circuitPlayerFlow.value = next
+        circuitFiveSecondCueArmed = shouldArmCircuitFiveSecondCue(next)
         if (next.isActive && !next.isPaused && next.phase != CircuitPhase.COMPLETED) {
+            circuitPhaseEndElapsedMillis = monotonicClockMillis() + next.remainingSeconds * MILLIS_PER_SECOND
             launchCircuitTickerIfActive()
         } else {
             circuitJob?.cancel()
@@ -937,12 +979,13 @@ class StrengthViewModel(
     fun stopGuidedCircuit() {
         circuitJob?.cancel()
         circuitPhaseEndElapsedMillis = 0L
+        circuitFiveSecondCueArmed = false
         circuitPlayerFlow.value = CircuitPlayerReducer.stop()
     }
 
     /**
-     * Advances the guided circuit countdown by one second, emitting a haptics-only buzz on every
-     * phase transition and auto-completing the finished `WORK` set without requesting audio focus.
+     * Advances the guided circuit countdown by one second, emitting an opt-in 5-second cue when
+     * crossing `5s` and a haptics-only buzz on every phase transition.
      */
     internal fun stepGuidedCircuitDownOneSecond() {
         val session = uiState.value.activeSession ?: return
@@ -950,9 +993,18 @@ class StrengthViewModel(
         val outcome = CircuitPlayerReducer.stepOneSecond(previousState, session)
         circuitPlayerFlow.value = outcome.state
         if (outcome.didTransitionPhase) {
+            circuitFiveSecondCueArmed = shouldArmCircuitFiveSecondCue(outcome.state)
+            if (outcome.state.isActive && outcome.state.phase != CircuitPhase.COMPLETED) {
+                circuitPhaseEndElapsedMillis = monotonicClockMillis() + outcome.state.remainingSeconds * MILLIS_PER_SECOND
+            } else {
+                circuitPhaseEndElapsedMillis = 0L
+            }
             handleCircuitPhaseTransition(previousState, session)
+        } else if (outcome.state.isActive && !outcome.state.isPaused && outcome.state.phase != CircuitPhase.COMPLETED) {
+            maybeTriggerCircuitFiveSecondCue(outcome.state.remainingSeconds)
         }
         if (!outcome.state.isActive || outcome.state.phase == CircuitPhase.COMPLETED) {
+            circuitFiveSecondCueArmed = false
             circuitJob?.cancel()
         }
     }
@@ -960,7 +1012,7 @@ class StrengthViewModel(
     /**
      * Updates the guided circuit countdown against [monotonicClockMillis] so background/doze never drifts.
      */
-    private fun stepGuidedCircuitFromWallClock() {
+    internal fun stepGuidedCircuitFromWallClock() {
         val session = uiState.value.activeSession ?: return
         val previousState = circuitPlayerFlow.value
         if (!previousState.isActive || previousState.isPaused || previousState.phase == CircuitPhase.COMPLETED) return
@@ -970,18 +1022,56 @@ class StrengthViewModel(
             if (nextRemaining != previousState.remainingSeconds) {
                 circuitPlayerFlow.value = previousState.copy(remainingSeconds = nextRemaining)
             }
+            maybeTriggerCircuitFiveSecondCue(nextRemaining)
             return
         }
         val nextState = CircuitPlayerReducer.advancePhase(previousState, session)
         circuitPlayerFlow.value = nextState
+        circuitFiveSecondCueArmed = shouldArmCircuitFiveSecondCue(nextState)
         handleCircuitPhaseTransition(previousState, session)
         if (!nextState.isActive || nextState.phase == CircuitPhase.COMPLETED) {
             circuitPhaseEndElapsedMillis = 0L
+            circuitFiveSecondCueArmed = false
             circuitJob?.cancel()
         } else {
             circuitPhaseEndElapsedMillis = monotonicClockMillis() + nextState.remainingSeconds * MILLIS_PER_SECOND
         }
     }
+
+    /**
+     * Returns whether [state] has an active non-completed circuit phase longer than `5s`.
+     *
+     * @param state Candidate [CircuitPlayerState] whose phase duration is being evaluated.
+     */
+    private fun shouldArmCircuitFiveSecondCue(state: CircuitPlayerState): Boolean =
+        state.isActive &&
+            state.phase != CircuitPhase.COMPLETED &&
+            state.remainingSeconds > FIVE_SECOND_CUE_THRESHOLD_SECONDS
+
+    /**
+     * Emits the opt-in 5-second countdown cue once for the active guided circuit phase when armed.
+     *
+     * @param nextRemaining Remaining phase seconds after the latest tick or wall-clock sync.
+     */
+    private fun maybeTriggerCircuitFiveSecondCue(nextRemaining: Int) {
+        if (!shouldTriggerFiveSecondCue(isArmed = circuitFiveSecondCueArmed, nextRemainingSeconds = nextRemaining)) return
+        circuitFiveSecondCueArmed = false
+        hapticCueEmitter.triggerFiveSecondCountdownCue()
+    }
+
+    /**
+     * Evaluates the shared 5-second pre-warning firing boundary across rest and guided-circuit timers.
+     *
+     * @param isArmed Whether the active timer started or re-armed above `5s` and has not yet fired.
+     * @param nextRemainingSeconds Remaining countdown seconds (`<= 0` suppresses stale warnings).
+     * @return `true` when the opt-in 5-second cue should fire now.
+     */
+    private fun shouldTriggerFiveSecondCue(
+        isArmed: Boolean,
+        nextRemainingSeconds: Int,
+    ): Boolean = isArmed &&
+        timerFiveSecondAudioCueEnabled &&
+        nextRemainingSeconds in MIN_TIMER_SECONDS..FIVE_SECOND_CUE_THRESHOLD_SECONDS
 
     /**
      * Emits the haptics-only transition buzz and marks the just-finished `WORK` station set
@@ -1603,6 +1693,7 @@ class StrengthViewModel(
         private const val MILLIS_PER_SECOND: Long = 1_000L
         private const val DEFAULT_REST_SECONDS: Int = 90
         private const val MIN_TIMER_SECONDS: Int = 1
+        private const val FIVE_SECOND_CUE_THRESHOLD_SECONDS: Int = 5
         private const val REST_TIMER_LABEL: String = "Rest Timer"
         private const val NO_PRIOR_SESSION_ID: String = "none"
         private const val STRENGTH_SWAP_KEY_PREFIX: String = "strength_swap:"

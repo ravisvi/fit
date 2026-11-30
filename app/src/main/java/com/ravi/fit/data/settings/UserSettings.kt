@@ -28,6 +28,7 @@ enum class RunningStage {
  * @property runningStage Active aerobic progression mode governing the Runs experience.
  * @property coachModel Selected Cloud Gemini model preset used by the AI Performance Coach.
  * @property athleteProfileSummary Personal athlete background and goal context sent to the AI Coach.
+ * @property timerFiveSecondAudioCueEnabled Opt-in flag enabling a non-focus-stealing 5-second countdown cue.
  */
 data class UserSettings(
     val zone2FloorBpm: Int = DEFAULT_FLOOR_BPM,
@@ -36,6 +37,7 @@ data class UserSettings(
     val runningStage: RunningStage = RunningStage.BASE_BUILDER_60M,
     val coachModel: GeminiCoachModel = GeminiCoachModel.GEMINI_2_5_PRO,
     val athleteProfileSummary: String = RunCoachContext.DEFAULT_ATHLETE_PROFILE,
+    val timerFiveSecondAudioCueEnabled: Boolean = false,
 ) {
     /**
      * Default physiological bounds and validation constants for [UserSettings].
@@ -79,6 +81,7 @@ data class UserSettings(
  * @param stage Validated [RunningStage] mode to attach to the resulting settings.
  * @param coachModel Selected [GeminiCoachModel] preset for AI coaching.
  * @param athleteProfileSummary User-curated athlete context string (falls back to default if blank).
+ * @param timerFiveSecondAudioCueEnabled Opt-in flag enabling the 5-second rest/circuit countdown cue.
  * @return A sanitized [UserSettings] respecting all physiological and goal bounds.
  */
 fun sanitizeSettings(
@@ -88,6 +91,7 @@ fun sanitizeSettings(
     stage: RunningStage,
     coachModel: GeminiCoachModel = GeminiCoachModel.GEMINI_2_5_PRO,
     athleteProfileSummary: String = RunCoachContext.DEFAULT_ATHLETE_PROFILE,
+    timerFiveSecondAudioCueEnabled: Boolean = false,
 ): UserSettings {
     val sanitizedWeeklyGoal = rawWeeklyGoal.coerceIn(
         UserSettings.MIN_WEEKLY_GOAL,
@@ -107,6 +111,7 @@ fun sanitizeSettings(
         runningStage = stage,
         coachModel = coachModel,
         athleteProfileSummary = sanitizedProfile,
+        timerFiveSecondAudioCueEnabled = timerFiveSecondAudioCueEnabled,
     )
 }
 

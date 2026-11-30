@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -104,6 +105,7 @@ private const val PREVIEW_HEIGHT_DP = 891
  * @param onSaveGeminiApiKey Callback invoked to encrypt and store a Gemini API key on device.
  * @param onClearGeminiApiKey Callback invoked to delete a stored on-device Gemini API key.
  * @param onSaveAthleteProfile Callback invoked to persist personal athlete profile context.
+ * @param onSetTimerFiveSecondAudioCueEnabled Callback invoked to toggle the 5-second countdown audio cue.
  * @param modifier Optional [Modifier] applied to the scrollable root container.
  */
 @Composable
@@ -119,6 +121,7 @@ fun SettingsScreen(
     onSaveGeminiApiKey: (String) -> Unit = {},
     onClearGeminiApiKey: () -> Unit = {},
     onSaveAthleteProfile: (String) -> Unit = {},
+    onSetTimerFiveSecondAudioCueEnabled: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -140,6 +143,10 @@ fun SettingsScreen(
             onAdjustWeeklyGoal = onAdjustWeeklyGoal,
         )
         HealthConnectSettingsCard(uiState.healthPermissions, onHealthConnectAction)
+        TimerAlertsSettingsCard(
+            fiveSecondAudioCueEnabled = uiState.settings.timerFiveSecondAudioCueEnabled,
+            onToggleFiveSecondAudioCue = onSetTimerFiveSecondAudioCueEnabled,
+        )
         AiCoachSettingsCard(
             vaultStatus = uiState.apiKeyVaultStatus,
             activeModel = uiState.settings.coachModel,
@@ -653,6 +660,69 @@ private fun resolveHealthActionLabel(healthPermissions: HealthPermissionState): 
             "Manage Health Connect"
         else ->
             "Grant Health Permissions"
+    }
+}
+
+/**
+ * Card configuring rest and circuit timer alerts, including the opt-in non-focus-stealing
+ * 5-second countdown audio cue.
+ *
+ * @param fiveSecondAudioCueEnabled Current opt-in toggle state from [UserSettings].
+ * @param onToggleFiveSecondAudioCue Callback invoked when the athlete toggles the 5-second cue.
+ * @param modifier Optional [Modifier] applied to the card container.
+ */
+@Composable
+fun TimerAlertsSettingsCard(
+    fiveSecondAudioCueEnabled: Boolean,
+    onToggleFiveSecondAudioCue: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("timer_alerts_settings_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardContentPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            Text(
+                text = "Rest & Circuit Timer Alerts",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = TouchTargetMinHeight),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+            ) {
+                Column(
+                    modifier = Modifier.weight(FLEX_TEXT_WEIGHT),
+                    verticalArrangement = Arrangement.spacedBy(CompactTextSpacing),
+                ) {
+                    Text(
+                        text = "5-second timer audio cue (never pauses music)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Plays a brief soft chime at 5s left on rest and circuit timers without pausing or ducking Spotify, podcasts, or NRC.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = fiveSecondAudioCueEnabled,
+                    onCheckedChange = onToggleFiveSecondAudioCue,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = TouchTargetMinHeight, minHeight = TouchTargetMinHeight)
+                        .testTag("timer_five_second_audio_cue_switch"),
+                )
+            }
+        }
     }
 }
 
