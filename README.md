@@ -105,3 +105,9 @@ SimplyFit never commits or logs API keys (enforced by automated tests in [`ZeroG
 - [`docs/PRD.md`](docs/PRD.md) — Full product requirements, shipped `V0-01` through `V0-08` checklist, and locked `v1+` roadmap.
 - [`AGENTS.md`](AGENTS.md) — Always-on engineering guardrails (single-module `:app` scope, Zero Audio Focus, Zero-Git Secret Policy, and Room migration rules).
 - [`docs/AUTOMATION_DESIGN.md`](docs/AUTOMATION_DESIGN.md) — Automated verification and TinyTeam workflow design.
+
+---
+
+## Disclaimer
+
+SimplyFit is a personal side project. All code and opinions here are my own and unrelated to my employer (Google).
