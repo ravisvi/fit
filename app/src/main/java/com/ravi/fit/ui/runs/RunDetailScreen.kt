@@ -376,6 +376,7 @@ fun RunDetailScreen(
     onBackClick: () -> Unit,
     onSaveAnnotation: (RunTag, String) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenFeedback: (() -> Unit)? = null,
     coachContent: (@Composable () -> Unit)? = null,
 ) {
     val scrollState = rememberScrollState()
@@ -392,7 +393,7 @@ fun RunDetailScreen(
             .testTag("run_detail_scroll_column"),
         verticalArrangement = Arrangement.spacedBy(SectionSpacing),
     ) {
-        RunDetailHeader(run = run, onBackClick = onBackClick)
+        RunDetailHeader(run = run, onBackClick = onBackClick, onOpenFeedback = onOpenFeedback)
         RunScorecardOverviewCard(run = run)
         RunDetailQuickActionsRow(
             selectedTag = selectedTag,
@@ -500,6 +501,7 @@ private fun RunDetailQuickActionsRow(
 private fun RunDetailHeader(
     run: AnalyzedRun,
     onBackClick: () -> Unit,
+    onOpenFeedback: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -529,6 +531,20 @@ private fun RunDetailHeader(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        if (onOpenFeedback != null) {
+            IconButton(
+                onClick = onOpenFeedback,
+                modifier = Modifier
+                    .defaultMinSize(TouchTargetMinHeight, TouchTargetMinHeight)
+                    .testTag("global_feedback_trigger"),
+            ) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_sf_feedback),
+                    contentDescription = "Send feedback or report bug",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

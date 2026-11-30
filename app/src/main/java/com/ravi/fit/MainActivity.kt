@@ -18,6 +18,7 @@ import com.ravi.fit.data.health.HealthConnectManager
 import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.health.HealthPermissionState
 import com.ravi.fit.ui.coach.CoachViewModel
+import com.ravi.fit.ui.feedback.WindowScreenshotCapturer
 import com.ravi.fit.ui.navigation.FitApp
 import com.ravi.fit.ui.runs.RunsViewModel
 import com.ravi.fit.ui.settings.SettingsViewModel
@@ -67,6 +68,7 @@ class MainActivity : ComponentActivity() {
                 settingsRepository = appContainer.settingsRepository,
                 healthConnectManager = appContainer.healthConnectManager,
                 apiKeyVault = appContainer.apiKeyVault,
+                gitHubTokenVault = appContainer.gitHubTokenVault,
             ),
         )
         val permissionLauncher = rememberLauncherForActivityResult(
@@ -110,6 +112,9 @@ class MainActivity : ComponentActivity() {
                 strengthViewModel = strengthViewModel,
                 onLaunchNrc = { appContainer.nrcLauncher.launchNikeRunClub() },
                 onShareText = ::shareCoachWorkoutBrief,
+                diagnosticLogBuffer = appContainer.diagnosticLogBuffer,
+                onSubmitFeedback = { draft -> appContainer.gitHubFeedbackClient.submitFeedback(draft) },
+                onShareFeedbackBundle = ::shareFeedbackDiagnosticBundle,
             )
         }
     }
@@ -231,6 +236,33 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * Opens the Android system share sheet (`ACTION_SEND`) with a sanitized feedback bundle and
+     * optional scoped `FileProvider` screenshot attachment when offline or without a GitHub token.
+     *
+     * @param bundleText Redacted plain-text feedback notes and diagnostic summary.
+     * @param screenshotPngBytes Optional opt-in PNG bytes staged under `cacheDir/feedback_screenshots/`.
+     */
+    private fun shareFeedbackDiagnosticBundle(
+        bundleText: String,
+        screenshotPngBytes: ByteArray?,
+    ) {
+        if (bundleText.isBlank() && screenshotPngBytes == null) return
+        val screenshotUri = screenshotPngBytes?.let { bytes ->
+            WindowScreenshotCapturer.writeShareableScreenshotUri(applicationContext, bytes)
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = if (screenshotUri != null) PNG_MIME_TYPE else PLAIN_TEXT_MIME_TYPE
+            putExtra(Intent.EXTRA_SUBJECT, FEEDBACK_SHARE_SUBJECT)
+            putExtra(Intent.EXTRA_TEXT, bundleText)
+            if (screenshotUri != null) {
+                putExtra(Intent.EXTRA_STREAM, screenshotUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        launchIntentSafely(Intent.createChooser(sendIntent, FEEDBACK_SHARE_CHOOSER_TITLE))
+    }
+
+    /**
      * Starts [intent] safely without crashing if no matching system activity is installed.
      *
      * @param intent External [Intent] to launch.
@@ -250,6 +282,9 @@ class MainActivity : ComponentActivity() {
      */
     companion object {
         private const val PLAIN_TEXT_MIME_TYPE: String = "text/plain"
+        private const val PNG_MIME_TYPE: String = "image/png"
         private const val SHARE_CHOOSER_TITLE: String = "Open Workout Brief in Gemini"
+        private const val FEEDBACK_SHARE_SUBJECT: String = "SimplyFit Feedback & Diagnostics"
+        private const val FEEDBACK_SHARE_CHOOSER_TITLE: String = "Share SimplyFit Feedback Bundle"
     }
 }

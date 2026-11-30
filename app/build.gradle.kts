@@ -18,6 +18,17 @@ val defaultGeminiApiKey: String = localProperties
     .trim()
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
+val defaultGitHubFeedbackToken: String = localProperties
+    .getProperty("GITHUB_FEEDBACK_TOKEN", "")
+    .trim()
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+val defaultGitHubFeedbackRepo: String = localProperties
+    .getProperty("GITHUB_FEEDBACK_REPO", "ravisvi/fit")
+    .trim()
+    .ifEmpty { "ravisvi/fit" }
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
 
 android {
     namespace = "com.ravi.fit"
@@ -32,6 +43,8 @@ android {
         versionCode = 2
         versionName = "0.2.0"
         buildConfigField("String", "DEFAULT_GEMINI_API_KEY", "\"$defaultGeminiApiKey\"")
+        buildConfigField("String", "DEFAULT_GITHUB_FEEDBACK_TOKEN", "\"$defaultGitHubFeedbackToken\"")
+        buildConfigField("String", "DEFAULT_GITHUB_FEEDBACK_REPO", "\"$defaultGitHubFeedbackRepo\"")
     }
 
     buildTypes {

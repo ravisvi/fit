@@ -68,6 +68,17 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Scoped FileProvider strictly for opt-in feedback screenshot Share Sheet fallback -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.feedback.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/feedback_file_paths" />
+        </provider>
+
     </application>
 
 </manifest>

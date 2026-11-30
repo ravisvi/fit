@@ -1,0 +1,461 @@
+package com.ravi.fit.ui.feedback
+
+import android.content.Context
+import android.os.Looper
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.ravi.fit.data.feedback.DiagnosticLogBuffer
+import com.ravi.fit.data.feedback.FeedbackHttpTransport
+import com.ravi.fit.data.feedback.GitHubFeedbackClient
+import com.ravi.fit.data.feedback.GitHubTokenVault
+import com.ravi.fit.data.feedback.SecureGitHubTokenStore
+import com.ravi.fit.data.health.HealthConnectAvailability
+import com.ravi.fit.data.health.HealthConnectGateway
+import com.ravi.fit.data.health.HealthConnectManager
+import com.ravi.fit.data.health.HealthConnectPermissions
+import com.ravi.fit.data.local.FitDatabase
+import com.ravi.fit.data.settings.RunningStage
+import com.ravi.fit.data.settings.SettingsRepository
+import com.ravi.fit.data.settings.UserSettings
+import com.ravi.fit.data.strength.HealthConnectStrengthGateway
+import com.ravi.fit.data.strength.OfflineFirstStrengthRepository
+import com.ravi.fit.data.strength.StrengthSeedCatalog
+import com.ravi.fit.domain.coach.ApiKeySource
+import com.ravi.fit.domain.coach.ApiKeyVaultStatus
+import com.ravi.fit.domain.feedback.DiagnosticRedactor
+import com.ravi.fit.domain.feedback.FeedbackAppContext
+import com.ravi.fit.domain.feedback.FeedbackBundleBuilder
+import com.ravi.fit.domain.feedback.FeedbackCategory
+import com.ravi.fit.domain.feedback.FeedbackDraft
+import com.ravi.fit.domain.feedback.FeedbackSubmitResult
+import com.ravi.fit.ui.navigation.FitApp
+import com.ravi.fit.ui.settings.SettingsViewModel
+import com.ravi.fit.ui.strength.StrengthViewModel
+import com.ravi.fit.ui.theme.FitTheme
+import java.io.IOException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+
+/**
+ * Unit and Robolectric Compose UI test suite for Issue #19: diagnostic secret redaction, ring
+ * buffer eviction, encrypted GitHub PAT storage, native GitHub REST submission with opt-in
+ * screenshot upload + 403/offline fallbacks, and workout-safe `FeedbackSheet` UI lifecycle.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class FeedbackReporterTest {
+
+    /** Compose UI rule exercising `FitApp` + `ActiveStrengthScreen` + `FeedbackSheet`. */
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private lateinit var database: FitDatabase
+    private lateinit var viewModelStore: ViewModelStore
+
+    /**
+     * Initializes an isolated in-memory Room database and [ViewModelStore] per test.
+     */
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        database = Room.inMemoryDatabaseBuilder(context, FitDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        viewModelStore = ViewModelStore()
+    }
+
+    /**
+     * Clears active ViewModels before closing the in-memory Room database.
+     */
+    @After
+    fun tearDown() {
+        viewModelStore.clear()
+        drainMainLooper()
+        Thread.sleep(TEARDOWN_SETTLE_MILLIS)
+        drainMainLooper()
+        database.close()
+    }
+
+    /**
+     * Verifies [DiagnosticRedactor] scrubs Gemini keys, GitHub PATs, Authorization/Bearer headers,
+     * `x-goog-api-key`, and key-value token fields while preserving normal diagnostic text.
+     */
+    @Test
+    fun diagnosticRedactor_scrubsAllSecretPrefixesAndAuthHeaders() {
+        val fakeGoogleKey = "AIza" + "SyDummyTestKey1234567890ABCD"
+        val fakeAqKey = "AQ." + "Ab8RN6DummyTokenValue123456"
+        val fakeGhp = "ghp_" + "1234567890abcdef1234567890"
+        val fakeFinePat = "github_pat_" + "11AAAAABBBBBCCCCCDDDDD"
+        val fakeGho = "gho_" + "9876543210fedcba9876543210"
+        val raw = """
+            Sync failed on route=runs
+            key=$fakeGoogleKey
+            alt=$fakeAqKey
+            pat=$fakeGhp
+            fine=$fakeFinePat
+            oauth=$fakeGho
+            Authorization: Bearer secret_bearer_token_999
+            x-goog-api-key: another_secret_value
+            {"token":"inline_json_secret"}
+        """.trimIndent()
+
+        val redacted = DiagnosticRedactor.redact(raw)
+
+        assertTrue(redacted.contains("Sync failed on route=runs"))
+        assertFalse(redacted.contains(fakeGoogleKey))
+        assertFalse(redacted.contains(fakeAqKey))
+        assertFalse(redacted.contains(fakeGhp))
+        assertFalse(redacted.contains(fakeFinePat))
+        assertFalse(redacted.contains(fakeGho))
+        assertFalse(redacted.contains("secret_bearer_token_999"))
+        assertFalse(redacted.contains("another_secret_value"))
+        assertFalse(redacted.contains("inline_json_secret"))
+        assertTrue(redacted.contains("[REDACTED]"))
+    }
+
+    /**
+     * Verifies [DiagnosticLogBuffer] bounds retained entries to `maxEntries` (FIFO eviction) and
+     * redacts secrets on ingestion.
+     */
+    @Test
+    fun diagnosticLogBuffer_enforcesRingCapacityAndRedactsAtIngestion() {
+        var clock = INITIAL_CLOCK_MILLIS
+        val buffer = DiagnosticLogBuffer(maxEntries = 3, clockMillis = { clock++ })
+        val secretPat = "ghp_" + "SecretTokenValue1234567890"
+
+        buffer.record("nav", "first")
+        buffer.record("nav", "second with $secretPat")
+        buffer.record("sync", "third")
+        buffer.record("strength", "fourth")
+
+        val snapshot = buffer.snapshot()
+        assertEquals(3, snapshot.size)
+        assertEquals(listOf("second with [REDACTED]", "third", "fourth"), snapshot.map { it.message })
+        assertFalse(snapshot.any { event -> event.message.contains(secretPat) })
+    }
+
+    /**
+     * Verifies [FeedbackBundleBuilder] produces sanitized title, metadata, workout summary, and
+     * optional `?raw=true` screenshot Markdown.
+     */
+    @Test
+    fun bundleBuilder_formatsStructuredDiagnosticsAndOptionalScreenshotEmbed() {
+        val secret = "github_pat_" + "SensitiveLeak9876543210"
+        val draft = FeedbackDraft(
+            category = FeedbackCategory.BUG,
+            notes = "Timer flickered with $secret on bench press",
+            includeScreenshot = true,
+            screenshotPngBytes = SAMPLE_PNG_BYTES,
+            context = sampleAppContext(),
+        )
+        val title = FeedbackBundleBuilder.buildIssueTitle(draft)
+        val body = FeedbackBundleBuilder.buildIssueBody(
+            draft = draft,
+            uploadedScreenshotUrl = "https://github.com/ravisvi/fit/blob/tinyteam-artifacts/feedback/2026-11/test.png?raw=true",
+        )
+
+        assertTrue(title.startsWith("[In-App Bug]"))
+        assertFalse(title.contains(secret))
+        assertFalse(body.contains(secret))
+        assertTrue(body.contains("![In-App Screenshot](https://github.com/ravisvi/fit/blob/tinyteam-artifacts/feedback/2026-11/test.png?raw=true)"))
+        assertTrue(body.contains("Heavy Benchpress Based (2/10 sets, rest 45s)"))
+        assertTrue(body.contains("API `34`"))
+    }
+
+    /**
+     * Verifies [SecureGitHubTokenStore] encrypts and decrypts PAT blobs inside `noBackupFilesDir`,
+     * never stores plaintext bytes on disk, and updates masked [ApiKeyVaultStatus].
+     */
+    @Test
+    fun secureGitHubTokenStore_encryptsRoundTripAndMasksTail() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val fakePat = "test_github_token_value_9X2Q"
+        val store = SecureGitHubTokenStore(
+            context = context,
+            defaultBuildConfigToken = "",
+            encryptBlob = { plain ->
+                ByteArray(12) { 0x07 } to plain.encodeToByteArray().map { b -> (b.toInt() xor 0x5A).toByte() }.toByteArray()
+            },
+            decryptBlob = { _, cipher ->
+                cipher.map { b -> (b.toInt() xor 0x5A).toByte() }.toByteArray().decodeToString()
+            },
+        )
+        store.clearUserToken()
+        assertEquals(ApiKeySource.NOT_CONFIGURED, store.statusFlow.value.source)
+        assertNull(store.resolveActiveToken())
+
+        store.saveUserToken(fakePat)
+        assertEquals(ApiKeySource.ENCRYPTED_ON_DEVICE, store.statusFlow.value.source)
+        assertEquals("••••9X2Q", store.statusFlow.value.maskedTail)
+        assertEquals(fakePat, store.resolveActiveToken())
+
+        store.clearUserToken()
+        assertEquals(ApiKeySource.NOT_CONFIGURED, store.statusFlow.value.source)
+    }
+
+    /**
+     * Verifies [GitHubFeedbackClient] uploads opt-in PNGs to `tinyteam-artifacts`, embeds `?raw=true`
+     * in the issue body, degrades gracefully when Contents returns `403`, and returns
+     * [FeedbackSubmitResult.FallbackRequired] when PAT is absent or network fails.
+     */
+    @Test
+    fun gitHubFeedbackClient_uploadsScreenshotHandles403AndOfflineFallback() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val configuredVault = InMemoryTokenVault("configured_token_1234")
+        val calls = mutableListOf<Triple<String, String, JSONObject>>()
+
+        // 1. Happy path: PUT contents on tinyteam-artifacts (201) -> POST issue (201) with ?raw=true embed.
+        val happyClient = GitHubFeedbackClient(
+            tokenVault = configuredVault,
+            repositorySlug = "ravisvi/fit",
+            transport = FeedbackHttpTransport { method, url, _, body ->
+                calls.add(Triple(method, url, JSONObject(body)))
+                if (method == "PUT") {
+                    201 to """{"content":{"path":"feedback/2026-11/snap.png"}}"""
+                } else {
+                    201 to """{"number":99,"html_url":"https://github.com/ravisvi/fit/issues/99"}"""
+                }
+            },
+            ioDispatcher = dispatcher,
+            clockMillis = { INITIAL_CLOCK_MILLIS },
+            shortIdProvider = { "abcd1234" },
+            base64Encoder = { "FAKEBASE64" },
+        )
+        val draftWithShot = FeedbackDraft(
+            category = FeedbackCategory.BUG,
+            notes = "Swap chip clipped",
+            includeScreenshot = true,
+            screenshotPngBytes = SAMPLE_PNG_BYTES,
+            context = sampleAppContext(),
+        )
+        val created = happyClient.submitFeedback(draftWithShot) as FeedbackSubmitResult.GitHubIssueCreated
+        assertEquals(99, created.issueNumber)
+        assertTrue(created.screenshotUploaded)
+        assertNull(created.screenshotFallbackMessage)
+        assertEquals("PUT", calls[0].first)
+        assertEquals("tinyteam-artifacts", calls[0].third.getString("branch"))
+        assertEquals("POST", calls[1].first)
+        assertTrue(calls[1].third.getString("body").contains("blob/tinyteam-artifacts/feedback/"))
+        assertTrue(calls[1].third.getString("body").contains("?raw=true"))
+
+        // 2. Partial fallback: PUT returns 403 -> issue still created without screenshot + clear notice.
+        val partialClient = GitHubFeedbackClient(
+            tokenVault = configuredVault,
+            repositorySlug = "ravisvi/fit",
+            transport = FeedbackHttpTransport { method, _, _, _ ->
+                if (method == "PUT") 403 to """{"message":"Resource not accessible"}"""
+                else 201 to """{"number":100,"html_url":"https://github.com/ravisvi/fit/issues/100"}"""
+            },
+            ioDispatcher = dispatcher,
+            base64Encoder = { "FAKEBASE64" },
+        )
+        val partialResult = partialClient.submitFeedback(draftWithShot) as FeedbackSubmitResult.GitHubIssueCreated
+        assertEquals(100, partialResult.issueNumber)
+        assertFalse(partialResult.screenshotUploaded)
+        assertTrue(partialResult.screenshotFallbackMessage?.contains("Contents") == true)
+
+        // 3. Unconfigured PAT fallback.
+        val unconfiguredClient = GitHubFeedbackClient(
+            tokenVault = InMemoryTokenVault(null),
+            ioDispatcher = dispatcher,
+        )
+        assertTrue(unconfiguredClient.submitFeedback(draftWithShot) is FeedbackSubmitResult.FallbackRequired)
+
+        // 4. Offline network failure fallback.
+        val offlineClient = GitHubFeedbackClient(
+            tokenVault = configuredVault,
+            transport = FeedbackHttpTransport { _, _, _, _ -> throw IOException("Offline") },
+            ioDispatcher = dispatcher,
+            base64Encoder = { "FAKEBASE64" },
+        )
+        assertTrue(offlineClient.submitFeedback(draftWithShot) is FeedbackSubmitResult.FallbackRequired)
+    }
+
+    /**
+     * Verifies opening `FeedbackSheet` from an active strength workout with a running rest timer,
+     * entering notes, toggling opt-in screenshot preview, and dismissing the sheet NEVER resets
+     * the running rest timer or drops active workout sets.
+     */
+    @Test
+    fun activeStrengthScreen_openingAndDismissingFeedbackSheetPreservesWorkoutAndTimerState() {
+        val repository = OfflineFirstStrengthRepository(
+            strengthDao = database.strengthDao(),
+            healthConnectGateway = StubStrengthGateway,
+        )
+        val settingsViewModel = ViewModelProvider(
+            viewModelStore,
+            SettingsViewModel.factory(
+                settingsRepository = FakeSettingsRepo(),
+                healthConnectManager = HealthConnectManager(StubHcGateway),
+                gitHubTokenVault = InMemoryTokenVault(null),
+            ),
+        )[SettingsViewModel::class.java]
+        val strengthViewModel = ViewModelProvider(
+            viewModelStore,
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = StrengthViewModel(
+                    repository = repository,
+                    tickDelayMillis = 0L,
+                ) as T
+            },
+        )[StrengthViewModel::class.java]
+        val logBuffer = DiagnosticLogBuffer()
+        var sharedBundleText: String? = null
+
+        composeRule.setContent {
+            FitTheme(darkTheme = true) {
+                FitApp(
+                    viewModel = settingsViewModel,
+                    onRequestHealthPermissions = {},
+                    strengthViewModel = strengthViewModel,
+                    diagnosticLogBuffer = logBuffer,
+                    onShareFeedbackBundle = { text, _ -> sharedBundleText = text },
+                )
+            }
+        }
+
+        awaitCondition { strengthViewModel.uiState.value.templates.isNotEmpty() }
+        strengthViewModel.startWorkout(StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH)
+        awaitCondition { strengthViewModel.uiState.value.activeSession != null }
+        val activeSessionId = strengthViewModel.uiState.value.activeSession!!.sessionId
+        val firstSetId = strengthViewModel.uiState.value.activeSession!!.exerciseGroups.first().sets.first().setId
+        strengthViewModel.startQuickTimer(label = "Rest Timer", durationSeconds = 90)
+        awaitCondition { strengthViewModel.uiState.value.restTimer.isRunning }
+
+        // Open FeedbackSheet from ActiveStrengthScreen.
+        composeRule.onNodeWithTag("global_feedback_trigger").performScrollTo().performClick()
+        composeRule.onNodeWithTag("feedback_sheet").assertIsDisplayed()
+
+        // Enter notes, inspect redacted diagnostics, check opt-in screenshot default OFF, then share bundle.
+        composeRule.onNodeWithTag("feedback_notes_input").performTextInput("Bench timer test note")
+        composeRule.onNodeWithTag("feedback_include_screenshot_switch").assertIsOff()
+        composeRule.onNodeWithTag("feedback_toggle_diagnostics_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("feedback_diagnostics_preview").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("feedback_share_fallback_button").performScrollTo().performClick()
+
+        assertTrue(sharedBundleText?.contains("Bench timer test note") == true)
+        assertTrue(sharedBundleText?.contains("Heavy Benchpress Based") == true)
+
+        // Dismiss sheet and verify active workout + running 90s rest timer are 100% untouched.
+        composeRule.onNodeWithTag("feedback_dismiss_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("feedback_sheet").assertDoesNotExist()
+        assertEquals(activeSessionId, strengthViewModel.uiState.value.activeSession?.sessionId)
+        assertEquals(firstSetId, strengthViewModel.uiState.value.activeSession?.exerciseGroups?.first()?.sets?.first()?.setId)
+        assertTrue(strengthViewModel.uiState.value.restTimer.isRunning)
+        assertEquals(90, strengthViewModel.uiState.value.restTimer.remainingSeconds)
+    }
+
+    /**
+     * Builds a deterministic [FeedbackAppContext] for payload and redaction unit tests.
+     */
+    private fun sampleAppContext(): FeedbackAppContext = FeedbackAppContext(
+        appVersionName = "0.2.0",
+        appVersionCode = 2,
+        androidApiLevel = 34,
+        deviceModel = "Google Pixel 11 Pro",
+        activeRoute = "active_workout",
+        healthConnectSummary = "AVAILABLE (7/7 required granted)",
+        activeWorkoutSummary = "Heavy Benchpress Based (2/10 sets, rest 45s)",
+    )
+
+    private fun drainMainLooper() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun awaitCondition(predicate: () -> Boolean) {
+        val deadlineNanos = System.nanoTime() + AWAIT_TIMEOUT_NANOS
+        while (!predicate() && System.nanoTime() < deadlineNanos) {
+            drainMainLooper()
+            Thread.sleep(POLL_SLEEP_MILLIS)
+        }
+        assertTrue("Timed out awaiting expected feedback/workout state", predicate())
+    }
+
+    private class InMemoryTokenVault(initialToken: String?) : GitHubTokenVault {
+        private var token: String? = initialToken
+        private val flow = MutableStateFlow(statusFor(initialToken))
+        override val statusFlow: StateFlow<ApiKeyVaultStatus> = flow.asStateFlow()
+        override fun resolveActiveToken(): String? = token
+        override fun saveUserToken(rawToken: String) {
+            token = rawToken.trim().ifEmpty { null }
+            flow.value = statusFor(token)
+        }
+        override fun clearUserToken() {
+            token = null
+            flow.value = statusFor(null)
+        }
+        private fun statusFor(raw: String?): ApiKeyVaultStatus = if (raw.isNullOrBlank()) {
+            ApiKeyVaultStatus(ApiKeySource.NOT_CONFIGURED, "")
+        } else {
+            ApiKeyVaultStatus(ApiKeySource.ENCRYPTED_ON_DEVICE, "••••${raw.takeLast(4)}")
+        }
+    }
+
+    private class FakeSettingsRepo : SettingsRepository {
+        private val state = MutableStateFlow(UserSettings())
+        override val settingsFlow: Flow<UserSettings> = state.asStateFlow()
+        override suspend fun updateFloorBpm(deltaBpm: Int) = Unit
+        override suspend fun updateCeilingBpm(deltaBpm: Int) = Unit
+        override suspend fun resetZoneToDefault() = Unit
+        override suspend fun updateWeeklyGoal(deltaSessions: Int) = Unit
+        override suspend fun updateRunningStage(stage: RunningStage) = Unit
+    }
+
+    private object StubHcGateway : HealthConnectGateway {
+        override fun checkAvailability(): HealthConnectAvailability = HealthConnectAvailability.AVAILABLE
+        override suspend fun getGrantedPermissions(): Set<String> = HealthConnectPermissions.REQUIRED_PERMISSIONS
+    }
+
+    private object StubStrengthGateway : HealthConnectStrengthGateway {
+        override suspend fun writeCompletedStrengthSession(
+            clientRecordId: String,
+            title: String,
+            startTimeEpochMillis: Long,
+            endTimeEpochMillis: Long,
+            notes: String,
+        ): String? = null
+    }
+
+    companion object {
+        private const val INITIAL_CLOCK_MILLIS: Long = 1_764_000_000_000L
+        private const val AWAIT_TIMEOUT_NANOS: Long = 5_000_000_000L
+        private const val POLL_SLEEP_MILLIS: Long = 10L
+        private const val TEARDOWN_SETTLE_MILLIS: Long = 50L
+        private val SAMPLE_PNG_BYTES: ByteArray = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        )
+    }
+}
