@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import com.ravi.fit.domain.aerobic.RunFormatters
 import com.ravi.fit.domain.strength.ActiveExerciseGroup
 import com.ravi.fit.domain.strength.ActiveWorkoutSession
+import com.ravi.fit.domain.strength.LiveHeartRateStatus
+import com.ravi.fit.domain.strength.LiveStrengthHeartRateState
 import com.ravi.fit.domain.strength.LoggedStrengthSet
 import com.ravi.fit.domain.strength.MovementPattern
 import com.ravi.fit.domain.strength.RestTimerState
@@ -150,6 +152,7 @@ fun ActiveStrengthScreen(
             ActiveWorkoutStickyTopBar(
                 title = session.title,
                 elapsedSeconds = elapsedSeconds,
+                liveHeartRate = viewState.liveHeartRate,
                 focusBadge = session.sessionFocusBadge,
                 showCollapsedFocusBadge = anySetCompleted,
                 finishButtonEnabled = !viewState.showFinishTemplatePrompt,
@@ -282,6 +285,7 @@ private fun FinishTemplateChoiceDialog(
  *
  * @param title Active workout title.
  * @param elapsedSeconds Live elapsed duration in whole seconds.
+ * @param liveHeartRate Strength-only [LiveStrengthHeartRateState] streamed from the Pixel Watch companion.
  * @param focusBadge Optional focus badge text displayed once a set is completed.
  * @param showCollapsedFocusBadge `true` once Set 1 is completed and the inline focus card collapses.
  * @param finishButtonEnabled Whether the sticky `"Finish"` button accepts taps (disabled while modal is open).
@@ -293,6 +297,7 @@ private fun FinishTemplateChoiceDialog(
 private fun ActiveWorkoutStickyTopBar(
     title: String,
     elapsedSeconds: Long,
+    liveHeartRate: LiveStrengthHeartRateState,
     focusBadge: String?,
     showCollapsedFocusBadge: Boolean,
     finishButtonEnabled: Boolean,
@@ -336,8 +341,17 @@ private fun ActiveWorkoutStickyTopBar(
                     horizontalArrangement = Arrangement.spacedBy(TopBarGap),
                 ) {
                     ElapsedTimeBadge(elapsedSeconds = elapsedSeconds)
+                    if (liveHeartRate.shouldShowBadge && liveHeartRate.bpm != null) {
+                        LiveHeartRateBadge(
+                            bpm = liveHeartRate.bpm,
+                            isStale = liveHeartRate.status == LiveHeartRateStatus.STALE,
+                        )
+                    }
                     if (showCollapsedFocusBadge && focusBadge != null) {
-                        CollapsedFocusChip(focusBadge = focusBadge)
+                        CollapsedFocusChip(
+                            focusBadge = focusBadge,
+                            modifier = Modifier.weight(FULL_WEIGHT, fill = false),
+                        )
                     }
                 }
             }
@@ -365,13 +379,59 @@ private fun ActiveWorkoutStickyTopBar(
 }
 
 /**
+ * Compact semantic pill rendering live Strength heart rate (`♥ 132`) beside [ElapsedTimeBadge]
+ * without crowding `"✨ Tailor"` or `"Finish"` at `1.3x` font scale.
+ *
+ * @param bpm Latest valid heart rate in beats per minute from the Pixel Watch companion.
+ * @param isStale `true` when the reading is older than `15s` and rendered with muted emphasis.
+ */
+@Composable
+private fun LiveHeartRateBadge(
+    bpm: Int,
+    isStale: Boolean,
+) {
+    val semantics = FitThemeTokens.semanticColors
+    val containerColor = if (isStale) {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    } else {
+        semantics.alertContainer
+    }
+    val contentColor = if (isStale) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        semantics.onAlertContainer
+    }
+    Surface(
+        shape = RoundedCornerShape(ElapsedBadgeCornerRadius),
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = Modifier.testTag("active_live_heart_rate_badge"),
+    ) {
+        Text(
+            text = "♥ $bpm",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = SINGLE_LINE,
+            modifier = Modifier.padding(
+                horizontal = ElapsedBadgeHorizontalPadding,
+                vertical = ElapsedBadgeVerticalPadding,
+            ),
+        )
+    }
+}
+
+/**
  * Compact semantic pill displaying the active session focus badge in the top bar once Set 1 is
  * completed: Amber (`"▲ ..."`) for Re-entry/Ramp-back tiers, Cobalt (`"🎯 ..."`) otherwise.
  *
  * @param focusBadge Short focus tag (e.g., `"Re-entry"` or `"Express 30m"`).
+ * @param modifier Optional [Modifier] applied to the chip container (supports constrained `weight`).
  */
 @Composable
-private fun CollapsedFocusChip(focusBadge: String) {
+private fun CollapsedFocusChip(
+    focusBadge: String,
+    modifier: Modifier = Modifier,
+) {
     val semantics = FitThemeTokens.semanticColors
     val isLayoffBadge = focusBadge.contains("Re-entry", ignoreCase = true) ||
         focusBadge.contains("Ramp", ignoreCase = true)
@@ -382,7 +442,7 @@ private fun CollapsedFocusChip(focusBadge: String) {
         shape = RoundedCornerShape(FocusPillCornerRadius),
         color = containerColor,
         contentColor = contentColor,
-        modifier = Modifier.testTag("active_collapsed_focus_chip"),
+        modifier = modifier.testTag("active_collapsed_focus_chip"),
     ) {
         Text(
             text = "$prefix $focusBadge",

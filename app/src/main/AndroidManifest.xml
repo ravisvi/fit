@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.health.READ_STEPS" />
     <uses-permission android:name="android.permission.health.READ_ELEVATION_GAINED" />
     <uses-permission android:name="android.permission.health.WRITE_EXERCISE" />
+    <!-- Optional strength-session HR write when watch live HR companion is active -->
+    <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" />
 
     <!-- Network access strictly for on-demand Cloud Gemini AI Coach requests -->
     <uses-permission android:name="android.permission.INTERNET" />

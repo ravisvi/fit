@@ -17,8 +17,11 @@ import com.ravi.fit.data.runs.RunRepository
 import com.ravi.fit.data.settings.DataStoreSettingsRepository
 import com.ravi.fit.data.settings.SettingsRepository
 import com.ravi.fit.data.strength.AndroidHealthConnectStrengthGateway
+import com.ravi.fit.data.strength.HealthConnectStrengthGateway
 import com.ravi.fit.data.strength.OfflineFirstStrengthRepository
+import com.ravi.fit.data.strength.StrengthHeartRateSource
 import com.ravi.fit.data.strength.StrengthRepository
+import com.ravi.fit.data.strength.WearableStrengthHeartRateSource
 import com.ravi.fit.ui.strength.AndroidVibrationCueEmitter
 import com.ravi.fit.ui.strength.HapticCueEmitter
 
@@ -35,6 +38,8 @@ import com.ravi.fit.ui.strength.HapticCueEmitter
  * @property apiKeyVault Hardware-backed `AndroidKeyStore` [ApiKeyVault] for Gemini API keys.
  * @property coachRepository Unified Running + Strength [CoachRepository] backed by Room and Gemini HTTPS.
  * @property strengthRepository Offline-first [StrengthRepository] managing templates, live sessions, and sets.
+ * @property healthConnectStrengthGateway [HealthConnectStrengthGateway] writing completed strength sessions and optional HR.
+ * @property strengthHeartRateSource Strength-only [StrengthHeartRateSource] receiving live watch BPM over Wearable Data Layer.
  * @property hapticCueEmitter Haptics-only [HapticCueEmitter] for rest and circuit interval buzzes.
  */
 class AppContainer(context: Context) {
@@ -61,8 +66,16 @@ class AppContainer(context: Context) {
     /** Unified Running + Strength [CoachRepository] backed by Room and Gemini HTTPS. */
     val coachRepository: CoachRepository = obtainCoachRepository(database, apiKeyVault)
 
+    /** Health Connect writer for completed strength workouts and optional watch HR samples. */
+    val healthConnectStrengthGateway: HealthConnectStrengthGateway =
+        obtainHealthConnectStrengthGateway(appContext)
+
     /** Offline-first [StrengthRepository] managing templates, live sessions, and sets. */
-    val strengthRepository: StrengthRepository = obtainStrengthRepository(appContext, database)
+    val strengthRepository: StrengthRepository =
+        obtainStrengthRepository(database, healthConnectStrengthGateway)
+
+    /** Strength-only [StrengthHeartRateSource] streaming live Pixel Watch HR during active lifts. */
+    val strengthHeartRateSource: StrengthHeartRateSource = obtainStrengthHeartRateSource(appContext)
 
     /** Haptics-only [HapticCueEmitter] for rest and circuit interval buzzes (zero audio focus). */
     val hapticCueEmitter: HapticCueEmitter = obtainHapticCueEmitter(appContext)
@@ -94,7 +107,13 @@ class AppContainer(context: Context) {
         private var cachedCoachRepository: CoachRepository? = null
 
         @Volatile
+        private var cachedHealthConnectStrengthGateway: HealthConnectStrengthGateway? = null
+
+        @Volatile
         private var cachedStrengthRepository: StrengthRepository? = null
+
+        @Volatile
+        private var cachedStrengthHeartRateSource: StrengthHeartRateSource? = null
 
         @Volatile
         private var cachedHapticCueEmitter: HapticCueEmitter? = null
@@ -213,21 +232,47 @@ class AppContainer(context: Context) {
         }
 
         /**
-         * Returns the shared [StrengthRepository] backed by [FitDatabase.strengthDao] and Health Connect.
+         * Returns the shared [HealthConnectStrengthGateway] writing completed lifts and optional HR.
          *
          * @param appContext Application-scoped [Context] used for Health Connect strength writes.
+         */
+        private fun obtainHealthConnectStrengthGateway(appContext: Context): HealthConnectStrengthGateway {
+            return cachedHealthConnectStrengthGateway ?: synchronized(this) {
+                cachedHealthConnectStrengthGateway ?: AndroidHealthConnectStrengthGateway(appContext).also { created ->
+                    cachedHealthConnectStrengthGateway = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared [StrengthRepository] backed by [FitDatabase.strengthDao] and [healthConnectGateway].
+         *
          * @param database Shared [FitDatabase] providing [FitDatabase.strengthDao].
+         * @param healthConnectGateway Shared [HealthConnectStrengthGateway] writing completed lifts.
          */
         private fun obtainStrengthRepository(
-            appContext: Context,
             database: FitDatabase,
+            healthConnectGateway: HealthConnectStrengthGateway,
         ): StrengthRepository {
             return cachedStrengthRepository ?: synchronized(this) {
                 cachedStrengthRepository ?: OfflineFirstStrengthRepository(
                     strengthDao = database.strengthDao(),
-                    healthConnectGateway = AndroidHealthConnectStrengthGateway(appContext),
+                    healthConnectGateway = healthConnectGateway,
                 ).also { created ->
                     cachedStrengthRepository = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared strength-only [StrengthHeartRateSource] backed by Wearable `MessageClient`.
+         *
+         * @param appContext Application-scoped [Context] resolving Wearable Play Services clients.
+         */
+        private fun obtainStrengthHeartRateSource(appContext: Context): StrengthHeartRateSource {
+            return cachedStrengthHeartRateSource ?: synchronized(this) {
+                cachedStrengthHeartRateSource ?: WearableStrengthHeartRateSource(appContext).also { created ->
+                    cachedStrengthHeartRateSource = created
                 }
             }
         }

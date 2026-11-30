@@ -11,6 +11,9 @@ import com.ravi.fit.data.ai.CoachRepository
 import com.ravi.fit.data.ai.GeminiCoachClient
 import com.ravi.fit.data.local.CoachingCueEntity
 import com.ravi.fit.data.settings.SettingsRepository
+import com.ravi.fit.data.strength.HealthConnectStrengthGateway
+import com.ravi.fit.data.strength.NoOpStrengthHeartRateSource
+import com.ravi.fit.data.strength.StrengthHeartRateSource
 import com.ravi.fit.data.strength.StrengthRepository
 import com.ravi.fit.data.strength.StrengthSeedCatalog
 import com.ravi.fit.domain.coach.CoachingCueKeys
@@ -27,10 +30,14 @@ import com.ravi.fit.domain.strength.CompletedStrengthWorkoutSummary
 import com.ravi.fit.domain.strength.ExerciseDefinition
 import com.ravi.fit.domain.strength.LayoffTier
 import com.ravi.fit.domain.strength.LegsReadiness
+import com.ravi.fit.domain.strength.LiveHeartRateSample
+import com.ravi.fit.domain.strength.LiveHeartRateStatus
+import com.ravi.fit.domain.strength.LiveStrengthHeartRateState
 import com.ravi.fit.domain.strength.MovementPattern
 import com.ravi.fit.domain.strength.RestTimerState
 import com.ravi.fit.domain.strength.SetType
 import com.ravi.fit.domain.strength.StrengthContinuityEngine
+import com.ravi.fit.domain.strength.StrengthHeartRateProtocol
 import com.ravi.fit.domain.strength.StrengthHubViewState
 import com.ravi.fit.domain.strength.TailorSheetUiState
 import com.ravi.fit.domain.strength.TailoredExerciseDiff
@@ -70,7 +77,9 @@ import kotlinx.coroutines.launch
  * @property settingsRepository Optional [SettingsRepository] supplying Gemini model and athlete profile settings.
  * @property apiKeyVault Optional [ApiKeyVault] checking whether a Gemini API key is configured before refining.
  * @property monotonicClockMillis Monotonic elapsed-millisecond clock anchoring wall-clock rest and circuit timers.
- * @property clockMillis Wall-clock provider returning current UTC epoch milliseconds for continuity and tailoring.
+ * @property clockMillis Wall-clock provider returning current UTC epoch milliseconds for continuity, tailoring, and HR freshness.
+ * @property heartRateSource Strength-only [StrengthHeartRateSource] streaming live Pixel Watch BPM during lifts.
+ * @property healthConnectStrengthGateway Optional [HealthConnectStrengthGateway] writing Strength HR samples on finish.
  */
 class StrengthViewModel(
     private val repository: StrengthRepository,
@@ -81,6 +90,8 @@ class StrengthViewModel(
     private val apiKeyVault: ApiKeyVault? = null,
     private val monotonicClockMillis: () -> Long = { SystemClock.elapsedRealtime() },
     private val clockMillis: () -> Long = System::currentTimeMillis,
+    private val heartRateSource: StrengthHeartRateSource = NoOpStrengthHeartRateSource,
+    private val healthConnectStrengthGateway: HealthConnectStrengthGateway? = null,
 ) : ViewModel() {
 
     private val restTimerFlow = MutableStateFlow(RestTimerState())
@@ -90,6 +101,7 @@ class StrengthViewModel(
     private val circuitPlayerFlow = MutableStateFlow(CircuitPlayerState())
     private val tailorStateFlow = MutableStateFlow(TailorInternalState())
     private val sessionFocusFlow = MutableStateFlow<SessionFocusOverlay?>(null)
+    private val liveHeartRateFlow = MutableStateFlow(LiveStrengthHeartRateState())
     private val coachingCuesFlow = coachRepository
         ?.observeCoachingCues()
         ?.onStart { emit(emptyList()) }
@@ -98,6 +110,10 @@ class StrengthViewModel(
     private var timerJob: Job? = null
     private var circuitJob: Job? = null
     private var tailorRefineJob: Job? = null
+    private var heartRateSampleJob: Job? = null
+    private var heartRateLeaseJob: Job? = null
+    private var activeHeartRateSessionId: String? = null
+    private val recordedHeartRateSamples: MutableList<LiveHeartRateSample> = mutableListOf()
     private var restTimerEndElapsedMillis: Long = 0L
     private var circuitPhaseEndElapsedMillis: Long = 0L
     private var timerFiveSecondAudioCueEnabled: Boolean = false
@@ -136,6 +152,7 @@ class StrengthViewModel(
         combine(
             tailorStateFlow.map { state -> state.sheet }.distinctUntilChanged(),
             sessionFocusFlow,
+            liveHeartRateFlow,
             ::TailoringUiSnapshot,
         ),
         ::assembleViewState,
@@ -155,6 +172,118 @@ class StrengthViewModel(
                     timerFiveSecondAudioCueEnabled = settings.timerFiveSecondAudioCueEnabled
                 }
             }
+        }
+        viewModelScope.launch {
+            repository.activeSessionFlow
+                .map { session -> session?.sessionId }
+                .distinctUntilChanged()
+                .collect(::syncStrengthHeartRateLease)
+        }
+    }
+
+    /**
+     * Releases any active strength heart-rate watch lease when [StrengthViewModel] is cleared.
+     */
+    override fun onCleared() {
+        val sessionId = activeHeartRateSessionId
+        stopStrengthHeartRateLeaseInternal(clearRecordedSamples = true)
+        if (sessionId != null) {
+            runCatching {
+                kotlinx.coroutines.runBlocking {
+                    heartRateSource.stopStrengthSessionLease(sessionId)
+                }
+            }
+        }
+        super.onCleared()
+    }
+
+    /**
+     * Scopes the Pixel Watch strength-only HR lease strictly to `activeSessionId != null`,
+     * leaving running sessions completely untouched.
+     *
+     * @param activeSessionId Active strength workout session ID, or `null` when idle.
+     */
+    private suspend fun syncStrengthHeartRateLease(activeSessionId: String?) {
+        val previousId = activeHeartRateSessionId
+        if (previousId == activeSessionId) return
+        if (previousId != null) {
+            stopStrengthHeartRateLeaseInternal(clearRecordedSamples = true)
+            heartRateSource.stopStrengthSessionLease(previousId)
+        }
+        if (activeSessionId != null) {
+            startStrengthHeartRateLeaseInternal(activeSessionId)
+        }
+    }
+
+    /**
+     * Starts sample collection and periodic lease renewal heartbeats for [sessionId].
+     *
+     * @param sessionId Active strength workout session identifier.
+     */
+    private suspend fun startStrengthHeartRateLeaseInternal(sessionId: String) {
+        activeHeartRateSessionId = sessionId
+        recordedHeartRateSamples.clear()
+        liveHeartRateFlow.value = LiveStrengthHeartRateState(status = LiveHeartRateStatus.DISCONNECTED)
+        heartRateSource.startStrengthSessionLease(sessionId)
+        heartRateSampleJob = viewModelScope.launch {
+            heartRateSource.samplesFlow.collect(::recordIncomingHeartRateSample)
+        }
+        if (tickDelayMillis > 0L) {
+            heartRateLeaseJob = viewModelScope.launch {
+                while (activeHeartRateSessionId == sessionId) {
+                    delay(StrengthHeartRateProtocol.LEASE_HEARTBEAT_INTERVAL_MILLIS)
+                    heartRateSource.renewStrengthSessionLease(sessionId)
+                    refreshLiveHeartRateFreshness()
+                }
+            }
+        }
+    }
+
+    /**
+     * Cancels local HR collection/heartbeat jobs and resets badge state to `DISCONNECTED`.
+     *
+     * @param clearRecordedSamples Whether to clear the in-memory HR buffer for the session.
+     */
+    private fun stopStrengthHeartRateLeaseInternal(clearRecordedSamples: Boolean) {
+        activeHeartRateSessionId = null
+        heartRateSampleJob?.cancel()
+        heartRateSampleJob = null
+        heartRateLeaseJob?.cancel()
+        heartRateLeaseJob = null
+        liveHeartRateFlow.value = LiveStrengthHeartRateState(status = LiveHeartRateStatus.DISCONNECTED)
+        if (clearRecordedSamples) {
+            recordedHeartRateSamples.clear()
+        }
+    }
+
+    /**
+     * Buffers a valid strength-window [sample] and transitions [liveHeartRateFlow] to `LIVE`.
+     *
+     * @param sample Incoming watch [LiveHeartRateSample].
+     */
+    private fun recordIncomingHeartRateSample(sample: LiveHeartRateSample) {
+        if (activeHeartRateSessionId == null) return
+        if (recordedHeartRateSamples.size < MAX_RECORDED_HR_SAMPLES) {
+            recordedHeartRateSamples.add(sample)
+        }
+        liveHeartRateFlow.value = LiveStrengthHeartRateState(
+            bpm = sample.bpm,
+            lastUpdatedEpochMillis = sample.recordedAtEpochMillis,
+            status = LiveHeartRateStatus.LIVE,
+        )
+    }
+
+    /**
+     * Marks the displayed HR badge [LiveHeartRateStatus.STALE] when the latest sample age exceeds
+     * [StrengthHeartRateProtocol.STALE_THRESHOLD_MILLIS].
+     */
+    internal fun refreshLiveHeartRateFreshness() {
+        val current = liveHeartRateFlow.value
+        val lastUpdated = current.lastUpdatedEpochMillis ?: return
+        if (current.status == LiveHeartRateStatus.DISCONNECTED) return
+        val ageMillis = clockMillis() - lastUpdated
+        if (ageMillis > StrengthHeartRateProtocol.STALE_THRESHOLD_MILLIS && current.status != LiveHeartRateStatus.STALE) {
+            liveHeartRateFlow.value = current.copy(status = LiveHeartRateStatus.STALE)
         }
     }
 
@@ -1145,13 +1274,19 @@ class StrengthViewModel(
      */
     fun completeWorkout(updateMasterTemplate: Boolean) {
         val sessionId = uiState.value.activeSession?.sessionId ?: return
+        val capturedSamples = recordedHeartRateSamples.toList()
         finishPromptFlow.value = false
         sessionFocusFlow.value = null
         skipTimer()
         stopGuidedCircuit()
+        stopStrengthHeartRateLeaseInternal(clearRecordedSamples = true)
         viewModelScope.launch {
+            heartRateSource.stopStrengthSessionLease(sessionId)
             val summary = repository.finishSession(sessionId, updateMasterTemplate)
             if (summary != null) {
+                if (capturedSamples.isNotEmpty()) {
+                    healthConnectStrengthGateway?.writeStrengthHeartRateSamples(summary.sessionId, capturedSamples)
+                }
                 coachRepository?.clearAcceptedStrengthSwap(summary.sourceTemplateId)
                 selectedCoachSessionIdFlow.value = summary.sessionId
             }
@@ -1183,7 +1318,11 @@ class StrengthViewModel(
         sessionFocusFlow.value = null
         skipTimer()
         stopGuidedCircuit()
-        viewModelScope.launch { repository.discardSession(sessionId) }
+        stopStrengthHeartRateLeaseInternal(clearRecordedSamples = true)
+        viewModelScope.launch {
+            heartRateSource.stopStrengthSessionLease(sessionId)
+            repository.discardSession(sessionId)
+        }
     }
 
     /**
@@ -1480,6 +1619,7 @@ class StrengthViewModel(
             circuitPlayer = ephemeral.circuitPlayer,
             continuityByTemplateId = snapshot.continuityByTemplateId,
             tailorSheet = tailoring.tailorSheet,
+            liveHeartRate = tailoring.liveHeartRate,
         )
     }
 
@@ -1662,14 +1802,16 @@ class StrengthViewModel(
     )
 
     /**
-     * Internal holder grouping open tailor sheet state and active session focus.
+     * Internal holder grouping open tailor sheet state, active session focus, and live watch HR.
      *
      * @property tailorSheet Active [TailorSheetUiState] modal state.
      * @property sessionFocus Ephemeral focus cue & badge attached to a tailored live session.
+     * @property liveHeartRate Strength-only [LiveStrengthHeartRateState] from the watch companion.
      */
     private data class TailoringUiSnapshot(
         val tailorSheet: TailorSheetUiState,
         val sessionFocus: SessionFocusOverlay?,
+        val liveHeartRate: LiveStrengthHeartRateState,
     )
 
     /**
@@ -1698,16 +1840,20 @@ class StrengthViewModel(
         private const val NO_PRIOR_SESSION_ID: String = "none"
         private const val STRENGTH_SWAP_KEY_PREFIX: String = "strength_swap:"
         private const val WEIGHT_EPSILON: Double = 0.01
+        private const val MAX_RECORDED_HR_SAMPLES: Int = 7_200
 
         /**
          * Creates a [ViewModelProvider.Factory] wired to [repository], [hapticCueEmitter], and optional
-         * [coachRepository], [settingsRepository], and [apiKeyVault].
+         * [coachRepository], [settingsRepository], [apiKeyVault], [heartRateSource], and
+         * [healthConnectStrengthGateway].
          *
          * @param repository Shared [StrengthRepository] instance.
          * @param hapticCueEmitter Haptics-only [HapticCueEmitter] instance.
          * @param coachRepository Optional [CoachRepository] providing cues and Gemini workout tailoring.
          * @param settingsRepository Optional [SettingsRepository] providing Coach model and athlete profile.
          * @param apiKeyVault Optional [ApiKeyVault] checking API key readiness before refinement.
+         * @param heartRateSource Strength-only [StrengthHeartRateSource] streaming watch HR during lifts.
+         * @param healthConnectStrengthGateway Optional [HealthConnectStrengthGateway] writing Strength HR samples.
          */
         fun factory(
             repository: StrengthRepository,
@@ -1715,6 +1861,8 @@ class StrengthViewModel(
             coachRepository: CoachRepository? = null,
             settingsRepository: SettingsRepository? = null,
             apiKeyVault: ApiKeyVault? = null,
+            heartRateSource: StrengthHeartRateSource = NoOpStrengthHeartRateSource,
+            healthConnectStrengthGateway: HealthConnectStrengthGateway? = null,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 StrengthViewModel(
@@ -1723,6 +1871,8 @@ class StrengthViewModel(
                     coachRepository = coachRepository,
                     settingsRepository = settingsRepository,
                     apiKeyVault = apiKeyVault,
+                    heartRateSource = heartRateSource,
+                    healthConnectStrengthGateway = healthConnectStrengthGateway,
                 )
             }
         }

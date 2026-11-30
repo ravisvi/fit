@@ -67,6 +67,39 @@ class ZeroGitSecretPolicyTest {
     }
 
     /**
+     * Verifies the lightweight `:wear` strength-only companion never invokes `ExerciseClient`
+     * (which would interfere with Fitbit Exercise run tracking on Pixel Watch 3) and obeys the
+     * Zero Audio Focus policy.
+     */
+    @Test
+    fun wearSources_neverUseExerciseClientOrAudioFocus() {
+        val repoRoot = resolveRepoRoot()
+        val wearDir = File(repoRoot, "wear/src/main/java")
+        if (!wearDir.exists()) return
+        val forbiddenTokens = listOf(
+            "ExerciseClient",
+            "ExerciseType.RUNNING",
+            "AudioManager",
+            "AudioFocusRequest",
+            "requestAudioFocus",
+            "MediaPlayer",
+            "MediaSession",
+        )
+        val kotlinFiles = wearDir.walkTopDown().filter { file -> file.isFile && file.extension == "kt" }.toList()
+        assertTrue("Expected non-empty :wear source scan", kotlinFiles.isNotEmpty())
+        val violations = mutableListOf<String>()
+        kotlinFiles.forEach { file ->
+            val text = file.readText()
+            forbiddenTokens.forEach { token ->
+                if (text.contains(token)) {
+                    violations.add("${file.relativeTo(repoRoot).path}: $token")
+                }
+            }
+        }
+        assertTrue(":wear strength-only guardrail violation(s): $violations", violations.isEmpty())
+    }
+
+    /**
      * Verifies root `README.md` exists, links at least [MIN_README_SCREENSHOTS] screenshots under
      * `docs/screenshots/`, and every referenced local screenshot is a non-empty valid PNG file.
      */

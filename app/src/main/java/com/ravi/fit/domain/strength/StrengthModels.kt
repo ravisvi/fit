@@ -412,6 +412,7 @@ data class TailorSheetUiState(
  * @property circuitPlayer Current [CircuitPlayerState] for guided timed-circuit sessions.
  * @property continuityByTemplateId Pre-computed [TemplateContinuityStatus] keyed by `templateId`.
  * @property tailorSheet Reactive [TailorSheetUiState] backing the `0ms` offline-first workout tailor sheet.
+ * @property liveHeartRate Strength-only [LiveStrengthHeartRateState] streamed from the Pixel Watch companion.
  */
 data class StrengthHubViewState(
     val templates: List<WorkoutTemplate> = emptyList(),
@@ -426,6 +427,7 @@ data class StrengthHubViewState(
     val circuitPlayer: CircuitPlayerState = CircuitPlayerState(),
     val continuityByTemplateId: Map<String, TemplateContinuityStatus> = emptyMap(),
     val tailorSheet: TailorSheetUiState = TailorSheetUiState(),
+    val liveHeartRate: LiveStrengthHeartRateState = LiveStrengthHeartRateState(),
 )
 
 /**

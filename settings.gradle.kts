@@ -24,3 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Fit"
 include(":app")
+include(":wear")
