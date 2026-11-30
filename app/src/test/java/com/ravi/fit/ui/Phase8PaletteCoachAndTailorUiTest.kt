@@ -9,6 +9,9 @@ import android.view.View
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -523,14 +526,90 @@ class Phase8PaletteCoachAndTailorUiTest {
         awaitCondition { fixture.strengthViewModel.uiState.value.activeSession?.hasStructuralChanges == true }
 
         composeRule.onNodeWithTag("top_finish_workout_button").performClick()
-        composeRule.onNodeWithTag("finish_template_choice_prompt").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("finish_update_template_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("finish_template_choice_prompt").assertIsDisplayed()
+        composeRule.onNodeWithTag("top_finish_workout_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("finish_strength_workout_button").assertIsNotEnabled()
+
+        composeRule.onNodeWithTag("finish_dismiss_prompt_button").assertTextEquals("Keep Lifting").performClick()
+        composeRule.onNodeWithTag("finish_template_choice_prompt").assertDoesNotExist()
+        composeRule.onNodeWithTag("top_finish_workout_button").assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("finish_template_choice_prompt").assertIsDisplayed()
+        composeRule.onNodeWithTag("finish_update_template_button").performClick()
         awaitCondition { fixture.strengthViewModel.uiState.value.activeSession == null }
 
         val updatedTemplate = fixture.strengthViewModel.uiState.value.templates
             .first { template -> template.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT }
         val assistedSlot = updatedTemplate.slots.first { slot -> slot.exerciseId == "assisted_pull_ups" }
         assertEquals(3, assistedSlot.targetSets)
+    }
+
+    /**
+     * Test 6b: Verifies tapping sticky `"Finish"` while scrolled at the top with structural edits
+     * immediately presents the modal finish dialog (`"Finish & Keep Original Template"` /
+     * `"Finish & Update Template"` / `"Keep Lifting"`), disables underlying finish buttons, and
+     * completes cleanly without mutating the master template when keeping the original.
+     */
+    @Test
+    fun activeStrengthScreen_topFinishWithStructuralChangesOpensModalAndKeepOriginalLeavesTemplateUntouched() {
+        val nowMillis = System.currentTimeMillis()
+        val fixture = createPhase8Fixture(rawRuns = emptyList(), initialClockMillis = nowMillis)
+        val initialBenchSets = StrengthSeedCatalog.defaultTemplates()
+            .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH }
+            .slots
+            .first()
+            .targetSets
+
+        mountPhase8FitApp(fixture = fixture, darkTheme = true)
+        composeRule.onNodeWithTag("nav_strength").performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.templates.size == SEEDED_TEMPLATE_COUNT }
+
+        composeRule.onNodeWithTag("start_template_${StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH}")
+            .performScrollTo()
+            .performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.activeSession != null }
+
+        composeRule.onNodeWithTag("add_set_$FIRST_GROUP_ORDER").performScrollTo().performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.activeSession?.hasStructuralChanges == true }
+
+        // Scroll back to the top and tap sticky "Finish" without scrolling to the bottom.
+        composeRule.onNodeWithTag("exercise_group_$FIRST_GROUP_ORDER").performScrollTo()
+        composeRule.onNodeWithTag("top_finish_workout_button").performClick()
+
+        composeRule.onNodeWithTag("finish_template_choice_prompt").assertIsDisplayed()
+        composeRule.onNodeWithTag("finish_keep_template_button")
+            .assertIsDisplayed()
+            .assertTextEquals("Finish & Keep Original Template")
+        composeRule.onNodeWithTag("finish_update_template_button")
+            .assertIsDisplayed()
+            .assertTextEquals("Finish & Update Template")
+        composeRule.onNodeWithTag("finish_dismiss_prompt_button")
+            .assertIsDisplayed()
+            .assertTextEquals("Keep Lifting")
+
+        val keepBounds = composeRule.onNodeWithTag("finish_keep_template_button").getUnclippedBoundsInRoot()
+        val updateBounds = composeRule.onNodeWithTag("finish_update_template_button").getUnclippedBoundsInRoot()
+        val dismissBounds = composeRule.onNodeWithTag("finish_dismiss_prompt_button").getUnclippedBoundsInRoot()
+        val keepHeight = keepBounds.bottom - keepBounds.top
+        val updateHeight = updateBounds.bottom - updateBounds.top
+        val dismissHeight = dismissBounds.bottom - dismissBounds.top
+        assertTrue("Expected >= 48.dp touch height on Keep button, got $keepHeight", keepHeight >= 47.9.dp)
+        assertTrue("Expected >= 48.dp touch height on Update button, got $updateHeight", updateHeight >= 47.9.dp)
+        assertTrue("Expected >= 48.dp touch height on Dismiss button, got $dismissHeight", dismissHeight >= 47.9.dp)
+        composeRule.onNodeWithTag("top_finish_workout_button").assertIsNotEnabled()
+        capturePixelScreenshot(SHOT_FINISH_TEMPLATE_MODAL_DARK)
+
+        composeRule.onNodeWithTag("finish_keep_template_button").performClick()
+        awaitCondition {
+            val state = fixture.strengthViewModel.uiState.value
+            state.activeSession == null && state.completedSessions.size == 1
+        }
+        val unchangedTemplate = fixture.strengthViewModel.uiState.value.templates
+            .first { template -> template.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH }
+        assertEquals(initialBenchSets, unchangedTemplate.slots.first().targetSets)
+        assertEquals(
+            StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH,
+            fixture.strengthViewModel.uiState.value.completedSessions.single().sourceTemplateId,
+        )
     }
 
     /**
@@ -839,11 +918,21 @@ class Phase8PaletteCoachAndTailorUiTest {
         val activeDialog = ShadowDialog.getLatestDialog()?.takeIf { dialog -> dialog.isShowing }
         activeDialog?.window?.decorView?.let { dialogView ->
             dialogView.measure(
-                View.MeasureSpec.makeMeasureSpec(view.width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(view.height, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(view.width, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(view.height, View.MeasureSpec.AT_MOST),
             )
-            dialogView.layout(ZERO_INT, ZERO_INT, view.width, view.height)
+            val dialogWidth = dialogView.measuredWidth.coerceAtLeast(SINGLE_STEP)
+            val dialogHeight = dialogView.measuredHeight.coerceAtLeast(SINGLE_STEP)
+            dialogView.layout(ZERO_INT, ZERO_INT, dialogWidth, dialogHeight)
+            if (dialogWidth < view.width || dialogHeight < view.height) {
+                canvas.drawColor(DIALOG_SCRIM_ARGB)
+            }
+            val offsetX = ((view.width - dialogWidth) / 2f).coerceAtLeast(0f)
+            val offsetY = ((view.height - dialogHeight) / 2f).coerceAtLeast(0f)
+            canvas.save()
+            canvas.translate(offsetX, offsetY)
             dialogView.draw(canvas)
+            canvas.restore()
         }
         assertNonBlankRenderedBitmap(bitmap, pngFileName)
 
@@ -1067,6 +1156,7 @@ class Phase8PaletteCoachAndTailorUiTest {
         private const val SHOT_TAILOR_SHEET_DARK = "p8_tailor_sheet_dark.png"
         private const val SHOT_ACTIVE_RIR_TARGET_LIGHT = "p8_active_rir_target_light.png"
         private const val SHOT_CIRCUIT_PLAYER_DARK = "p8_circuit_player_dark.png"
+        private const val SHOT_FINISH_TEMPLATE_MODAL_DARK = "p8_finish_template_modal_dark.png"
 
         private const val QUALIFYING_RUN_ID = "p8-run-1"
         private const val SEEDED_TEMPLATE_COUNT = 4
@@ -1091,6 +1181,7 @@ class Phase8PaletteCoachAndTailorUiTest {
         private const val FOURTEEN_DAYS_MILLIS = 14L * 86_400_000L
 
         private const val FULL_PNG_QUALITY = 100
+        private const val DIALOG_SCRIM_ARGB = 0x52000000
         private const val PIXEL_GRID_SAMPLES = 16
         private const val MIN_DISTINCT_COLORS = 4
         private const val SINGLE_STEP = 1
