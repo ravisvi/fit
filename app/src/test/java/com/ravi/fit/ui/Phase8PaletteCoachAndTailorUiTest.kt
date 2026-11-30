@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
@@ -50,6 +51,7 @@ import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.settings.adjustCeilingBpm
 import com.ravi.fit.data.settings.adjustFloorBpm
 import com.ravi.fit.data.settings.adjustWeeklyGoal
+import com.ravi.fit.data.strength.AndroidHealthConnectStrengthGateway
 import com.ravi.fit.data.strength.HealthConnectStrengthGateway
 import com.ravi.fit.data.strength.OfflineFirstStrengthRepository
 import com.ravi.fit.data.strength.StrengthSeedCatalog
@@ -88,6 +90,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -328,9 +331,13 @@ class Phase8PaletteCoachAndTailorUiTest {
         composeRule.onNodeWithTag("active_workout_screen").assertIsDisplayed()
 
         composeRule.onNodeWithTag("top_finish_workout_button").performClick()
+        composeRule.onNodeWithTag("finish_incomplete_sets_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("finish_early_confirm_button").performClick()
         awaitCondition { fixture.strengthViewModel.uiState.value.activeSession == null }
         composeRule.onNodeWithTag("finish_template_choice_prompt").assertDoesNotExist()
         composeRule.onNodeWithTag("nav_strength").assertIsDisplayed()
+        composeRule.mainClock.advanceTimeBy(SNACKBAR_AUTO_DISMISS_MILLIS)
+        composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("customize_template_${StrengthSeedCatalog.TEMPLATE_HOME_CIRCUIT}")
             .performScrollTo()
@@ -723,6 +730,227 @@ class Phase8PaletteCoachAndTailorUiTest {
         composeRule.onNodeWithText("Active on Today ✓").assertDoesNotExist()
     }
 
+    /**
+     * Test 6: Verifies `StrengthRepository.reopenSession` and `StrengthViewModel.reopenCompletedWorkout`
+     * end-to-end (`finish -> reopen -> log additional set -> re-finish`), active-session guard,
+     * preserved `startedAtEpochMillis`/sets/weights/RIRs/notes, and Health Connect delete on discard.
+     */
+    @Test
+    fun repositoryAndViewModel_finishReopenLogSetRefinish_preservesHistoryAndGuardsActive() {
+        val nowMillis = System.currentTimeMillis()
+        val fixture = createPhase8Fixture(rawRuns = emptyList(), initialClockMillis = nowMillis)
+        runBlocking { fixture.strengthRepository.ensureSeeded() }
+
+        fixture.strengthViewModel.startWorkout(StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH)
+        awaitConditionWithoutCompose {
+            val active = fixture.strengthViewModel.uiState.value.activeSession
+            active != null && active.exerciseGroups.isNotEmpty()
+        }
+        val initialSession = checkNotNull(fixture.strengthViewModel.uiState.value.activeSession)
+        val originalStartedAt = initialSession.startedAtEpochMillis
+        val firstSet = initialSession.exerciseGroups.first().sets.first()
+        val secondSet = initialSession.exerciseGroups.first().sets[1]
+        val workoutNotes = "Strong bench lockouts today"
+
+        fixture.strengthViewModel.setExactWeight(firstSet.setId, 165.0)
+        fixture.strengthViewModel.selectRir(firstSet.setId, 2)
+        fixture.strengthViewModel.updateNotes(workoutNotes)
+        awaitConditionWithoutCompose {
+            val refreshed = activeGroup(fixture, FIRST_GROUP_ORDER).sets.first { it.setId == firstSet.setId }
+            refreshed.isCompleted && refreshed.weightLbs == 165.0 && refreshed.rir == 2 &&
+                fixture.strengthViewModel.uiState.value.activeSession?.notes == workoutNotes
+        }
+
+        fixture.clockHolder.nowMillis += THIRTY_MINUTES_MILLIS
+        fixture.strengthViewModel.completeWorkout(updateMasterTemplate = false)
+        awaitConditionWithoutCompose {
+            fixture.strengthViewModel.uiState.value.activeSession == null &&
+                fixture.strengthViewModel.uiState.value.completedSessions.size == SINGLE_STEP
+        }
+        val firstFinishSummary = fixture.strengthViewModel.uiState.value.completedSessions.single()
+        assertEquals(initialSession.sessionId, firstFinishSummary.sessionId)
+        assertEquals(originalStartedAt, firstFinishSummary.startedAtEpochMillis)
+        assertEquals(SINGLE_STEP, firstFinishSummary.completedSetCount)
+        assertEquals(workoutNotes, firstFinishSummary.notes)
+
+        runBlocking {
+            val blockingId = checkNotNull(
+                fixture.strengthRepository.startSessionFromTemplate(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT),
+            )
+            assertFalse(fixture.strengthRepository.reopenSession(firstFinishSummary.sessionId))
+            fixture.strengthRepository.discardSession(blockingId)
+        }
+
+        fixture.strengthViewModel.reopenCompletedWorkout(firstFinishSummary.sessionId)
+        awaitConditionWithoutCompose {
+            fixture.strengthViewModel.uiState.value.activeSession?.sessionId == firstFinishSummary.sessionId
+        }
+        val reopened = checkNotNull(fixture.strengthViewModel.uiState.value.activeSession)
+        assertEquals(originalStartedAt, reopened.startedAtEpochMillis)
+        assertEquals(workoutNotes, reopened.notes)
+        assertTrue(fixture.strengthViewModel.uiState.value.completedSessions.isEmpty())
+        val restoredFirstSet = reopened.exerciseGroups.first().sets.first { it.setId == firstSet.setId }
+        assertTrue(restoredFirstSet.isCompleted)
+        assertEquals(165.0, restoredFirstSet.weightLbs, 0.001)
+        assertEquals(2, restoredFirstSet.rir)
+
+        fixture.strengthViewModel.selectRir(secondSet.setId, 1)
+        awaitConditionWithoutCompose {
+            activeGroup(fixture, FIRST_GROUP_ORDER).sets.first { it.setId == secondSet.setId }.isCompleted
+        }
+        fixture.clockHolder.nowMillis += FIVE_MINUTES_MILLIS
+        fixture.strengthViewModel.completeWorkout(updateMasterTemplate = false)
+        awaitConditionWithoutCompose {
+            fixture.strengthViewModel.uiState.value.activeSession == null &&
+                fixture.strengthViewModel.uiState.value.completedSessions.size == SINGLE_STEP
+        }
+
+        val secondFinishSummary = fixture.strengthViewModel.uiState.value.completedSessions.single()
+        assertEquals(initialSession.sessionId, secondFinishSummary.sessionId)
+        assertEquals(originalStartedAt, secondFinishSummary.startedAtEpochMillis)
+        assertEquals(TWO_MESSAGES, secondFinishSummary.completedSetCount)
+        assertTrue(secondFinishSummary.totalVolumeLbs > firstFinishSummary.totalVolumeLbs)
+        assertEquals(workoutNotes, secondFinishSummary.notes)
+
+        assertEquals(TWO_MESSAGES, fixture.strengthGateway.writes.size)
+        val firstWrite = fixture.strengthGateway.writes[0]
+        val secondWrite = fixture.strengthGateway.writes[1]
+        assertEquals(initialSession.sessionId, firstWrite.clientRecordId)
+        assertEquals(initialSession.sessionId, secondWrite.clientRecordId)
+        assertTrue(secondWrite.endTimeEpochMillis > firstWrite.endTimeEpochMillis)
+
+        fixture.strengthViewModel.reopenCompletedWorkout(secondFinishSummary.sessionId)
+        awaitConditionWithoutCompose {
+            fixture.strengthViewModel.uiState.value.activeSession?.sessionId == secondFinishSummary.sessionId
+        }
+        fixture.strengthViewModel.discardActiveWorkout()
+        awaitConditionWithoutCompose { fixture.strengthViewModel.uiState.value.activeSession == null }
+        assertTrue(fixture.strengthViewModel.uiState.value.completedSessions.isEmpty())
+        assertEquals(listOf(initialSession.sessionId), fixture.strengthGateway.deletedClientRecordIds)
+    }
+
+    /**
+     * Test 7: Verifies [AndroidHealthConnectStrengthGateway.buildStrengthExerciseRecord] assigns
+     * stable `clientRecordId` and monotonically increasing `clientRecordVersion` for clean upserts.
+     */
+    @Test
+    fun healthConnectStrengthGateway_buildStrengthExerciseRecord_incrementsClientRecordVersion() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val gateway = AndroidHealthConnectStrengthGateway(context)
+        val startMillis = 1_700_000_000_000L
+        val firstEndMillis = startMillis + THIRTY_MINUTES_MILLIS
+        val secondEndMillis = firstEndMillis + FIVE_MINUTES_MILLIS
+
+        val firstRecord = gateway.buildStrengthExerciseRecord(
+            clientRecordId = "session-hc-1",
+            title = "Upper Strength",
+            startMillis = startMillis,
+            endMillis = firstEndMillis,
+            notes = "4 sets completed",
+        )
+        val secondRecord = gateway.buildStrengthExerciseRecord(
+            clientRecordId = "session-hc-1",
+            title = "Upper Strength",
+            startMillis = startMillis,
+            endMillis = secondEndMillis,
+            notes = "6 sets completed",
+        )
+
+        assertEquals("session-hc-1", firstRecord.metadata.clientRecordId)
+        assertEquals("session-hc-1", secondRecord.metadata.clientRecordId)
+        assertEquals(firstEndMillis, firstRecord.metadata.clientRecordVersion)
+        assertEquals(secondEndMillis, secondRecord.metadata.clientRecordVersion)
+        assertTrue(secondRecord.metadata.clientRecordVersion > firstRecord.metadata.clientRecordVersion)
+        assertEquals("6 sets completed", secondRecord.notes)
+    }
+
+    /**
+     * Test 8: Verifies the Compose UI incomplete-sets Finish dialog (`Keep Lifting` + `Finish Early`),
+     * post-finish `"Undo"` snackbar reopening back into `ActiveStrengthScreen`, and `StrengthHubScreen`
+     * `"Resume Workout"` action (`>= 48.dp` touch target, excluded on >24h sessions).
+     */
+    @Test
+    fun finishGuardrailDialog_undoSnackbar_andResumeCompletedWorkout_workEndToEnd() {
+        val nowMillis = System.currentTimeMillis()
+        val fixture = createPhase8Fixture(rawRuns = emptyList(), initialClockMillis = nowMillis)
+        seedCompletedHeavySquat(fixture = fixture, completedAtMillis = nowMillis - TWENTY_FIVE_HOURS_MILLIS)
+
+        mountPhase8FitApp(fixture = fixture, darkTheme = true)
+        composeRule.onNodeWithTag("nav_strength").performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.completedSessions.size == SINGLE_STEP }
+        val staleSessionId = fixture.strengthViewModel.uiState.value.completedSessions.single().sessionId
+        composeRule.onNodeWithTag("resume_completed_session_$staleSessionId").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("start_template_${StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH}")
+            .performScrollTo()
+            .performClick()
+        awaitCondition {
+            val active = fixture.strengthViewModel.uiState.value.activeSession
+            active != null && active.exerciseGroups.isNotEmpty()
+        }
+        val activeSession = checkNotNull(fixture.strengthViewModel.uiState.value.activeSession)
+        val totalSets = activeSession.exerciseGroups.sumOf { it.sets.size }
+        val firstSet = activeSession.exerciseGroups.first().sets.first()
+        val secondSet = activeSession.exerciseGroups.first().sets[1]
+
+        composeRule.onNodeWithTag("complete_set_${firstSet.setId}").performScrollTo().performClick()
+        awaitCondition {
+            activeGroup(fixture, FIRST_GROUP_ORDER).sets.first { it.setId == firstSet.setId }.isCompleted
+        }
+
+        composeRule.onNodeWithTag("top_finish_workout_button").performClick()
+        composeRule.onNodeWithTag("finish_incomplete_sets_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("1 of $totalSets sets completed — finish early or keep lifting?")
+            .assertIsDisplayed()
+        capturePixelScreenshot(SHOT_INCOMPLETE_FINISH_DIALOG_DARK)
+
+        composeRule.onNodeWithTag("finish_incomplete_dismiss_button").performClick()
+        composeRule.onNodeWithTag("finish_incomplete_sets_dialog").assertDoesNotExist()
+        composeRule.onNodeWithTag("active_workout_screen").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("top_finish_workout_button").performClick()
+        composeRule.onNodeWithTag("finish_incomplete_sets_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("finish_early_confirm_button").performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.activeSession == null }
+
+        composeRule.onNodeWithText("Workout finished").assertIsDisplayed()
+        composeRule.onNodeWithText("Undo").performClick()
+        awaitCondition {
+            fixture.strengthViewModel.uiState.value.activeSession?.sessionId == activeSession.sessionId
+        }
+        composeRule.onNodeWithTag("active_workout_screen").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("complete_set_${secondSet.setId}").performScrollTo().performClick()
+        awaitCondition {
+            activeGroup(fixture, FIRST_GROUP_ORDER).sets.first { it.setId == secondSet.setId }.isCompleted
+        }
+        composeRule.onNodeWithTag("top_finish_workout_button").performClick()
+        composeRule.onNodeWithTag("finish_early_confirm_button").performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.activeSession == null }
+
+        composeRule.onNodeWithText("Workout finished").assertIsDisplayed()
+        composeRule.mainClock.advanceTimeBy(SNACKBAR_AUTO_DISMISS_MILLIS)
+        composeRule.waitForIdle()
+
+        val resumeTag = "resume_completed_session_${activeSession.sessionId}"
+        composeRule.onNodeWithTag(resumeTag).performScrollTo().assertIsDisplayed()
+        val resumeBounds = composeRule.onNodeWithTag(resumeTag).getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected Resume Workout height >= 48.dp, was ${resumeBounds.height}",
+            resumeBounds.height >= 48.dp,
+        )
+        capturePixelScreenshot(SHOT_RESUME_COMPLETED_CARD_DARK)
+
+        composeRule.onNodeWithTag(resumeTag).performClick()
+        awaitCondition {
+            fixture.strengthViewModel.uiState.value.activeSession?.sessionId == activeSession.sessionId
+        }
+        composeRule.onNodeWithTag("active_workout_screen").assertIsDisplayed()
+        val resumedSets = activeGroup(fixture, FIRST_GROUP_ORDER).sets
+        assertTrue(resumedSets.first { it.setId == firstSet.setId }.isCompleted)
+        assertTrue(resumedSets.first { it.setId == secondSet.setId }.isCompleted)
+    }
+
     private fun seedCompletedHeavySquat(
         fixture: Phase8UiFixture,
         completedAtMillis: Long,
@@ -850,9 +1078,10 @@ class Phase8PaletteCoachAndTailorUiTest {
             },
         )[CoachViewModel::class.java]
 
+        val strengthGateway = RecordingPhase8StrengthGateway()
         val strengthRepo = OfflineFirstStrengthRepository(
             strengthDao = db.strengthDao(),
-            healthConnectGateway = RecordingPhase8StrengthGateway(),
+            healthConnectGateway = strengthGateway,
             clockMillis = { clockHolder.nowMillis },
             sessionIdGenerator = { "p8-session-${clockHolder.nextSessionIndex++}" },
         )
@@ -876,6 +1105,7 @@ class Phase8PaletteCoachAndTailorUiTest {
             coachViewModel = coachVm,
             strengthRepository = strengthRepo,
             strengthViewModel = strengthVm,
+            strengthGateway = strengthGateway,
             clockHolder = clockHolder,
         )
     }
@@ -904,6 +1134,17 @@ class Phase8PaletteCoachAndTailorUiTest {
             predicate()
         }
         composeRule.waitForIdle()
+    }
+
+    private fun awaitConditionWithoutCompose(predicate: () -> Boolean) {
+        val deadlineNanos = System.nanoTime() + AWAIT_TIMEOUT_MILLIS * NANOS_PER_MILLI
+        while (!predicate()) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (System.nanoTime() >= deadlineNanos) {
+                throw AssertionError("Condition still not satisfied after $AWAIT_TIMEOUT_MILLIS ms")
+            }
+            Thread.sleep(POLL_INTERVAL_MILLIS)
+        }
     }
 
     private fun capturePixelScreenshot(pngFileName: String) {
@@ -998,6 +1239,7 @@ class Phase8PaletteCoachAndTailorUiTest {
         val coachViewModel: CoachViewModel,
         val strengthRepository: OfflineFirstStrengthRepository,
         val strengthViewModel: StrengthViewModel,
+        val strengthGateway: RecordingPhase8StrengthGateway,
         val clockHolder: ClockHolder,
     )
 
@@ -1033,16 +1275,49 @@ class Phase8PaletteCoachAndTailorUiTest {
     }
 
     /**
-     * Fake [HealthConnectStrengthGateway] returning deterministic Health Connect session IDs.
+     * Recorded Health Connect write call captured by [RecordingPhase8StrengthGateway].
+     *
+     * @property clientRecordId Local workout `sessionId` passed as Health Connect client ID.
+     * @property startTimeEpochMillis Session start UTC epoch milliseconds.
+     * @property endTimeEpochMillis Session completion UTC epoch milliseconds.
+     * @property notes Concise Health Connect workout summary.
+     */
+    private data class RecordedStrengthWrite(
+        val clientRecordId: String,
+        val startTimeEpochMillis: Long,
+        val endTimeEpochMillis: Long,
+        val notes: String,
+    )
+
+    /**
+     * Fake [HealthConnectStrengthGateway] capturing write/delete calls and returning deterministic
+     * Health Connect session IDs.
      */
     private class RecordingPhase8StrengthGateway : HealthConnectStrengthGateway {
+        val writes = mutableListOf<RecordedStrengthWrite>()
+        val deletedClientRecordIds = mutableListOf<String>()
+
         override suspend fun writeCompletedStrengthSession(
             clientRecordId: String,
             title: String,
             startTimeEpochMillis: Long,
             endTimeEpochMillis: Long,
             notes: String,
-        ): String = "hc-$clientRecordId"
+        ): String {
+            writes.add(
+                RecordedStrengthWrite(
+                    clientRecordId = clientRecordId,
+                    startTimeEpochMillis = startTimeEpochMillis,
+                    endTimeEpochMillis = endTimeEpochMillis,
+                    notes = notes,
+                ),
+            )
+            return "hc-$clientRecordId"
+        }
+
+        override suspend fun deleteStrengthSession(clientRecordId: String) {
+            deletedClientRecordIds.add(clientRecordId)
+        }
     }
 
     /**
@@ -1157,6 +1432,8 @@ class Phase8PaletteCoachAndTailorUiTest {
         private const val SHOT_ACTIVE_RIR_TARGET_LIGHT = "p8_active_rir_target_light.png"
         private const val SHOT_CIRCUIT_PLAYER_DARK = "p8_circuit_player_dark.png"
         private const val SHOT_FINISH_TEMPLATE_MODAL_DARK = "p8_finish_template_modal_dark.png"
+        private const val SHOT_INCOMPLETE_FINISH_DIALOG_DARK = "p8_incomplete_finish_dialog_dark.png"
+        private const val SHOT_RESUME_COMPLETED_CARD_DARK = "p8_resume_completed_card_dark.png"
 
         private const val QUALIFYING_RUN_ID = "p8-run-1"
         private const val SEEDED_TEMPLATE_COUNT = 4
@@ -1170,9 +1447,13 @@ class Phase8PaletteCoachAndTailorUiTest {
         private const val HTTP_OK = 200
         private const val MANUAL_TICK_DISABLED = 0L
         private const val AWAIT_TIMEOUT_MILLIS = 6_000L
+        private const val SNACKBAR_AUTO_DISMISS_MILLIS = 5_000L
+        private const val POLL_INTERVAL_MILLIS = 10L
+        private const val NANOS_PER_MILLI = 1_000_000L
 
         private const val MILLIS_PER_SECOND = 1_000L
         private const val ONE_MINUTE_MILLIS = 60_000L
+        private const val FIVE_MINUTES_MILLIS = 5L * ONE_MINUTE_MILLIS
         private const val THIRTY_MINUTES_MILLIS = 30L * ONE_MINUTE_MILLIS
         private const val THIRTY_TWO_MINUTES_MILLIS = 32L * ONE_MINUTE_MILLIS
         private const val TWO_HOURS_MILLIS = 7_200_000L
