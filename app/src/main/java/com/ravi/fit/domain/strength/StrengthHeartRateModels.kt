@@ -66,6 +66,9 @@ object StrengthHeartRateProtocol {
     /** Age threshold (`15s`) after which a displayed BPM transitions from `LIVE` to `STALE`. */
     const val STALE_THRESHOLD_MILLIS: Long = 15_000L
 
+    /** Maximum number of buffered strength HR samples retained per workout session (`2h @ 1 Hz`). */
+    const val MAX_SESSION_SAMPLES: Int = 7_200
+
     /** Minimum physiologically valid BPM accepted from the watch stream. */
     private const val MIN_VALID_BPM: Int = 30
 
@@ -102,5 +105,26 @@ object StrengthHeartRateProtocol {
         val parsedEpoch = parts.getOrNull(1)?.toLongOrNull()
         val timestamp = if (parsedEpoch != null && parsedEpoch > 0L) parsedEpoch else fallbackEpochMillis
         return LiveHeartRateSample(bpm = bpm, recordedAtEpochMillis = timestamp)
+    }
+
+    /**
+     * Merges [existingSamples] and [newSamples] in ascending timestamp order, deduplicating by
+     * `recordedAtEpochMillis` (preferring [newSamples] on collision) and capping at [maxSamples].
+     *
+     * @param existingSamples Prior captured or persisted [LiveHeartRateSample] entries.
+     * @param newSamples Newly streamed [LiveHeartRateSample] entries to merge on top.
+     * @param maxSamples Maximum number of chronological samples to retain.
+     */
+    fun mergeSamples(
+        existingSamples: List<LiveHeartRateSample>,
+        newSamples: List<LiveHeartRateSample>,
+        maxSamples: Int = MAX_SESSION_SAMPLES,
+    ): List<LiveHeartRateSample> {
+        if (existingSamples.isEmpty() && newSamples.isEmpty()) return emptyList()
+        val byTimestamp = LinkedHashMap<Long, LiveHeartRateSample>(existingSamples.size + newSamples.size)
+        existingSamples.forEach { sample -> byTimestamp[sample.recordedAtEpochMillis] = sample }
+        newSamples.forEach { sample -> byTimestamp[sample.recordedAtEpochMillis] = sample }
+        val sorted = byTimestamp.values.sortedBy(LiveHeartRateSample::recordedAtEpochMillis)
+        return if (sorted.size > maxSamples) sorted.takeLast(maxSamples) else sorted
     }
 }
