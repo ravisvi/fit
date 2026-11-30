@@ -94,9 +94,142 @@ class StrengthHeartRateLeaseManagerTest {
     }
 
     /**
-     * In-memory [WearHeartRateSensorGateway] stub for deterministic lease testing.
+     * Verifies failed sensor registration leaves `isStreaming == false` and sample fields null,
+     * avoids spurious unregistration on stop, and recovers on subsequent lease renewal.
      */
-    private class FakeWearSensorGateway : WearHeartRateSensorGateway {
+    @Test
+    fun failedRegistration_staysNotStreaming_avoidsSpuriousUnregister_andRecoversOnRenewal() = runTest {
+        val sensor = FakeWearSensorGateway(shouldSucceed = false)
+        val sender = RecordingPhoneSender()
+        val manager = StrengthHeartRateLeaseManager(
+            sensorGateway = sensor,
+            phoneSender = sender,
+            scope = backgroundScope,
+            leaseTimeoutMillis = LEASE_TIMEOUT_MS,
+            clockMillis = { SAMPLE_EPOCH_MS },
+        )
+
+        manager.onStartOrRenewLease(PHONE_NODE_ID)
+        assertEquals(1, sensor.registerCount)
+        assertFalse(manager.statusFlow.value.isStreaming)
+        assertEquals(PHONE_NODE_ID, manager.statusFlow.value.activeNodeId)
+        assertNull(manager.statusFlow.value.lastBpm)
+        assertNull(manager.statusFlow.value.lastSampleEpochMillis)
+
+        // Samples arriving while unregistered are ignored safely.
+        manager.onHeartRateSample(bpm = 128, recordedAtEpochMillis = SAMPLE_EPOCH_MS)
+        assertTrue(sender.sentMessages.isEmpty())
+        assertFalse(manager.statusFlow.value.isStreaming)
+
+        // Subsequent 15s lease renewal retries registration once permission/sensor is ready.
+        sensor.shouldSucceed = true
+        manager.onStartOrRenewLease(PHONE_NODE_ID)
+        assertEquals(2, sensor.registerCount)
+        assertTrue(manager.statusFlow.value.isStreaming)
+        assertEquals(PHONE_NODE_ID, manager.statusFlow.value.activeNodeId)
+
+        sensor.emit(bpm = 136, timestampMillis = SAMPLE_EPOCH_MS)
+        assertEquals(1, sender.sentMessages.size)
+        assertEquals(136, manager.statusFlow.value.lastBpm)
+        assertEquals(SAMPLE_EPOCH_MS, manager.statusFlow.value.lastSampleEpochMillis)
+
+        // Stopping a failed lease does not call unregisterHeartRateCallback.
+        val failedOnlySensor = FakeWearSensorGateway(shouldSucceed = false)
+        val failedOnlyManager = StrengthHeartRateLeaseManager(
+            sensorGateway = failedOnlySensor,
+            phoneSender = sender,
+            scope = backgroundScope,
+            leaseTimeoutMillis = LEASE_TIMEOUT_MS,
+            clockMillis = { SAMPLE_EPOCH_MS },
+        )
+        failedOnlyManager.onStartOrRenewLease(PHONE_NODE_ID)
+        failedOnlyManager.onStopLease()
+        assertEquals(0, failedOnlySensor.unregisterCount)
+        assertFalse(failedOnlyManager.statusFlow.value.isStreaming)
+        assertNull(failedOnlyManager.statusFlow.value.activeNodeId)
+    }
+
+    /**
+     * Verifies [StrengthHeartRateLeaseManager.retryActiveLeaseRegistration] immediately registers
+     * after a mid-workout `BODY_SENSORS` permission grant and ignores calls when idle or active.
+     */
+    @Test
+    fun retryActiveLeaseRegistration_recoversImmediatelyAfterGrant_andNoOpsOtherwise() = runTest {
+        val sensor = FakeWearSensorGateway(shouldSucceed = false)
+        val sender = RecordingPhoneSender()
+        val manager = StrengthHeartRateLeaseManager(
+            sensorGateway = sensor,
+            phoneSender = sender,
+            scope = backgroundScope,
+            leaseTimeoutMillis = LEASE_TIMEOUT_MS,
+            clockMillis = { SAMPLE_EPOCH_MS },
+        )
+
+        // Idle retry without an active lease is a no-op.
+        manager.retryActiveLeaseRegistration()
+        assertEquals(0, sensor.registerCount)
+
+        manager.onStartOrRenewLease(PHONE_NODE_ID)
+        assertEquals(1, sensor.registerCount)
+        assertFalse(manager.statusFlow.value.isStreaming)
+
+        // Mid-workout permission grant triggers immediate retry without waiting for PATH_HR_LEASE.
+        sensor.shouldSucceed = true
+        manager.retryActiveLeaseRegistration()
+        assertEquals(2, sensor.registerCount)
+        assertTrue(manager.statusFlow.value.isStreaming)
+        assertEquals(PHONE_NODE_ID, manager.statusFlow.value.activeNodeId)
+
+        // Calling retry again while already registered is a no-op.
+        manager.retryActiveLeaseRegistration()
+        assertEquals(2, sensor.registerCount)
+
+        sensor.emit(bpm = 142, timestampMillis = SAMPLE_EPOCH_MS)
+        assertEquals(1, sender.sentMessages.size)
+        assertEquals("142:$SAMPLE_EPOCH_MS", sender.sentMessages.single().third.decodeToString())
+    }
+
+    /**
+     * Verifies the 45-second watchdog still cleans up `activeNodeId` after failed registration
+     * without invoking `unregisterHeartRateCallback` and prevents post-expiry retries.
+     */
+    @Test
+    fun failedRegistration_watchdogCleansUpActiveNodeAfterTimeout() = runTest {
+        val sensor = FakeWearSensorGateway(shouldSucceed = false)
+        val sender = RecordingPhoneSender()
+        val manager = StrengthHeartRateLeaseManager(
+            sensorGateway = sensor,
+            phoneSender = sender,
+            scope = backgroundScope,
+            leaseTimeoutMillis = LEASE_TIMEOUT_MS,
+            clockMillis = { SAMPLE_EPOCH_MS },
+        )
+
+        manager.onStartOrRenewLease(PHONE_NODE_ID)
+        assertEquals(PHONE_NODE_ID, manager.statusFlow.value.activeNodeId)
+        assertFalse(manager.statusFlow.value.isStreaming)
+
+        advanceTimeBy(LEASE_TIMEOUT_MS + 1_000L)
+        runCurrent()
+        assertFalse(manager.statusFlow.value.isStreaming)
+        assertNull(manager.statusFlow.value.activeNodeId)
+        assertEquals(0, sensor.unregisterCount)
+
+        // Expired lease is not revived by a late retry call.
+        sensor.shouldSucceed = true
+        manager.retryActiveLeaseRegistration()
+        assertEquals(1, sensor.registerCount)
+        assertFalse(manager.statusFlow.value.isStreaming)
+    }
+
+    /**
+     * In-memory [WearHeartRateSensorGateway] stub for deterministic lease testing.
+     *
+     * @property shouldSucceed Whether `registerHeartRateCallback` simulates successful sensor registration.
+     */
+    private class FakeWearSensorGateway(
+        var shouldSucceed: Boolean = true,
+    ) : WearHeartRateSensorGateway {
         /** Number of times `registerHeartRateCallback` was invoked. */
         var registerCount: Int = 0
 
@@ -105,9 +238,11 @@ class StrengthHeartRateLeaseManagerTest {
 
         private var callback: ((Int, Long) -> Unit)? = null
 
-        override fun registerHeartRateCallback(onHeartRateSample: (Int, Long) -> Unit) {
+        override fun registerHeartRateCallback(onHeartRateSample: (Int, Long) -> Unit): Boolean {
             registerCount += 1
+            if (!shouldSucceed) return false
             callback = onHeartRateSample
+            return true
         }
 
         override fun unregisterHeartRateCallback() {

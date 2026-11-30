@@ -63,12 +63,14 @@ private class HealthServicesMeasureGateway(
      * Registers [MeasureCallback] on `DataType.HEART_RATE_BPM` when `BODY_SENSORS` is granted.
      *
      * @param onHeartRateSample Callback delivering `(bpm, epochMillis)` readings to the lease manager.
+     * @return `true` if a `MeasureCallback` is registered, or `false` if permission is missing or registration failed.
      */
-    override fun registerHeartRateCallback(onHeartRateSample: (Int, Long) -> Unit) {
+    override fun registerHeartRateCallback(onHeartRateSample: (Int, Long) -> Unit): Boolean {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.BODY_SENSORS) ==
             PackageManager.PERMISSION_GRANTED
-        if (!granted) return
-        runCatching {
+        if (!granted) return false
+        if (activeCallback != null) return true
+        return runCatching {
             val measureClient = HealthServices.getClient(context).measureClient
             val callback = object : MeasureCallback {
                 override fun onAvailabilityChanged(
@@ -82,9 +84,10 @@ private class HealthServicesMeasureGateway(
                     onHeartRateSample(bpmInt, System.currentTimeMillis())
                 }
             }
-            activeCallback = callback
             measureClient.registerMeasureCallback(DataType.HEART_RATE_BPM, callback)
-        }
+            activeCallback = callback
+            true
+        }.getOrDefault(false)
     }
 
     /**
