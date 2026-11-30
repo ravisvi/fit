@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +29,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,7 +74,9 @@ import com.ravi.fit.domain.coach.WorkoutCoachContext
 import com.ravi.fit.domain.hybrid.HybridReadinessAnalyzer
 import com.ravi.fit.domain.hybrid.HybridTodaySummary
 import com.ravi.fit.domain.hybrid.LowerBodyFatigueWarning
+import com.ravi.fit.domain.strength.ActiveWorkoutSession
 import com.ravi.fit.domain.strength.CompletedStrengthWorkoutSummary
+import com.ravi.fit.domain.strength.LoggedStrengthSet
 import com.ravi.fit.domain.strength.StrengthHubViewState
 import com.ravi.fit.domain.strength.WorkoutTemplate
 import com.ravi.fit.ui.coach.CoachUiState
@@ -121,6 +126,9 @@ private val FallbackScreenPadding = 24.dp
 
 /** Vertical spacing inside the missing-run fallback container. */
 private val FallbackItemSpacing = 12.dp
+
+/** Minimum height (`48.dp`) enforced on finish-guardrail dialog buttons. */
+private val DialogButtonMinHeight = 48.dp
 
 /** Full layout weight assigned to primary flexible content regions. */
 private const val CONTENT_FILL_WEIGHT = 1f
@@ -174,6 +182,7 @@ private const val NEXT_TEMPLATE_STEP = 1
  * @property onSaveBodyNote Callback invoked when the athlete confirms saving a 7-day cross-modal body note.
  * @property onDismissRunCue Callback invoked with `sourceSessionId` when dismissing the active pre-run cue.
  * @property onUndoDismissRunCue Callback invoked with `sourceSessionId` when undoing a dismissed pre-run cue.
+ * @property onReopenCompletedWorkout Callback invoked with `sessionId` to reopen a recently completed lift.
  */
 data class ShellCoachCallbacks(
     val coachUiState: CoachUiState = CoachUiState(),
@@ -191,6 +200,7 @@ data class ShellCoachCallbacks(
     val onSaveBodyNote: (CrossModalBodyNote) -> Unit = {},
     val onDismissRunCue: (String) -> Unit = {},
     val onUndoDismissRunCue: (String) -> Unit = {},
+    val onReopenCompletedWorkout: (String) -> Unit = {},
 )
 
 /**
@@ -280,6 +290,7 @@ private fun buildShellCoachCallbacks(
     onSaveBodyNote = { note -> coachViewModel?.saveBodyNote(note) },
     onDismissRunCue = { sessionId -> coachViewModel?.dismissRunCue(sessionId) },
     onUndoDismissRunCue = { sessionId -> coachViewModel?.undoDismissRunCue(sessionId) },
+    onReopenCompletedWorkout = { sessionId -> strengthViewModel?.reopenCompletedWorkout(sessionId) },
 )
 
 /**
@@ -501,6 +512,19 @@ fun FitAppShell(
             onSaveRunAnnotation = onSaveRunAnnotation,
             coachCallbacks = shellCoachCallbacks,
             clockMillis = clockMillis,
+            onWorkoutFinishedSnackbar = { finishedId ->
+                coroutineScope.launch {
+                    val result = snackbarHostState.showSnackbar(
+                        message = "Workout finished",
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Short,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        coachCallbacks.onReopenCompletedWorkout(finishedId)
+                    }
+                }
+            },
+            onDismissWorkoutSnackbar = { snackbarHostState.currentSnackbarData?.dismiss() },
         )
     }
 }
@@ -524,6 +548,8 @@ fun FitAppShell(
  * @param onSaveRunAnnotation Callback invoked with `(sessionId, runTag, notes)` from Run Detail.
  * @param coachCallbacks [ShellCoachCallbacks] wiring Cloud Gemini AI Coach state and actions.
  * @param clockMillis Clock provider returning current UTC epoch milliseconds.
+ * @param onWorkoutFinishedSnackbar Callback displaying the post-finish `"Undo"` snackbar for `sessionId`.
+ * @param onDismissWorkoutSnackbar Callback dismissing any visible workout snackbar when resuming.
  */
 @Composable
 private fun FitShellBody(
@@ -543,6 +569,8 @@ private fun FitShellBody(
     onSaveRunAnnotation: (String, RunTag, String) -> Unit,
     coachCallbacks: ShellCoachCallbacks,
     clockMillis: () -> Long,
+    onWorkoutFinishedSnackbar: (String) -> Unit,
+    onDismissWorkoutSnackbar: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -570,6 +598,8 @@ private fun FitShellBody(
             onSaveRunAnnotation = onSaveRunAnnotation,
             coachCallbacks = coachCallbacks,
             clockMillis = clockMillis,
+            onWorkoutFinishedSnackbar = onWorkoutFinishedSnackbar,
+            onDismissWorkoutSnackbar = onDismissWorkoutSnackbar,
             modifier = Modifier.weight(CONTENT_FILL_WEIGHT),
         )
     }
@@ -728,6 +758,8 @@ private fun resolveBannerActionLabel(healthPermissions: HealthPermissionState): 
  * @param onSaveRunAnnotation Callback invoked to persist a run tag and qualitative notes.
  * @param coachCallbacks [ShellCoachCallbacks] wiring Cloud Gemini AI Coach state and actions.
  * @param clockMillis Clock provider returning current UTC epoch milliseconds.
+ * @param onWorkoutFinishedSnackbar Callback displaying the post-finish `"Undo"` snackbar for `sessionId`.
+ * @param onDismissWorkoutSnackbar Callback dismissing any visible workout snackbar when resuming.
  * @param modifier [Modifier] applied to the [NavHost].
  */
 @Composable
@@ -746,15 +778,36 @@ private fun FitNavHost(
     onSaveRunAnnotation: (String, RunTag, String) -> Unit,
     coachCallbacks: ShellCoachCallbacks,
     clockMillis: () -> Long,
+    onWorkoutFinishedSnackbar: (String) -> Unit,
+    onDismissWorkoutSnackbar: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val activeSessionId = coachCallbacks.strengthViewState.activeSession?.sessionId
+    val completedSessionIds = coachCallbacks.strengthViewState.completedSessions.map { it.sessionId }
     var previousSessionId by rememberSaveable { mutableStateOf(activeSessionId) }
-    LaunchedEffect(activeSessionId) {
-        if (previousSessionId == null && activeSessionId != null) {
+    var candidateFinishedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastNotifiedFinishedId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(activeSessionId, completedSessionIds) {
+        val priorId = previousSessionId
+        if (priorId == null && activeSessionId != null) {
+            candidateFinishedId = null
+            lastNotifiedFinishedId = null
+            onDismissWorkoutSnackbar()
             navigateToActiveWorkout(navController)
+        } else if (priorId != null && activeSessionId == null) {
+            candidateFinishedId = priorId
         }
         previousSessionId = activeSessionId
+        val finishedId = candidateFinishedId
+        if (activeSessionId == null &&
+            finishedId != null &&
+            finishedId != lastNotifiedFinishedId &&
+            finishedId in completedSessionIds
+        ) {
+            lastNotifiedFinishedId = finishedId
+            candidateFinishedId = null
+            onWorkoutFinishedSnackbar(finishedId)
+        }
     }
 
     NavHost(navController = navController, startDestination = TopLevelTab.TODAY.route, modifier = modifier) {
@@ -849,6 +902,7 @@ private fun StrengthDestination(
         viewState = strengthState,
         callbacks = navAwareCallbacks,
         onResumeActiveWorkout = { navigateToActiveWorkout(navController) },
+        onReopenCompletedWorkout = coachCallbacks.onReopenCompletedWorkout,
         coachContent = {
             WorkoutCoachCard(
                 context = strengthContext,
@@ -983,12 +1037,88 @@ private fun ActiveWorkoutDestination(
         }
         return
     }
+    var showIncompleteFinishDialog by rememberSaveable(activeSession.sessionId) { mutableStateOf(false) }
+    val (completedSets, totalSets) = countSessionSetCompletion(activeSession)
+    val wrappedCallbacks = coachCallbacks.strengthCallbacks.copy(
+        onRequestFinish = {
+            if (completedSets < totalSets && !activeSession.hasStructuralChanges) {
+                showIncompleteFinishDialog = true
+            } else {
+                coachCallbacks.strengthCallbacks.onRequestFinish()
+            }
+        },
+    )
     ActiveStrengthScreen(
         session = activeSession,
         viewState = strengthState,
-        callbacks = coachCallbacks.strengthCallbacks,
+        callbacks = wrappedCallbacks,
         onBack = { popFromActiveWorkout(navController) },
         clockMillis = clockMillis,
+    )
+    if (showIncompleteFinishDialog) {
+        IncompleteSetsFinishDialog(
+            completedSets = completedSets,
+            totalSets = totalSets,
+            onConfirmFinishEarly = {
+                showIncompleteFinishDialog = false
+                coachCallbacks.strengthCallbacks.onRequestFinish()
+            },
+            onDismiss = { showIncompleteFinishDialog = false },
+        )
+    }
+}
+
+/**
+ * Counts `(completedSets, totalSets)` across all exercise blocks in [session].
+ *
+ * @param session Live [ActiveWorkoutSession] being logged.
+ */
+private fun countSessionSetCompletion(session: ActiveWorkoutSession): Pair<Int, Int> {
+    val allSets = session.exerciseGroups.flatMap { group -> group.sets }
+    return allSets.count(LoggedStrengthSet::isCompleted) to allSets.size
+}
+
+/**
+ * Centered Material 3 confirmation dialog guarding against accidental mid-workout finishes when
+ * unchecked sets remain.
+ *
+ * @param completedSets Count of checked-off sets in the live workout.
+ * @param totalSets Total programmed sets in the live workout.
+ * @param onConfirmFinishEarly Callback completing the workout despite unchecked sets.
+ * @param onDismiss Callback returning the athlete to the active workout logger.
+ */
+@Composable
+private fun IncompleteSetsFinishDialog(
+    completedSets: Int,
+    totalSets: Int,
+    onConfirmFinishEarly: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("finish_incomplete_sets_dialog"),
+        title = { Text(text = "Finish Workout Early?") },
+        text = { Text(text = "$completedSets of $totalSets sets completed — finish early or keep lifting?") },
+        confirmButton = {
+            Button(
+                onClick = onConfirmFinishEarly,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = DialogButtonMinHeight)
+                    .testTag("finish_early_confirm_button"),
+            ) {
+                Text(text = "Finish Early")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = DialogButtonMinHeight)
+                    .testTag("finish_incomplete_dismiss_button"),
+            ) {
+                Text(text = "Keep Lifting")
+            }
+        },
     )
 }
 

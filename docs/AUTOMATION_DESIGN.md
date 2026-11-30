@@ -231,7 +231,7 @@ To make **all Feature Requests (both PRD items and newly discovered usability id
 ### What Is Robolectric (and Why It Unlocks Free Cloud UI Diffs)?
 > **Robolectric** is an open-source Android testing framework that runs real Android code—including Jetpack Compose UI, Room databases, and ViewModels—**directly inside a normal Java (JVM) unit test** on macOS or Linux, **without booting a slow Android Emulator or needing a physical phone**.
 >
-> SimplyFit already uses Robolectric with hardware-accelerated Compose rendering (`robolectric.pixelCopyRenderMode = "hardware"` in [`app/build.gradle.kts`](../app/build.gradle.kts)) to run **212 tests across 29 suites** and render PNG screenshots in ~23 seconds. Because it needs **no KVM, GPU, or emulator**, it runs seamlessly on free GitHub Actions `ubuntu-latest` cloud runners!
+> SimplyFit already uses Robolectric with hardware-accelerated Compose rendering (`robolectric.pixelCopyRenderMode = "hardware"` in [`app/build.gradle.kts`](../app/build.gradle.kts)) to run **216 tests across 29 suites** and render PNG screenshots in ~23 seconds. Because it needs **no KVM, GPU, or emulator**, it runs seamlessly on free GitHub Actions `ubuntu-latest` cloud runners!
 
 ### Components Built in `tinyteam`
 1. **Stack-Agnostic Visual Diff Engine (`scripts/visual_diff.py`)**
@@ -240,9 +240,10 @@ To make **all Feature Requests (both PRD items and newly discovered usability id
    - Parses standard JUnit XML (`TEST-*.xml`) and `summary.json` into a clean Markdown report attached to every PR.
 3. **Artifact & Metrics Hosting (`tinyteam-artifacts` Orphan Branch)**
    - Stores Before/After/Diff PNGs (for inline PR screenshots) and `.tinyteam-metrics/usage.jsonl` on an orphan `tinyteam-artifacts` branch—keeping `main` clean of binary images and telemetry logs.
-4. **Android Compose + Robolectric Adapter (`adapters/android-compose-robolectric/`)**
-   - Golden screenshot harness (`SimplyFitGoldenScreenshotTest`) covering SimplyFit's 9 core screens (`Today`, `Runs`, `RunDetail`, `Strength`, `ActiveWorkout`, `CircuitPlayer`, `TailorSheet`, `TemplateStudio`, `Settings`) at default (`1.0x`, dark theme) and `1.3x` accessibility font scale (light theme) — 18 golden PNGs in `app/src/test/snapshots/` (`sf_<screen>_dark.png` and `sf_<screen>_light_130font.png`) — plus semantics invariants (`≥ 48dp` interactive touch targets, non-overlapping bounds, non-clipped labels).
-   - `-PrecordSnapshots=true` updates goldens intentionally; default `./gradlew testDebugUnitTest` verifies against goldens.
+4. **Android Compose + Robolectric Adapter (`adapters/android-compose-robolectric/`) & Roborazzi Dual-Output Contract**
+   - `SimplyFitGoldenScreenshotTest` uses **Roborazzi (`io.github.takahirom.roborazzi`)** (`captureScreenRoboImage`) on Robolectric Native Graphics to cover all **9 core screens** (`Today`, `Runs`, `RunDetail`, `Strength`, `ActiveWorkout`, `CircuitPlayer`, `TailorSheet`, `TemplateStudio`, `Settings`) at default (`1.0x`, dark theme) and `1.3x` accessibility font scale (light theme) — **18 golden PNGs** in `app/src/test/snapshots/` (`sf_<screen>_dark.png` and `sf_<screen>_light_130font.png`) — capturing both full-screen Compose layouts and secondary overlay windows (`ModalBottomSheet`, `AlertDialog`, `Popup`) without manual `View.draw(Canvas)` or `ShadowDialog` hacks, while enforcing deterministic semantics invariants (`≥ 48dp` interactive touch targets, non-overlapping bounds, and non-clipped labels).
+   - **Dual-Output Parity for TinyTeam CI:** Plain `./gradlew testDebugUnitTest --no-daemon` always emits freshly rendered 8-bit PNG actuals into `app/build/outputs/snapshots/` so `visual_diff.py` and `summarize_test_report.py` build `Before | After | Pixel Diff` PR composites without prematurely failing JUnit on intentional UI edits.
+   - **Native Roborazzi Tasks & Tolerance:** `roborazzi.outputDir` points to `app/src/test/snapshots/`, enabling `./gradlew recordRoborazziDebug` (also bridged via `-PrecordSnapshots=true`) to update goldens and `./gradlew verifyRoborazziDebug` to verify them using `RoborazziOptions.CompareOptions` (`changeThreshold = 0.0025f`, `SimpleImageComparator(maxDistance = 0.01f, hShift = 1, vShift = 1)`) for cross-OS anti-aliasing stability.
 
 ---
 

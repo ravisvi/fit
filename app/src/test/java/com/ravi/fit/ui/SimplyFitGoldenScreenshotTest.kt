@@ -2,11 +2,19 @@ package com.ravi.fit.ui
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Looper
 import android.view.View
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
@@ -37,6 +45,15 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.dropbox.differ.SimpleImageComparator
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import com.github.takahirom.roborazzi.InternalRoborazziApi
+import com.github.takahirom.roborazzi.RoborazziOptions
+import com.github.takahirom.roborazzi.RoborazziTaskType
+import com.github.takahirom.roborazzi.captureScreenRoboImage
+import com.github.takahirom.roborazzi.fetchRobolectricWindowRoots
+import com.github.takahirom.roborazzi.provideRoborazziContext
+import com.github.takahirom.roborazzi.roborazziSystemPropertyTaskType
 import com.ravi.fit.data.ai.ApiKeyVault
 import com.ravi.fit.data.ai.CoachHttpTransport
 import com.ravi.fit.data.ai.GeminiCoachClient
@@ -77,7 +94,6 @@ import com.ravi.fit.ui.strength.HapticCueEmitter
 import com.ravi.fit.ui.strength.StrengthViewModel
 import com.ravi.fit.ui.theme.FitTheme
 import java.io.File
-import java.io.FileOutputStream
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.TimeZone
@@ -90,6 +106,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -99,17 +116,31 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowDialog
 
 /**
  * TinyTeam golden visual-diff and accessibility semantics regression suite for SimplyFit (`sf`).
  *
- * Renders all 9 documented core screens (`Today`, `Runs`, `RunDetail`, `Strength`, `ActiveWorkout`,
- * `CircuitPlayer`, `TailorSheet`, `TemplateStudio`, `Settings`) at both default (`1.0x`, dark) and
- * accessibility (`1.3x`, light) font scales into `app/build/outputs/snapshots/` on every test run
- * (and updates baseline goldens in `app/src/test/snapshots/` when `-PrecordSnapshots=true`).
- * Enforces `>= 48dp` interactive touch targets, non-overlapping bounds, and non-clipped labels.
+ * Uses Roborazzi (`captureScreenRoboImage`) on Robolectric Native Graphics to cover all 9 core
+ * screens (`Today`, `Runs`, `RunDetail`, `Strength`, `ActiveWorkout`, `CircuitPlayer`,
+ * `TailorSheet`, `TemplateStudio`, `Settings`) at both default (`1.0x`, dark) and accessibility
+ * (`1.3x`, light) font scales, compositing secondary overlay windows (`ModalBottomSheet`,
+ * `AlertDialog`, `Popup`) deterministically without manual `View.draw(Canvas)` or `ShadowDialog`
+ * hacks while enforcing `>= 48dp` interactive touch targets, non-overlapping bounds, and
+ * non-clipped labels.
+ *
+ * Dual-output contract:
+ * 1. Every `./gradlew testDebugUnitTest` run emits freshly rendered 8-bit PNG actuals into
+ *    `app/build/outputs/snapshots/` so `tinyteam/scripts/visual_diff.py` can generate
+ *    `Before | After | Pixel Diff` composites on PRs without failing JUnit prematurely.
+ * 2. `./gradlew recordRoborazziDebug` (or `-PrecordSnapshots=true`) updates baseline goldens in
+ *    `app/src/test/snapshots/`, and `./gradlew verifyRoborazziDebug` verifies against them using
+ *    [RoborazziOptions.CompareOptions] perceptual anti-aliasing tolerance.
  */
+@OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalRoborazziApi::class,
+    InternalRoborazziApi::class,
+)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
@@ -119,7 +150,7 @@ class SimplyFitGoldenScreenshotTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    /** Root host Android [View] captured for deterministic Skia bitmap rendering. */
+    /** Root host Android [View] used for viewport bounds and density conversion in semantics checks. */
     private var hostView: View? = null
 
     /** In-memory Room [FitDatabase] closed deterministically after each test. */
@@ -130,7 +161,6 @@ class SimplyFitGoldenScreenshotTest {
 
     /** Original JVM default [TimeZone] restored after each test. */
     private var previousTimeZone: TimeZone? = null
-
     /**
      * Locks the JVM default timezone to UTC so date labels match across local and CI runners.
      */
@@ -280,8 +310,11 @@ class SimplyFitGoldenScreenshotTest {
         captureSnapshot("sf_active_workout_$snapshotSuffix")
 
         composeRule.onNodeWithTag("top_finish_workout_button").performClick()
+        composeRule.onNodeWithTag("finish_early_confirm_button").performClick()
         awaitCondition { fixture.strengthViewModel.uiState.value.activeSession == null }
         composeRule.onNodeWithTag("nav_strength").assertIsDisplayed()
+        composeRule.mainClock.advanceTimeBy(SNACKBAR_AUTO_DISMISS_MILLIS)
+        composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("start_template_${StrengthSeedCatalog.TEMPLATE_HOME_CIRCUIT}")
             .performScrollTo()
@@ -303,6 +336,45 @@ class SimplyFitGoldenScreenshotTest {
     }
 
     /**
+     * Verifies Roborazzi's multi-window `captureScreenRoboImage` pipeline captures secondary
+     * overlay windows (`AlertDialog` / `ModalBottomSheet`) on top of the host window without
+     * `ShadowDialog` drawing workarounds.
+     */
+    @Test
+    fun roborazzi_capturesSecondaryWindowOverlayWithoutShadowDialog() {
+        composeRule.setContent {
+            FitTheme(darkTheme = true) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Text(text = "Host Screen Backdrop")
+                    AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text(text = "Secondary Window Overlay") },
+                        text = { Text(text = "Rendered in a separate Robolectric window root.") },
+                        confirmButton = {
+                            TextButton(onClick = {}) {
+                                Text(text = "Confirm")
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Secondary Window Overlay").assertIsDisplayed()
+        assertTrue(
+            "Expected >= 2 Robolectric window roots for dialog overlay capture",
+            fetchRobolectricWindowRoots().size >= MIN_MULTI_WINDOW_ROOTS,
+        )
+
+        val overlayCheckFile = File(OVERLAY_CHECK_DIR, OVERLAY_CHECK_FILE_NAME)
+        captureScreenRoboImage(
+            file = overlayCheckFile,
+            roborazziOptions = actualSnapshotOptions(),
+        )
+        assertNonBlankRenderedFile(overlayCheckFile, "overlay_dialog_check")
+    }
+
+    /**
      * Mounts [FitApp] with seeded ViewModels, frozen [FIXED_NOW_MILLIS] clock, [darkTheme], and [fontScale].
      *
      * @param fixture Active [GoldenUiFixture] providing Room-backed ViewModels.
@@ -319,6 +391,7 @@ class SimplyFitGoldenScreenshotTest {
             val baseDensity = LocalDensity.current
             CompositionLocalProvider(
                 LocalDensity provides Density(baseDensity.density, fontScale = fontScale),
+                LocalRippleConfiguration provides null,
             ) {
                 FitTheme(darkTheme = darkTheme) {
                     FitApp(
@@ -584,75 +657,42 @@ class SimplyFitGoldenScreenshotTest {
     }
 
     /**
-     * Draws [hostView] (plus any active `ModalBottomSheet` dialog) into an ARGB_8888 PNG under
-     * `build/outputs/snapshots/` and updates `src/test/snapshots/` when `-PrecordSnapshots=true`.
+     * Captures [screenName] via Roborazzi's multi-window `captureScreenRoboImage` API.
+     *
+     * Always writes the freshly rendered actual PNG under `build/outputs/snapshots/` for
+     * `visual_diff.py` parity, and invokes Roborazzi's native golden task (`record` / `verify` /
+     * `compare`) against `src/test/snapshots/` when a Roborazzi Gradle flag or `-PrecordSnapshots=true`
+     * is active.
      *
      * @param screenName Stem name of the PNG file (without `.png` extension).
      */
     private fun captureSnapshot(screenName: String) {
         composeRule.waitForIdle()
-        val view = checkNotNull(hostView) { "Expected mounted hostView for $screenName" }
-        assertTrue("Expected positive width for $screenName", view.width > ZERO_PX)
-        assertTrue("Expected positive height for $screenName", view.height > ZERO_PX)
-
-        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        view.draw(canvas)
-        val activeDialog = ShadowDialog.getLatestDialog()?.takeIf { dialog -> dialog.isShowing }
-        activeDialog?.window?.decorView?.let { dialogView ->
-            dialogView.measure(
-                View.MeasureSpec.makeMeasureSpec(view.width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(view.height, View.MeasureSpec.EXACTLY),
-            )
-            dialogView.layout(ZERO_PX, ZERO_PX, view.width, view.height)
-            dialogView.draw(canvas)
-        }
-        assertNonBlankRenderedBitmap(bitmap, screenName)
-        writePng(File(ACTUAL_SNAPSHOT_DIR, "$screenName.png"), bitmap)
-        if (shouldRecordGoldens()) {
-            writePng(File(GOLDEN_SNAPSHOT_DIR, "$screenName.png"), bitmap)
-        }
-        bitmap.recycle()
-    }
-
-    /**
-     * Verifies [bitmap] contains non-transparent rendered pixels and multiple distinct colors.
-     *
-     * @param bitmap Rendered ARGB_8888 screenshot bitmap.
-     * @param screenName Snapshot stem name for diagnostic failure messages.
-     */
-    private fun assertNonBlankRenderedBitmap(
-        bitmap: Bitmap,
-        screenName: String,
-    ) {
-        val distinctColors = HashSet<Int>()
-        for (y in 0 until bitmap.height step PIXEL_SAMPLE_STEP) {
-            for (x in 0 until bitmap.width step PIXEL_SAMPLE_STEP) {
-                val pixel = bitmap.getPixel(x, y)
-                if (Color.alpha(pixel) > ZERO_PX) {
-                    distinctColors.add(pixel)
-                }
-                if (distinctColors.size >= MIN_DISTINCT_COLORS) return
-            }
-        }
-        assertTrue(
-            "Expected non-blank screenshot for $screenName, found ${distinctColors.size} colors",
-            distinctColors.size >= MIN_DISTINCT_COLORS,
+        val actualFile = File(ACTUAL_SNAPSHOT_DIR, "$screenName.png")
+        captureScreenRoboImage(
+            file = actualFile,
+            roborazziOptions = actualSnapshotOptions(),
         )
-    }
+        assertNonBlankRenderedFile(actualFile, screenName)
 
-    /**
-     * Writes [bitmap] as a lossless PNG to [targetFile], creating parent directories if needed.
-     *
-     * @param targetFile Destination PNG [File].
-     * @param bitmap Rendered ARGB_8888 [Bitmap] to encode.
-     */
-    private fun writePng(targetFile: File, bitmap: Bitmap) {
-        targetFile.parentFile?.mkdirs()
-        FileOutputStream(targetFile).use { stream ->
-            assertTrue(
-                "Failed to encode PNG for ${targetFile.name}",
-                bitmap.compress(Bitmap.CompressFormat.PNG, PNG_LOSSLESS_QUALITY, stream),
+        val roborazziTaskType = roborazziSystemPropertyTaskType()
+        if (roborazziTaskType.isEnabled()) {
+            val roborazziTarget = resolveRoborazziOutputFile(screenName)
+            captureScreenRoboImage(
+                file = roborazziTarget,
+                roborazziOptions = goldenTaskOptions(roborazziTaskType),
+            )
+            val canonicalGolden = File(GOLDEN_SNAPSHOT_DIR, "$screenName.png")
+            if (isTinyTeamRecordEnabled() && roborazziTarget.canonicalFile != canonicalGolden.canonicalFile) {
+                captureScreenRoboImage(
+                    file = canonicalGolden,
+                    roborazziOptions = goldenTaskOptions(RoborazziTaskType.Record),
+                )
+            }
+        } else if (isTinyTeamRecordEnabled()) {
+            captureScreenRoboImage(
+                file = File(GOLDEN_SNAPSHOT_DIR, "$screenName.png"),
+                roborazziOptions = goldenTaskOptions(RoborazziTaskType.Record),
             )
         }
     }
@@ -673,8 +713,94 @@ class SimplyFitGoldenScreenshotTest {
     /**
      * Returns `true` when Gradle was invoked with `-PrecordSnapshots=true`.
      */
-    private fun shouldRecordGoldens(): Boolean =
+    private fun isTinyTeamRecordEnabled(): Boolean =
         System.getProperty(RECORD_PROPERTY_KEY, "false").equals("true", ignoreCase = true)
+
+    /**
+     * Resolves the golden baseline file under Roborazzi's active `outputDirectory` when a native
+     * Roborazzi task (`recordRoborazziDebug` / `verifyRoborazziDebug` / `compareRoborazziDebug`) runs.
+     *
+     * @param screenName Snapshot stem name without `.png`.
+     */
+    private fun resolveRoborazziOutputFile(screenName: String): File {
+        val outputDir = provideRoborazziContext().outputDirectory.ifBlank { GOLDEN_SNAPSHOT_DIR }
+        return File(outputDir, "$screenName.png")
+    }
+
+    /**
+     * Builds [RoborazziOptions] that always emit an actual PNG for TinyTeam `visual_diff.py`
+     * without polluting Roborazzi's `verify` / `record` capture summary reports.
+     */
+    private fun actualSnapshotOptions(): RoborazziOptions = RoborazziOptions(
+        taskType = RoborazziTaskType.Record,
+        reportOptions = RoborazziOptions.ReportOptions(
+            captureResultReporter = NoOpCaptureResultReporter,
+        ),
+    )
+
+    /**
+     * Builds [RoborazziOptions] for native `recordRoborazziDebug` / `verifyRoborazziDebug` /
+     * `compareRoborazziDebug` runs with documented perceptual diff tolerance.
+     *
+     * @param taskType Active [RoborazziTaskType] resolved from Gradle/system properties.
+     */
+    private fun goldenTaskOptions(taskType: RoborazziTaskType): RoborazziOptions = RoborazziOptions(
+        taskType = taskType,
+        compareOptions = RoborazziOptions.CompareOptions(
+            outputDirectoryPath = COMPARE_OUTPUT_DIR,
+            changeThreshold = COMPARE_CHANGE_THRESHOLD,
+            imageComparator = SimpleImageComparator(
+                maxDistance = COMPARE_MAX_DISTANCE,
+                hShift = COMPARE_SHIFT_PX,
+                vShift = COMPARE_SHIFT_PX,
+            ),
+        ),
+    )
+
+    /**
+     * Decodes [pngFile] and asserts it exists, has positive dimensions, and contains multiple
+     * non-transparent colors.
+     *
+     * @param pngFile Rendered PNG file produced by Roborazzi.
+     * @param screenName Snapshot stem name used in diagnostic failure messages.
+     */
+    private fun assertNonBlankRenderedFile(
+        pngFile: File,
+        screenName: String,
+    ) {
+        assertTrue("Expected rendered PNG to exist for $screenName: ${pngFile.path}", pngFile.isFile)
+        val bitmap: Bitmap? = BitmapFactory.decodeFile(pngFile.absolutePath)
+        assertNotNull("Expected valid PNG bitmap for $screenName", bitmap)
+        val decoded = requireNotNull(bitmap)
+        try {
+            assertTrue("Expected positive width for $screenName", decoded.width > ZERO_PX)
+            assertTrue("Expected positive height for $screenName", decoded.height > ZERO_PX)
+            val distinctColors = HashSet<Int>()
+            for (y in 0 until decoded.height step PIXEL_SAMPLE_STEP) {
+                for (x in 0 until decoded.width step PIXEL_SAMPLE_STEP) {
+                    val pixel = decoded.getPixel(x, y)
+                    if (Color.alpha(pixel) > ZERO_PX) {
+                        distinctColors.add(pixel)
+                    }
+                    if (distinctColors.size >= MIN_DISTINCT_COLORS) return
+                }
+            }
+            assertTrue(
+                "Expected non-blank screenshot for $screenName, found ${distinctColors.size} colors",
+                distinctColors.size >= MIN_DISTINCT_COLORS,
+            )
+        } finally {
+            decoded.recycle()
+        }
+    }
+
+    /** No-op reporter preventing actual-output writes from appearing in Roborazzi verify reports. */
+    private object NoOpCaptureResultReporter : RoborazziOptions.CaptureResultReporter {
+        override fun report(
+            captureResult: com.github.takahirom.roborazzi.CaptureResult,
+            roborazziTaskType: RoborazziTaskType,
+        ) = Unit
+    }
 
     /**
      * Creates a fully seeded deterministic [GoldenUiFixture] backed by an in-memory [FitDatabase].
@@ -993,12 +1119,15 @@ class SimplyFitGoldenScreenshotTest {
     }
 
     /**
-     * Deterministic rendering, fixture, and semantics thresholds for [SimplyFitGoldenScreenshotTest].
+     * Deterministic rendering, fixture, comparison, and semantics constants for [SimplyFitGoldenScreenshotTest].
      */
     companion object {
         private const val ACTUAL_SNAPSHOT_DIR: String = "build/outputs/snapshots"
         private const val GOLDEN_SNAPSHOT_DIR: String = "src/test/snapshots"
         private const val RECORD_PROPERTY_KEY: String = "tinyteam.recordSnapshots"
+        private const val COMPARE_OUTPUT_DIR: String = "build/outputs/roborazzi-compare"
+        private const val OVERLAY_CHECK_DIR: String = "build/outputs/roborazzi-overlay-check"
+        private const val OVERLAY_CHECK_FILE_NAME: String = "overlay_dialog_check.png"
         private const val DEFAULT_FONT_SCALE: Float = 1.0f
         private const val LARGE_FONT_SCALE: Float = 1.3f
         private const val SUFFIX_DARK_100: String = "dark"
@@ -1033,13 +1162,17 @@ class SimplyFitGoldenScreenshotTest {
         private const val INITIAL_SESSION_INDEX: Int = 1
         private const val MANUAL_TICK_DISABLED: Long = 0L
         private const val AWAIT_TIMEOUT_MILLIS: Long = 5_000L
-        private const val PNG_LOSSLESS_QUALITY: Int = 100
+        private const val SNACKBAR_AUTO_DISMISS_MILLIS: Long = 5_000L
         private const val HTTP_OK: Int = 200
         private const val ZERO_PX: Int = 0
         private const val ZERO_FLOAT: Float = 0f
         private const val FALLBACK_DENSITY: Float = 3f
         private const val PIXEL_SAMPLE_STEP: Int = 12
         private const val MIN_DISTINCT_COLORS: Int = 4
+        private const val MIN_MULTI_WINDOW_ROOTS: Int = 2
+        private const val COMPARE_CHANGE_THRESHOLD: Float = 0.0025f
+        private const val COMPARE_MAX_DISTANCE: Float = 0.01f
+        private const val COMPARE_SHIFT_PX: Int = 1
         private const val OVERLAP_EPSILON_PX: Float = 2f
         private const val TEXT_CLIP_EPSILON_PX: Float = 2f
         private const val VIEWPORT_EDGE_MARGIN_PX: Float = 2f

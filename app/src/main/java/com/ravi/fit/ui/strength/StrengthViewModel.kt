@@ -1069,6 +1069,22 @@ class StrengthViewModel(
     }
 
     /**
+     * Reopens a recently completed workout [sessionId] back into an active session when no other
+     * workout is currently in progress.
+     *
+     * @param sessionId Completed workout session identifier to resume.
+     */
+    fun reopenCompletedWorkout(sessionId: String) {
+        if (uiState.value.activeSession != null) return
+        finishPromptFlow.value = false
+        studioDraftFlow.value = null
+        if (selectedCoachSessionIdFlow.value == sessionId) {
+            selectedCoachSessionIdFlow.value = null
+        }
+        viewModelScope.launch { repository.reopenSession(sessionId) }
+    }
+
+    /**
      * Discards the active workout session without writing to history or Health Connect.
      */
     fun discardActiveWorkout() {
