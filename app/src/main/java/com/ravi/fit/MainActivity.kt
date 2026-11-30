@@ -97,6 +97,8 @@ class MainActivity : ComponentActivity() {
                 coachRepository = appContainer.coachRepository,
                 settingsRepository = appContainer.settingsRepository,
                 apiKeyVault = appContainer.apiKeyVault,
+                heartRateSource = appContainer.strengthHeartRateSource,
+                healthConnectStrengthGateway = appContainer.healthConnectStrengthGateway,
             ),
         )
         FitTheme {

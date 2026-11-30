@@ -47,6 +47,9 @@ object HealthConnectPermissions {
     /** Permission to write completed strength and timed-circuit workouts to Health Connect. */
     val WRITE_EXERCISE: String = HealthPermission.getWritePermission(ExerciseSessionRecord::class)
 
+    /** Optional permission to write Strength-only watch HR samples alongside completed lifts. */
+    val WRITE_HEART_RATE: String = HealthPermission.getWritePermission(HeartRateRecord::class)
+
     /** Complete set of Health Connect permissions requested during onboarding and settings checks. */
     val REQUIRED_PERMISSIONS: Set<String> = setOf(
         READ_EXERCISE,
