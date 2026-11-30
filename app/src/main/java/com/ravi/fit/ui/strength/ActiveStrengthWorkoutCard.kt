@@ -1068,9 +1068,9 @@ private fun InlineCustomSwapForm(
     initialPattern: MovementPattern,
     onSubmit: (String, MovementPattern, Boolean) -> Unit,
 ) {
-    var customName by rememberSaveable(exerciseOrder) { mutableStateOf("") }
-    var selectedPattern by rememberSaveable(exerciseOrder) { mutableStateOf(initialPattern) }
-    var isTimed by rememberSaveable(exerciseOrder) { mutableStateOf(false) }
+    var customName by rememberSaveable(exerciseOrder, initialPattern) { mutableStateOf("") }
+    var selectedPattern by rememberSaveable(exerciseOrder, initialPattern) { mutableStateOf(initialPattern) }
+    var isTimed by rememberSaveable(exerciseOrder, initialPattern) { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(NestedCornerRadius),
@@ -1095,7 +1095,11 @@ private fun InlineCustomSwapForm(
                 customName = customName,
                 isTimed = isTimed,
                 onToggleTimed = { isTimed = !isTimed },
-                onSubmit = { onSubmit(customName, selectedPattern, isTimed) },
+                onSubmit = {
+                    val submittedName = customName
+                    customName = ""
+                    onSubmit(submittedName, selectedPattern, isTimed)
+                },
             )
         }
     }

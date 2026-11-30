@@ -138,6 +138,7 @@ class ExtendedExerciseSubstitutionAndGymModeTest {
         assertTrue(beginnerIds.contains(DB_TRICEPS_ID))
         assertTrue(beginnerIds.contains(ROPE_PUSHDOWN_ID))
         assertTrue(beginnerIds.contains(CLOSE_GRIP_BENCH_ID))
+        assertFalse(beginnerIds.contains(DUMBBELL_LATERAL_RAISE_ID))
         assertTrue(beginnerOptions.extendedSubstitutes.isEmpty())
 
         val advancedOptions = StrengthSeedCatalog.resolveSwapCandidates(
@@ -147,9 +148,72 @@ class ExtendedExerciseSubstitutionAndGymModeTest {
             mode = GymExperienceMode.ADVANCED,
         )
         val advancedExtendedIds = advancedOptions.extendedSubstitutes.map { it.exerciseId }
+        assertTrue(advancedExtendedIds.contains(DUMBBELL_LATERAL_RAISE_ID))
         assertTrue(advancedExtendedIds.contains(BARBELL_BENCH_ID))
         assertTrue(advancedExtendedIds.contains(INCLINE_DB_BENCH_ID))
         assertFalse(advancedExtendedIds.contains(DIPS_EXERCISE_ID))
+    }
+
+    /**
+     * Verifies Beginner mode excludes unmapped single-joint isolation accessories from compound
+     * movement swaps (Squat, OHP, Pull-ups, Face Pulls) while Advanced mode unlocks them in
+     * extended substitutes.
+     */
+    @Test
+    fun resolveSwapCandidates_beginnerExcludesNonMappedIsolationAccessories() {
+        val squatBeginnerIds = resolveIds(BARBELL_BACK_SQUAT_ID, MovementPattern.SQUAT, GymExperienceMode.BEGINNER, curated = true)
+        assertFalse(squatBeginnerIds.contains(STANDING_CALF_RAISE_ID))
+        assertFalse(squatBeginnerIds.contains(LEG_EXTENSION_ID))
+
+        val squatAdvancedIds = resolveIds(BARBELL_BACK_SQUAT_ID, MovementPattern.SQUAT, GymExperienceMode.ADVANCED, curated = false)
+        assertTrue(squatAdvancedIds.contains(STANDING_CALF_RAISE_ID))
+        assertTrue(squatAdvancedIds.contains(LEG_EXTENSION_ID))
+
+        val ohpBeginnerIds = resolveIds(OVERHEAD_BARBELL_PRESS_ID, MovementPattern.VERTICAL_PUSH, GymExperienceMode.BEGINNER, curated = true)
+        assertFalse(ohpBeginnerIds.contains(CABLE_TRICEPS_ID))
+        assertFalse(ohpBeginnerIds.contains(DUMBBELL_LATERAL_RAISE_ID))
+
+        val facePullIds = resolveIds(FACE_PULLS_ID, MovementPattern.HORIZONTAL_PULL, GymExperienceMode.BEGINNER, curated = true)
+        assertFalse(facePullIds.contains(HAMMER_CURL_ID))
+
+        val pullUpsIds = resolveIds(PULL_UPS_ID, MovementPattern.VERTICAL_PULL, GymExperienceMode.BEGINNER, curated = true)
+        assertFalse(pullUpsIds.contains(DB_BICEPS_CURL_ID))
+    }
+
+    /**
+     * Verifies swapping an isolation exercise itself still offers same-pattern isolation substitutes
+     * in Beginner mode.
+     */
+    @Test
+    fun resolveSwapCandidates_isolationToIsolationAllowedInBeginnerMode() {
+        val isolationIds = resolveIds(CABLE_TRICEPS_ID, MovementPattern.VERTICAL_PUSH, GymExperienceMode.BEGINNER, curated = true)
+        assertTrue(isolationIds.contains(DB_TRICEPS_ID))
+        assertTrue(isolationIds.contains(ROPE_PUSHDOWN_ID))
+    }
+
+    /**
+     * Resolves curated or extended substitute IDs from [StrengthSeedCatalog.defaultExercises].
+     *
+     * @param exerciseId Active slot exercise ID.
+     * @param pattern Active slot [MovementPattern].
+     * @param mode [GymExperienceMode] under test.
+     * @param curated `true` to return curated substitute IDs; `false` for extended substitute IDs.
+     * @return List of matching exercise IDs.
+     */
+    private fun resolveIds(
+        exerciseId: String,
+        pattern: MovementPattern,
+        mode: GymExperienceMode,
+        curated: Boolean,
+    ): List<String> {
+        val options = StrengthSeedCatalog.resolveSwapCandidates(
+            currentExerciseId = exerciseId,
+            currentPattern = pattern,
+            availableExercises = StrengthSeedCatalog.defaultExercises(),
+            mode = mode,
+        )
+        val target = if (curated) options.curatedSubstitutes else options.extendedSubstitutes
+        return target.map { it.exerciseId }
     }
 
     /**
@@ -255,6 +319,17 @@ class ExtendedExerciseSubstitutionAndGymModeTest {
         val fixture = createAppFixture()
         mountFitApp(fixture)
 
+        verifyGymModeSettingsTouchTargets()
+        verifyBeginnerDipsSwapRestrictions(fixture)
+        switchToAdvancedModeAndResumeWorkout(fixture)
+        verifyAdvancedLibrarySearchAndCustomSwap(fixture)
+    }
+
+    /**
+     * Navigates to Settings and asserts both Gym Experience Mode selector buttons are visible and
+     * meet the `>= 48.dp` minimum touch height.
+     */
+    private fun verifyGymModeSettingsTouchTargets() {
         composeRule.onNodeWithTag("nav_settings").performClick()
         composeRule.onNodeWithTag("gym_mode_beginner_button").performScrollTo().assertIsDisplayed()
         val advancedButton = composeRule.onNodeWithTag("gym_mode_advanced_button").performScrollTo()
@@ -264,7 +339,15 @@ class ExtendedExerciseSubstitutionAndGymModeTest {
             "Expected >= 48.dp touch height on gym_mode_advanced_button",
             bounds.bottom - bounds.top >= MIN_TOUCH_TARGET_DP,
         )
+    }
 
+    /**
+     * Starts Heavy Bench in Beginner mode and verifies Dips surfaces curated Triceps Extension while
+     * hiding unmapped lateral raises and Advanced swap controls.
+     *
+     * @param fixture Integrated test fixture supplying [StrengthViewModel] state.
+     */
+    private fun verifyBeginnerDipsSwapRestrictions(fixture: TestAppFixture) {
         composeRule.onNodeWithTag("nav_strength").performClick()
         awaitCondition { fixture.strengthViewModel.uiState.value.templates.isNotEmpty() }
         composeRule.onNodeWithTag("start_template_${StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH}")
@@ -275,10 +358,19 @@ class ExtendedExerciseSubstitutionAndGymModeTest {
         composeRule.onNodeWithTag("swap_exercise_$DIPS_GROUP_ORDER").performScrollTo().performClick()
         composeRule.onNodeWithTag("swap_picker_$DIPS_GROUP_ORDER").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("swap_option_${DIPS_GROUP_ORDER}_$CABLE_TRICEPS_ID").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("swap_option_${DIPS_GROUP_ORDER}_$DUMBBELL_LATERAL_RAISE_ID").assertDoesNotExist()
         composeRule.onNodeWithTag("swap_browse_library_$DIPS_GROUP_ORDER").assertDoesNotExist()
         composeRule.onNodeWithTag("swap_toggle_custom_$DIPS_GROUP_ORDER").assertDoesNotExist()
         composeRule.onNodeWithTag("swap_exercise_$DIPS_GROUP_ORDER").performScrollTo().performClick()
+    }
 
+    /**
+     * Backs out of the active workout, toggles [GymExperienceMode.ADVANCED] in Settings, and
+     * resumes the active workout on the Strength tab.
+     *
+     * @param fixture Integrated test fixture supplying [SettingsViewModel] state.
+     */
+    private fun switchToAdvancedModeAndResumeWorkout(fixture: TestAppFixture) {
         composeRule.onNodeWithTag("active_workout_back_button").performClick()
         composeRule.onNodeWithTag("nav_settings").performClick()
         composeRule.onNodeWithTag("gym_mode_advanced_button").performScrollTo().performClick()
@@ -286,6 +378,15 @@ class ExtendedExerciseSubstitutionAndGymModeTest {
 
         composeRule.onNodeWithTag("nav_strength").performClick()
         composeRule.onNodeWithTag("resume_active_workout_button").performScrollTo().performClick()
+    }
+
+    /**
+     * Verifies Advanced swap tools (`ExercisePickerSheet` search and inline `+ Create Custom & Swap`)
+     * execute live swaps while preserving set count and setting `hasStructuralChanges = true`.
+     *
+     * @param fixture Integrated test fixture supplying [StrengthViewModel] state.
+     */
+    private fun verifyAdvancedLibrarySearchAndCustomSwap(fixture: TestAppFixture) {
         composeRule.onNodeWithTag("swap_exercise_$DIPS_GROUP_ORDER").performScrollTo().performClick()
         composeRule.onNodeWithTag("swap_browse_library_$DIPS_GROUP_ORDER").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("swap_toggle_custom_$DIPS_GROUP_ORDER").performScrollTo().assertIsDisplayed()
@@ -464,6 +565,14 @@ class ExtendedExerciseSubstitutionAndGymModeTest {
         private const val BARBELL_BENCH_ID = "barbell_bench_press"
         private const val INCLINE_DB_BENCH_ID = "incline_dumbbell_bench_press"
         private const val DUMBBELL_LATERAL_RAISE_ID = "dumbbell_lateral_raise"
+        private const val BARBELL_BACK_SQUAT_ID = "barbell_back_squat"
+        private const val STANDING_CALF_RAISE_ID = "standing_calf_raise"
+        private const val LEG_EXTENSION_ID = "leg_extension"
+        private const val OVERHEAD_BARBELL_PRESS_ID = "overhead_barbell_press"
+        private const val FACE_PULLS_ID = "face_pulls"
+        private const val HAMMER_CURL_ID = "hammer_curl"
+        private const val PULL_UPS_ID = "pull_ups_negatives"
+        private const val DB_BICEPS_CURL_ID = "dumbbell_biceps_curl"
         private const val CUSTOM_EXISTING_ID = "custom_belt_squat"
         private const val CUSTOM_TEMPLATE_ID = "custom_template_1"
         private const val DIPS_GROUP_ORDER = 3
