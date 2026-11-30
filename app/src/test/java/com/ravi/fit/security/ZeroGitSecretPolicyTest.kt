@@ -21,7 +21,9 @@ class ZeroGitSecretPolicyTest {
         assertTrue(".gitignore must exclude local.properties", gitignoreText.contains("local.properties"))
         assertTrue(".gitignore must exclude .env", gitignoreText.contains(".env"))
 
-        val apiKeyRegex = Regex("(AIza[0-9A-Za-z_\\-]{20,}|AQ\\.[0-9A-Za-z_\\-]{20,})")
+        val apiKeyRegex = Regex(
+            "(AIza[0-9A-Za-z_\\-]{20,}|AQ\\.[0-9A-Za-z_\\-]{20,}|ghp_[0-9A-Za-z_]{20,}|github_pat_[0-9A-Za-z_]{20,}|gho_[0-9A-Za-z_]{20,})",
+        )
         val filesToScan = collectSourceAndConfigFiles(repoRoot)
         assertTrue("Expected non-empty source scan", filesToScan.isNotEmpty())
 

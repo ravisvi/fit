@@ -25,10 +25,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +48,8 @@ import com.ravi.fit.data.settings.GymExperienceMode
 import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.settings.recoveryCeilingBpm
+import com.ravi.fit.domain.coach.ApiKeySource
+import com.ravi.fit.domain.coach.ApiKeyVaultStatus
 import com.ravi.fit.domain.coach.GeminiCoachModel
 import com.ravi.fit.ui.theme.FitTheme
 
@@ -108,6 +112,9 @@ private const val PREVIEW_HEIGHT_DP = 891
  * @param onSaveAthleteProfile Callback invoked to persist personal athlete profile context.
  * @param onSetTimerFiveSecondAudioCueEnabled Callback invoked to toggle the 5-second countdown audio cue.
  * @param onSelectGymExperienceMode Callback invoked when switching [GymExperienceMode] (`BEGINNER` or `ADVANCED`).
+ * @param onSaveGitHubFeedbackToken Callback invoked to encrypt and store a GitHub PAT for in-app feedback.
+ * @param onClearGitHubFeedbackToken Callback invoked to delete a stored encrypted GitHub PAT.
+ * @param onOpenFeedback Callback invoked to open the global in-app Feedback & Bug Reporter sheet.
  * @param modifier Optional [Modifier] applied to the scrollable root container.
  */
 @Composable
@@ -125,6 +132,9 @@ fun SettingsScreen(
     onSaveAthleteProfile: (String) -> Unit = {},
     onSetTimerFiveSecondAudioCueEnabled: (Boolean) -> Unit = {},
     onSelectGymExperienceMode: (GymExperienceMode) -> Unit = {},
+    onSaveGitHubFeedbackToken: (String) -> Unit = {},
+    onClearGitHubFeedbackToken: () -> Unit = {},
+    onOpenFeedback: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -164,6 +174,12 @@ fun SettingsScreen(
             onSelectGymExperienceMode = onSelectGymExperienceMode,
         )
         FitbitNrcChecklistCard()
+        GitHubFeedbackSettingsCard(
+            vaultStatus = uiState.gitHubTokenVaultStatus,
+            onSaveToken = onSaveGitHubFeedbackToken,
+            onClearToken = onClearGitHubFeedbackToken,
+            onOpenFeedback = onOpenFeedback,
+        )
     }
 }
 
@@ -788,6 +804,118 @@ fun GymExperienceModeSettingsCard(
                 enforceMinVisualHeight = true,
                 onClick = { onSelectGymExperienceMode(GymExperienceMode.ADVANCED) },
             )
+        }
+    }
+}
+
+/**
+ * Collapsible Settings card managing the encrypted on-device GitHub PAT (`AndroidKeyStore`) for
+ * direct in-app bug/feedback reporting plus a direct button to open `FeedbackSheet`.
+ *
+ * @param vaultStatus Non-sensitive [ApiKeyVaultStatus] reflecting GitHub PAT availability.
+ * @param onSaveToken Callback encrypting and persisting a pasted GitHub PAT.
+ * @param onClearToken Callback deleting any user-saved encrypted GitHub PAT.
+ * @param onOpenFeedback Callback opening the global in-app Feedback & Bug Reporter sheet.
+ * @param modifier Optional [Modifier] applied to the card container.
+ */
+@Composable
+fun GitHubFeedbackSettingsCard(
+    vaultStatus: ApiKeyVaultStatus,
+    onSaveToken: (String) -> Unit,
+    onClearToken: () -> Unit,
+    onOpenFeedback: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var tokenInput by rememberSaveable { mutableStateOf("") }
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("github_feedback_settings_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Column(
+            modifier = Modifier.padding(CardContentPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+            ) {
+                Column(modifier = Modifier.weight(FLEX_TEXT_WEIGHT)) {
+                    Text(text = "In-App Feedback & Bug Reporter", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        text = when (vaultStatus.source) {
+                            ApiKeySource.ENCRYPTED_ON_DEVICE ->
+                                "Encrypted GitHub PAT saved (${vaultStatus.maskedTail})."
+                            ApiKeySource.LOCAL_BUILD_CONFIG ->
+                                "Using local build GitHub PAT (${vaultStatus.maskedTail})."
+                            ApiKeySource.NOT_CONFIGURED ->
+                                "Offline Share Bundle ready; add a GitHub PAT to file issues directly."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = TouchTargetMinHeight)
+                        .testTag("toggle_github_feedback_settings"),
+                ) {
+                    Text(text = if (expanded) "Hide" else "Setup")
+                }
+            }
+            if (expanded) {
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = { tokenInput = it },
+                    label = { Text(text = "Fine-grained GitHub PAT (Issues + Contents)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("github_feedback_token_input"),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+                ) {
+                    Button(
+                        onClick = {
+                            onSaveToken(tokenInput)
+                            tokenInput = ""
+                        },
+                        enabled = tokenInput.isNotBlank(),
+                        modifier = Modifier
+                            .weight(FLEX_TEXT_WEIGHT)
+                            .defaultMinSize(minHeight = TouchTargetMinHeight)
+                            .testTag("save_github_feedback_token_button"),
+                    ) {
+                        Text(text = "Save Encrypted PAT")
+                    }
+                    if (vaultStatus.source == ApiKeySource.ENCRYPTED_ON_DEVICE) {
+                        OutlinedButton(
+                            onClick = onClearToken,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                                .testTag("clear_github_feedback_token_button"),
+                        ) {
+                            Text(text = "Clear")
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = onOpenFeedback,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = TouchTargetMinHeight)
+                        .testTag("settings_open_feedback_button"),
+                ) {
+                    Text(text = "Send Feedback / Report Bug")
+                }
+            }
         }
     }
 }

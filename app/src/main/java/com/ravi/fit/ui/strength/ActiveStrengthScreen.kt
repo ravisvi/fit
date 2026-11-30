@@ -124,6 +124,7 @@ private const val PREVIEW_HEIGHT_DP = 891
  * @param onBack Callback minimizing the workout back to the Strength Hub without discarding it.
  * @param clockMillis Clock provider returning current UTC epoch milliseconds for elapsed time display.
  * @param gymExperienceMode Active [GymExperienceMode] controlling `⇄ Swap` breadth.
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param modifier Optional [Modifier] applied to the full-screen root container.
  */
 @Composable
@@ -134,6 +135,7 @@ fun ActiveStrengthScreen(
     onBack: () -> Unit,
     clockMillis: () -> Long = System::currentTimeMillis,
     gymExperienceMode: GymExperienceMode = GymExperienceMode.BEGINNER,
+    onOpenFeedback: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val elapsedSeconds = rememberElapsedWorkoutSeconds(
@@ -190,6 +192,7 @@ fun ActiveStrengthScreen(
                     circuitPlayer = viewState.circuitPlayer,
                     showInlineRestBanner = false,
                     gymExperienceMode = gymExperienceMode,
+                    onOpenFeedback = onOpenFeedback,
                 )
             }
         }

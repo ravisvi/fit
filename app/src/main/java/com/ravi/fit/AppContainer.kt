@@ -6,6 +6,10 @@ import com.ravi.fit.data.ai.CoachRepository
 import com.ravi.fit.data.ai.GeminiCoachClient
 import com.ravi.fit.data.ai.OfflineFirstCoachRepository
 import com.ravi.fit.data.ai.SecureApiKeyStore
+import com.ravi.fit.data.feedback.DiagnosticLogBuffer
+import com.ravi.fit.data.feedback.GitHubFeedbackClient
+import com.ravi.fit.data.feedback.GitHubTokenVault
+import com.ravi.fit.data.feedback.SecureGitHubTokenStore
 import com.ravi.fit.data.health.AndroidHealthConnectGateway
 import com.ravi.fit.data.health.HealthConnectManager
 import com.ravi.fit.data.launcher.AndroidNrcIntentGateway
@@ -41,6 +45,9 @@ import com.ravi.fit.ui.strength.HapticCueEmitter
  * @property healthConnectStrengthGateway [HealthConnectStrengthGateway] writing completed strength sessions and optional HR.
  * @property strengthHeartRateSource Strength-only [StrengthHeartRateSource] receiving live watch BPM over Wearable Data Layer.
  * @property hapticCueEmitter Haptics-only [HapticCueEmitter] for rest and circuit interval buzzes.
+ * @property diagnosticLogBuffer Bounded in-memory [DiagnosticLogBuffer] recording sanitized app events.
+ * @property gitHubTokenVault Hardware-backed `AndroidKeyStore` [GitHubTokenVault] for feedback PATs.
+ * @property gitHubFeedbackClient Native [GitHubFeedbackClient] filing in-app bug and feedback issues.
  */
 class AppContainer(context: Context) {
     private val appContext: Context = context.applicationContext ?: context
@@ -80,6 +87,15 @@ class AppContainer(context: Context) {
     /** Haptics-only [HapticCueEmitter] for rest and circuit interval buzzes (zero audio focus). */
     val hapticCueEmitter: HapticCueEmitter = obtainHapticCueEmitter(appContext)
 
+    /** Bounded in-memory ring buffer storing redacted diagnostic events for bug reports. */
+    val diagnosticLogBuffer: DiagnosticLogBuffer = obtainDiagnosticLogBuffer()
+
+    /** Hardware-backed `AndroidKeyStore` [GitHubTokenVault] storing the feedback GitHub PAT. */
+    val gitHubTokenVault: GitHubTokenVault = obtainGitHubTokenVault(appContext)
+
+    /** Native GitHub REST API client filing in-app feedback issues and opt-in screenshots. */
+    val gitHubFeedbackClient: GitHubFeedbackClient = obtainGitHubFeedbackClient(gitHubTokenVault)
+
     /**
      * Process-wide singleton holders ensuring shared DataStore, Room, keystore, and repository
      * instances across configuration changes or Activity recreations.
@@ -117,6 +133,15 @@ class AppContainer(context: Context) {
 
         @Volatile
         private var cachedHapticCueEmitter: HapticCueEmitter? = null
+
+        @Volatile
+        private var cachedDiagnosticLogBuffer: DiagnosticLogBuffer? = null
+
+        @Volatile
+        private var cachedGitHubTokenVault: GitHubTokenVault? = null
+
+        @Volatile
+        private var cachedGitHubFeedbackClient: GitHubFeedbackClient? = null
 
         /**
          * Returns the shared [SettingsRepository], creating the backing DataStore once per process.
@@ -286,6 +311,43 @@ class AppContainer(context: Context) {
             return cachedHapticCueEmitter ?: synchronized(this) {
                 cachedHapticCueEmitter ?: AndroidVibrationCueEmitter(appContext).also { created ->
                     cachedHapticCueEmitter = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared bounded in-memory [DiagnosticLogBuffer].
+         */
+        private fun obtainDiagnosticLogBuffer(): DiagnosticLogBuffer {
+            return cachedDiagnosticLogBuffer ?: synchronized(this) {
+                cachedDiagnosticLogBuffer ?: DiagnosticLogBuffer().also { created ->
+                    cachedDiagnosticLogBuffer = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared encrypted [GitHubTokenVault] backed by [SecureGitHubTokenStore].
+         *
+         * @param appContext Application-scoped [Context] providing `noBackupFilesDir`.
+         */
+        private fun obtainGitHubTokenVault(appContext: Context): GitHubTokenVault {
+            return cachedGitHubTokenVault ?: synchronized(this) {
+                cachedGitHubTokenVault ?: SecureGitHubTokenStore(appContext).also { created ->
+                    cachedGitHubTokenVault = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared native [GitHubFeedbackClient] wired to [tokenVault].
+         *
+         * @param tokenVault Hardware-backed [GitHubTokenVault] supplying the active PAT.
+         */
+        private fun obtainGitHubFeedbackClient(tokenVault: GitHubTokenVault): GitHubFeedbackClient {
+            return cachedGitHubFeedbackClient ?: synchronized(this) {
+                cachedGitHubFeedbackClient ?: GitHubFeedbackClient(tokenVault = tokenVault).also { created ->
+                    cachedGitHubFeedbackClient = created
                 }
             }
         }

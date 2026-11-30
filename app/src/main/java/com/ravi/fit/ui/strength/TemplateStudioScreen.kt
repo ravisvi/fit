@@ -20,6 +20,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -188,6 +189,7 @@ fun TemplateStudioScreen(
     draft: TemplateStudioDraft,
     availableExercises: List<ExerciseDefinition>,
     callbacks: TemplateStudioCallbacks,
+    onOpenFeedback: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var showExercisePicker by rememberSaveable(draft.editingTemplateId) { mutableStateOf(false) }
@@ -206,6 +208,7 @@ fun TemplateStudioScreen(
             draft = draft,
             callbacks = callbacks,
             onOpenPicker = { showExercisePicker = true },
+            onOpenFeedback = onOpenFeedback,
             modifier = Modifier.weight(FULL_WEIGHT).fillMaxWidth(),
         )
     }
@@ -283,6 +286,7 @@ private fun StudioStickyTopHeader(
  * @param draft Active [TemplateStudioDraft] snapshot.
  * @param callbacks [TemplateStudioCallbacks] handling field, timer, and slot edits.
  * @param onOpenPicker Callback opening [ExercisePickerSheet].
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param modifier [Modifier] sizing the scrollable column inside the parent layout.
  */
 @Composable
@@ -290,6 +294,7 @@ private fun StudioScrollableBody(
     draft: TemplateStudioDraft,
     callbacks: TemplateStudioCallbacks,
     onOpenPicker: () -> Unit,
+    onOpenFeedback: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -311,6 +316,17 @@ private fun StudioScrollableBody(
                 .testTag("studio_open_picker_button"),
         ) {
             Text(text = "+ Add Exercise")
+        }
+        if (onOpenFeedback != null) {
+            TextButton(
+                onClick = onOpenFeedback,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = TouchTargetMinSize)
+                    .testTag("global_feedback_trigger"),
+            ) {
+                Text(text = "Report Bug / Send Feedback")
+            }
         }
     }
 }

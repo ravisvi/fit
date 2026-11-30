@@ -1,8 +1,10 @@
 package com.ravi.fit.ui.navigation
 
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,6 +20,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -40,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -52,7 +56,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.ravi.fit.BuildConfig
 import com.ravi.fit.R
+import com.ravi.fit.data.feedback.DiagnosticLogBuffer
 import com.ravi.fit.data.health.HealthConnectAvailability
 import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.health.HealthPermissionState
@@ -72,6 +78,9 @@ import com.ravi.fit.domain.coach.StrengthCoachContext
 import com.ravi.fit.domain.coach.StrengthExerciseCoachSummary
 import com.ravi.fit.domain.coach.StrengthSetCoachSummary
 import com.ravi.fit.domain.coach.WorkoutCoachContext
+import com.ravi.fit.domain.feedback.FeedbackAppContext
+import com.ravi.fit.domain.feedback.FeedbackDraft
+import com.ravi.fit.domain.feedback.FeedbackSubmitResult
 import com.ravi.fit.domain.hybrid.HybridReadinessAnalyzer
 import com.ravi.fit.domain.hybrid.HybridTodaySummary
 import com.ravi.fit.domain.hybrid.LowerBodyFatigueWarning
@@ -83,6 +92,8 @@ import com.ravi.fit.domain.strength.WorkoutTemplate
 import com.ravi.fit.ui.coach.CoachUiState
 import com.ravi.fit.ui.coach.CoachViewModel
 import com.ravi.fit.ui.coach.WorkoutCoachCard
+import com.ravi.fit.ui.feedback.FeedbackSheet
+import com.ravi.fit.ui.feedback.WindowScreenshotCapturer
 import com.ravi.fit.ui.runs.RunDetailScreen
 import com.ravi.fit.ui.runs.RunsScreen
 import com.ravi.fit.ui.runs.RunsUiState
@@ -186,6 +197,9 @@ private const val NEXT_TEMPLATE_STEP = 1
  * @property onUndoDismissRunCue Callback invoked with `sourceSessionId` when undoing a dismissed pre-run cue.
  * @property onReopenCompletedWorkout Callback invoked with `sessionId` to reopen a recently completed lift.
  * @property onSelectGymExperienceMode Callback invoked when switching [GymExperienceMode] in Settings.
+ * @property onSaveGitHubFeedbackToken Callback invoked to encrypt and store a GitHub PAT in Settings.
+ * @property onClearGitHubFeedbackToken Callback invoked to clear a stored encrypted GitHub PAT in Settings.
+ * @property onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  */
 data class ShellCoachCallbacks(
     val coachUiState: CoachUiState = CoachUiState(),
@@ -206,6 +220,9 @@ data class ShellCoachCallbacks(
     val onUndoDismissRunCue: (String) -> Unit = {},
     val onReopenCompletedWorkout: (String) -> Unit = {},
     val onSelectGymExperienceMode: (GymExperienceMode) -> Unit = {},
+    val onSaveGitHubFeedbackToken: (String) -> Unit = {},
+    val onClearGitHubFeedbackToken: () -> Unit = {},
+    val onOpenFeedback: (() -> Unit)? = null,
 )
 
 /**
@@ -220,6 +237,9 @@ data class ShellCoachCallbacks(
  * @param onLaunchNrc Callback invoked when the user triggers a 1-tap Nike Run Club launch.
  * @param onShareText Callback invoked when sharing a workout brief to the Google Gemini app.
  * @param clockMillis Clock provider returning current UTC epoch milliseconds for readiness and elapsed timers.
+ * @param diagnosticLogBuffer Optional bounded [DiagnosticLogBuffer] capturing sanitized app events.
+ * @param onSubmitFeedback Suspending callback submitting an in-app [FeedbackDraft] to GitHub Issues.
+ * @param onShareFeedbackBundle Fallback callback launching Android Share Sheet with diagnostics + optional PNG.
  * @param modifier Optional [Modifier] applied to the application shell.
  */
 @Composable
@@ -232,6 +252,11 @@ fun FitApp(
     onLaunchNrc: () -> Unit = {},
     onShareText: (String) -> Unit = {},
     clockMillis: () -> Long = System::currentTimeMillis,
+    diagnosticLogBuffer: DiagnosticLogBuffer? = null,
+    onSubmitFeedback: suspend (FeedbackDraft) -> FeedbackSubmitResult = {
+        FeedbackSubmitResult.FallbackRequired("Configure a GitHub token in Settings or tap Share Diagnostic Bundle.")
+    },
+    onShareFeedbackBundle: (String, ByteArray?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -258,6 +283,9 @@ fun FitApp(
         onSaveRunAnnotation = { id, tag, notes -> runsViewModel?.saveRunAnnotation(id, tag, notes) },
         coachCallbacks = coachCallbacks,
         clockMillis = clockMillis,
+        diagnosticLogBuffer = diagnosticLogBuffer,
+        onSubmitFeedback = onSubmitFeedback,
+        onShareFeedbackBundle = onShareFeedbackBundle,
         modifier = modifier,
     )
 }
@@ -298,6 +326,8 @@ private fun buildShellCoachCallbacks(
     onUndoDismissRunCue = { sessionId -> coachViewModel?.undoDismissRunCue(sessionId) },
     onReopenCompletedWorkout = { sessionId -> strengthViewModel?.reopenCompletedWorkout(sessionId) },
     onSelectGymExperienceMode = viewModel::selectGymExperienceMode,
+    onSaveGitHubFeedbackToken = viewModel::saveGitHubFeedbackToken,
+    onClearGitHubFeedbackToken = viewModel::clearGitHubFeedbackToken,
 )
 
 /**
@@ -447,6 +477,9 @@ private fun observeRunsUiState(runsViewModel: RunsViewModel?): RunsUiState {
  * @param onSaveRunAnnotation Callback invoked with `(sessionId, runTag, notes)` from Run Detail.
  * @param coachCallbacks Optional [ShellCoachCallbacks] wiring Cloud Gemini AI Coach state and actions.
  * @param clockMillis Clock provider returning current UTC epoch milliseconds for readiness and elapsed timers.
+ * @param diagnosticLogBuffer Optional bounded [DiagnosticLogBuffer] recording sanitized navigation/app events.
+ * @param onSubmitFeedback Suspending callback submitting a [FeedbackDraft] to GitHub Issues.
+ * @param onShareFeedbackBundle Fallback callback launching Android Share Sheet with diagnostics + optional PNG.
  * @param modifier Optional [Modifier] applied to the [Scaffold].
  * @param navController [NavHostController] managing tab and detail navigation state.
  */
@@ -465,6 +498,11 @@ fun FitAppShell(
     onSaveRunAnnotation: (String, RunTag, String) -> Unit = { _, _, _ -> },
     coachCallbacks: ShellCoachCallbacks = ShellCoachCallbacks(),
     clockMillis: () -> Long = System::currentTimeMillis,
+    diagnosticLogBuffer: DiagnosticLogBuffer? = null,
+    onSubmitFeedback: suspend (FeedbackDraft) -> FeedbackSubmitResult = {
+        FeedbackSubmitResult.FallbackRequired("Configure a GitHub token in Settings or tap Share Diagnostic Bundle.")
+    },
+    onShareFeedbackBundle: (String, ByteArray?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController(),
 ) {
@@ -475,7 +513,34 @@ fun FitAppShell(
         currentRoute == AppRoutes.ACTIVE_WORKOUT
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val hostView = LocalView.current
+    val resolvedDiagnosticBuffer = remember(diagnosticLogBuffer) {
+        diagnosticLogBuffer ?: DiagnosticLogBuffer()
+    }
+    var isFeedbackSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var feedbackContextSnapshot by remember { mutableStateOf<FeedbackAppContext?>(null) }
+    var feedbackScreenshotPng by remember { mutableStateOf<ByteArray?>(null) }
+
+    LaunchedEffect(currentRoute) {
+        resolvedDiagnosticBuffer.record(tag = "nav", message = "Route -> $currentRoute")
+    }
+
+    val openFeedbackSheet: () -> Unit = {
+        coroutineScope.launch {
+            val capturedPng = WindowScreenshotCapturer.capturePngBytes(hostView)
+            feedbackScreenshotPng = capturedPng
+            feedbackContextSnapshot = buildFeedbackAppContext(
+                activeRoute = currentRoute,
+                uiState = uiState,
+                strengthViewState = coachCallbacks.strengthViewState,
+                diagnosticLogBuffer = resolvedDiagnosticBuffer,
+            )
+            isFeedbackSheetOpen = true
+        }
+    }
+
     val shellCoachCallbacks = coachCallbacks.copy(
+        onOpenFeedback = openFeedbackSheet,
         onDismissRunCue = { sessionId ->
             coachCallbacks.onDismissRunCue(sessionId)
             coroutineScope.launch {
@@ -499,6 +564,7 @@ fun FitAppShell(
                 FitBottomNavigationBar(
                     currentRoute = currentRoute,
                     onSelectTab = { tab -> navigateToTopLevelTab(navController, tab) },
+                    onOpenFeedback = openFeedbackSheet,
                 )
             }
         },
@@ -533,8 +599,67 @@ fun FitAppShell(
                 }
             },
             onDismissWorkoutSnackbar = { snackbarHostState.currentSnackbarData?.dismiss() },
+            showGlobalHubFeedbackTrigger = false,
+            onOpenFeedback = openFeedbackSheet,
         )
     }
+
+    if (isFeedbackSheetOpen) {
+        val activeContext = feedbackContextSnapshot ?: buildFeedbackAppContext(
+            activeRoute = currentRoute,
+            uiState = uiState,
+            strengthViewState = coachCallbacks.strengthViewState,
+            diagnosticLogBuffer = resolvedDiagnosticBuffer,
+        )
+        FeedbackSheet(
+            appContext = activeContext,
+            tokenVaultStatus = uiState.gitHubTokenVaultStatus,
+            preCapturedScreenshotPng = feedbackScreenshotPng,
+            onSubmitToGitHub = onSubmitFeedback,
+            onShareFallback = onShareFeedbackBundle,
+            onDismiss = {
+                isFeedbackSheetOpen = false
+                feedbackScreenshotPng = null
+            },
+        )
+    }
+}
+
+/**
+ * Builds a sanitized non-PII [FeedbackAppContext] snapshot for the currently visible destination.
+ *
+ * @param activeRoute Active Compose Navigation route string.
+ * @param uiState Current [SettingsUiState] supplying Health Connect readiness.
+ * @param strengthViewState Current [StrengthHubViewState] supplying optional active workout summary.
+ * @param diagnosticLogBuffer Bounded in-memory [DiagnosticLogBuffer].
+ */
+private fun buildFeedbackAppContext(
+    activeRoute: String,
+    uiState: SettingsUiState,
+    strengthViewState: StrengthHubViewState,
+    diagnosticLogBuffer: DiagnosticLogBuffer,
+): FeedbackAppContext {
+    val hc = uiState.healthPermissions
+    val hcSummary = "${hc.availability.name} (${hc.grantedPermissions.size}/${hc.requiredPermissions.size} required granted)"
+    val activeWorkoutSummary = strengthViewState.activeSession?.let { session ->
+        val (completedSets, totalSets) = countSessionSetCompletion(session)
+        val timerSummary = if (strengthViewState.restTimer.isRunning) {
+            "rest ${strengthViewState.restTimer.remainingSeconds}s"
+        } else {
+            "no timer"
+        }
+        "${session.title} ($completedSets/$totalSets sets, $timerSummary)"
+    }
+    return FeedbackAppContext(
+        appVersionName = BuildConfig.VERSION_NAME,
+        appVersionCode = BuildConfig.VERSION_CODE,
+        androidApiLevel = Build.VERSION.SDK_INT,
+        deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+        activeRoute = activeRoute,
+        healthConnectSummary = hcSummary,
+        activeWorkoutSummary = activeWorkoutSummary,
+        recentEvents = diagnosticLogBuffer.snapshot(),
+    )
 }
 
 /**
@@ -558,6 +683,8 @@ fun FitAppShell(
  * @param clockMillis Clock provider returning current UTC epoch milliseconds.
  * @param onWorkoutFinishedSnackbar Callback displaying the post-finish `"Undo"` snackbar for `sessionId`.
  * @param onDismissWorkoutSnackbar Callback dismissing any visible workout snackbar when resuming.
+ * @param showGlobalHubFeedbackTrigger Whether to render the subtle top-end feedback trigger on hub tabs.
+ * @param onOpenFeedback Callback opening the global in-app Feedback & Bug Reporter sheet.
  */
 @Composable
 private fun FitShellBody(
@@ -579,50 +706,73 @@ private fun FitShellBody(
     clockMillis: () -> Long,
     onWorkoutFinishedSnackbar: (String) -> Unit,
     onDismissWorkoutSnackbar: () -> Unit,
+    showGlobalHubFeedbackTrigger: Boolean,
+    onOpenFeedback: () -> Unit,
 ) {
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(innerPadding),
     ) {
-        if (!isFullScreenRoute && !uiState.healthPermissions.allPermissionsGranted) {
-            HealthConnectBanner(
-                healthPermissions = uiState.healthPermissions,
-                onActionClick = onHealthConnectAction,
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (!isFullScreenRoute && !uiState.healthPermissions.allPermissionsGranted) {
+                HealthConnectBanner(
+                    healthPermissions = uiState.healthPermissions,
+                    onActionClick = onHealthConnectAction,
+                )
+            }
+            FitNavHost(
+                navController = navController,
+                uiState = uiState,
+                runsUiState = runsUiState,
+                onAdjustFloorBpm = onAdjustFloorBpm,
+                onAdjustCeilingBpm = onAdjustCeilingBpm,
+                onResetZoneToDefault = onResetZoneToDefault,
+                onSelectRunningStage = onSelectRunningStage,
+                onAdjustWeeklyGoal = onAdjustWeeklyGoal,
+                onHealthConnectAction = onHealthConnectAction,
+                onLaunchNrc = onLaunchNrc,
+                onSyncRuns = onSyncRuns,
+                onSaveRunAnnotation = onSaveRunAnnotation,
+                coachCallbacks = coachCallbacks,
+                clockMillis = clockMillis,
+                onWorkoutFinishedSnackbar = onWorkoutFinishedSnackbar,
+                onDismissWorkoutSnackbar = onDismissWorkoutSnackbar,
+                modifier = Modifier.weight(CONTENT_FILL_WEIGHT),
             )
         }
-        FitNavHost(
-            navController = navController,
-            uiState = uiState,
-            runsUiState = runsUiState,
-            onAdjustFloorBpm = onAdjustFloorBpm,
-            onAdjustCeilingBpm = onAdjustCeilingBpm,
-            onResetZoneToDefault = onResetZoneToDefault,
-            onSelectRunningStage = onSelectRunningStage,
-            onAdjustWeeklyGoal = onAdjustWeeklyGoal,
-            onHealthConnectAction = onHealthConnectAction,
-            onLaunchNrc = onLaunchNrc,
-            onSyncRuns = onSyncRuns,
-            onSaveRunAnnotation = onSaveRunAnnotation,
-            coachCallbacks = coachCallbacks,
-            clockMillis = clockMillis,
-            onWorkoutFinishedSnackbar = onWorkoutFinishedSnackbar,
-            onDismissWorkoutSnackbar = onDismissWorkoutSnackbar,
-            modifier = Modifier.weight(CONTENT_FILL_WEIGHT),
-        )
+        if (!isFullScreenRoute && showGlobalHubFeedbackTrigger) {
+            IconButton(
+                onClick = onOpenFeedback,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = BannerVerticalMargin, end = BannerVerticalMargin)
+                    .defaultMinSize(minWidth = DialogButtonMinHeight, minHeight = DialogButtonMinHeight)
+                    .testTag("global_feedback_trigger"),
+            ) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_sf_feedback),
+                    contentDescription = "Send feedback or report bug",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
 /**
- * Persistent Material 3 bottom navigation bar rendering all four [TopLevelTab] entries.
+ * Persistent Material 3 bottom navigation bar rendering all four [TopLevelTab] entries plus a
+ * compact trailing `48dp` feedback trigger accessible from every top-level hub tab.
  *
  * @param currentRoute Currently active Navigation Compose destination route.
  * @param onSelectTab Callback invoked when the user taps a bottom navigation item.
+ * @param onOpenFeedback Callback opening the global in-app Feedback & Bug Reporter sheet.
  */
 @Composable
 private fun FitBottomNavigationBar(
     currentRoute: String,
     onSelectTab: (TopLevelTab) -> Unit,
+    onOpenFeedback: () -> Unit,
 ) {
     val semantics = FitThemeTokens.semanticColors
     val navItemColors = NavigationBarItemDefaults.colors(
@@ -636,9 +786,23 @@ private fun FitBottomNavigationBar(
                 selected = currentRoute == tab.route,
                 onClick = { onSelectTab(tab) },
                 icon = { TopLevelTabIcon(tab = tab) },
-                label = { Text(text = tab.label) },
+                label = { Text(text = tab.label, maxLines = 1) },
                 colors = navItemColors,
                 modifier = Modifier.testTag("nav_${tab.route}"),
+            )
+        }
+        IconButton(
+            onClick = onOpenFeedback,
+            modifier = Modifier
+                .align(Alignment.CenterVertically)
+                .padding(end = BannerVerticalMargin)
+                .defaultMinSize(minWidth = DialogButtonMinHeight, minHeight = DialogButtonMinHeight)
+                .testTag("global_feedback_trigger"),
+        ) {
+            Icon(
+                painter = painterResource(id = R.drawable.ic_sf_feedback),
+                contentDescription = "Send feedback or report bug",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -1027,6 +1191,9 @@ private fun SettingsDestination(
         onSaveAthleteProfile = coachCallbacks.onSaveAthleteProfile,
         onSetTimerFiveSecondAudioCueEnabled = coachCallbacks.onSetTimerFiveSecondAudioCueEnabled,
         onSelectGymExperienceMode = coachCallbacks.onSelectGymExperienceMode,
+        onSaveGitHubFeedbackToken = coachCallbacks.onSaveGitHubFeedbackToken,
+        onClearGitHubFeedbackToken = coachCallbacks.onClearGitHubFeedbackToken,
+        onOpenFeedback = { coachCallbacks.onOpenFeedback?.invoke() },
     )
 }
 
@@ -1072,6 +1239,7 @@ private fun ActiveWorkoutDestination(
         onBack = { popFromActiveWorkout(navController) },
         clockMillis = clockMillis,
         gymExperienceMode = gymExperienceMode,
+        onOpenFeedback = coachCallbacks.onOpenFeedback,
     )
     if (showIncompleteFinishDialog) {
         IncompleteSetsFinishDialog(
@@ -1173,6 +1341,7 @@ private fun TemplateStudioDestination(
         draft = studioDraft,
         availableExercises = strengthState.exercises,
         callbacks = studioCallbacksWithNavPop,
+        onOpenFeedback = coachCallbacks.onOpenFeedback,
     )
 }
 
@@ -1452,6 +1621,7 @@ private fun RunDetailDestination(
         settings = settings,
         onBackClick = onBackClick,
         onSaveAnnotation = { tag, notes -> onSaveRunAnnotation(run.sessionId, tag, notes) },
+        onOpenFeedback = coachCallbacks.onOpenFeedback,
         coachContent = {
             WorkoutCoachCard(
                 context = runCoachContext,
