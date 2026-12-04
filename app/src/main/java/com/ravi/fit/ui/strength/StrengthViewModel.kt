@@ -16,6 +16,11 @@ import com.ravi.fit.data.strength.NoOpStrengthHeartRateSource
 import com.ravi.fit.data.strength.StrengthHeartRateSource
 import com.ravi.fit.data.strength.StrengthRepository
 import com.ravi.fit.data.strength.StrengthSeedCatalog
+import com.ravi.fit.data.wear.NoOpStrengthCompanionGateway
+import com.ravi.fit.data.wear.StrengthCompanionGateway
+import com.ravi.fit.data.wear.StrengthCompanionSnapshot
+import com.ravi.fit.data.wear.WatchTimerAction
+import com.ravi.fit.data.wear.WatchTimerActionPayload
 import com.ravi.fit.domain.coach.CoachingCueKeys
 import com.ravi.fit.domain.coach.CrossModalBodyNote
 import com.ravi.fit.domain.coach.NextStrengthFocusCue
@@ -50,6 +55,7 @@ import com.ravi.fit.domain.strength.TimeBudget
 import com.ravi.fit.domain.strength.WorkoutTemplate
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,7 +63,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -80,7 +89,9 @@ import kotlinx.coroutines.launch
  * @property clockMillis Wall-clock provider returning current UTC epoch milliseconds for continuity, tailoring, and HR freshness.
  * @property heartRateSource Strength-only [StrengthHeartRateSource] streaming live Pixel Watch BPM during lifts.
  * @property healthConnectStrengthGateway Optional [HealthConnectStrengthGateway] writing Strength HR samples on finish.
+ * @property companionGateway Optional [StrengthCompanionGateway] syncing Strength rest timers to `:wear`.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class StrengthViewModel(
     private val repository: StrengthRepository,
     private val hapticCueEmitter: HapticCueEmitter = HapticCueEmitter {},
@@ -92,6 +103,7 @@ class StrengthViewModel(
     private val clockMillis: () -> Long = System::currentTimeMillis,
     private val heartRateSource: StrengthHeartRateSource = NoOpStrengthHeartRateSource,
     private val healthConnectStrengthGateway: HealthConnectStrengthGateway? = null,
+    private val companionGateway: StrengthCompanionGateway = NoOpStrengthCompanionGateway,
 ) : ViewModel() {
 
     private val restTimerFlow = MutableStateFlow(RestTimerState())
@@ -180,6 +192,7 @@ class StrengthViewModel(
                 .map { state -> state.activeSession?.sessionId }
                 .collect(::syncStrengthHeartRateLease)
         }
+        launchWearCompanionSync()
     }
 
     /**
@@ -1000,6 +1013,7 @@ class StrengthViewModel(
         restFiveSecondCueArmed = safeSeconds > FIVE_SECOND_CUE_THRESHOLD_SECONDS
         restTimerFlow.value = RestTimerState(true, label, safeSeconds, safeSeconds)
         restTimerEndElapsedMillis = monotonicClockMillis() + safeSeconds * MILLIS_PER_SECOND
+        publishCompanionSnapshotNow()
         if (tickDelayMillis <= 0L) return
         timerJob = viewModelScope.launch {
             while (restTimerFlow.value.isRunning && restTimerFlow.value.remainingSeconds > 0) {
@@ -1047,11 +1061,16 @@ class StrengthViewModel(
      * Finishes the running rest timer, disarms any pending 5-second warning, and emits completion haptics.
      */
     private fun completeRestTimer() {
+        val completedLabel = restTimerFlow.value.label
         timerJob?.cancel()
         restTimerEndElapsedMillis = 0L
         restFiveSecondCueArmed = false
         restTimerFlow.value = RestTimerState()
         hapticCueEmitter.triggerTimerCompletedBuzz()
+        viewModelScope.launch {
+            companionGateway.sendTimerBuzz(completedLabel, isTimerStillRunning = false)
+        }
+        publishCompanionSnapshotNow()
     }
 
     /**
@@ -1085,6 +1104,7 @@ class StrengthViewModel(
             restFiveSecondCueArmed = latest.remainingSeconds > FIVE_SECOND_CUE_THRESHOLD_SECONDS
             restTimerEndElapsedMillis = monotonicClockMillis() + latest.remainingSeconds * MILLIS_PER_SECOND
         }
+        publishCompanionSnapshotNow()
     }
 
     /**
@@ -1095,6 +1115,7 @@ class StrengthViewModel(
         restTimerEndElapsedMillis = 0L
         restFiveSecondCueArmed = false
         restTimerFlow.value = RestTimerState()
+        publishCompanionSnapshotNow()
     }
 
     /**
@@ -1109,6 +1130,7 @@ class StrengthViewModel(
             circuitPhaseEndElapsedMillis = monotonicClockMillis() + started.remainingSeconds * MILLIS_PER_SECOND
             launchCircuitTickerIfActive()
         }
+        publishCompanionSnapshotNow()
     }
 
     /**
@@ -1123,6 +1145,7 @@ class StrengthViewModel(
         } else {
             circuitJob?.cancel()
         }
+        publishCompanionSnapshotNow()
     }
 
     /**
@@ -1140,6 +1163,7 @@ class StrengthViewModel(
                 circuitPhaseEndElapsedMillis = monotonicClockMillis() + latest.remainingSeconds * MILLIS_PER_SECOND
             }
         }
+        publishCompanionSnapshotNow()
     }
 
     /**
@@ -1157,6 +1181,7 @@ class StrengthViewModel(
         } else {
             circuitJob?.cancel()
         }
+        publishCompanionSnapshotNow()
     }
 
     /**
@@ -1167,6 +1192,7 @@ class StrengthViewModel(
         circuitPhaseEndElapsedMillis = 0L
         circuitFiveSecondCueArmed = false
         circuitPlayerFlow.value = CircuitPlayerReducer.stop()
+        publishCompanionSnapshotNow()
     }
 
     /**
@@ -1271,6 +1297,17 @@ class StrengthViewModel(
         session: ActiveWorkoutSession,
     ) {
         hapticCueEmitter.triggerTimerCompletedBuzz()
+        val nextCircuit = circuitPlayerFlow.value
+        val hasFollowOnTimer = nextCircuit.isActive &&
+            !nextCircuit.isPaused &&
+            nextCircuit.phase != CircuitPhase.COMPLETED
+        viewModelScope.launch {
+            companionGateway.sendTimerBuzz(
+                label = previousState.currentStationName.ifBlank { REST_TIMER_LABEL },
+                isTimerStillRunning = hasFollowOnTimer,
+            )
+        }
+        publishCompanionSnapshotNow()
         if (previousState.phase != CircuitPhase.WORK) return
         val finishedSet = session.exerciseGroups
             .getOrNull(previousState.currentStationIndex)
@@ -1918,8 +1955,8 @@ class StrengthViewModel(
 
         /**
          * Creates a [ViewModelProvider.Factory] wired to [repository], [hapticCueEmitter], and optional
-         * [coachRepository], [settingsRepository], [apiKeyVault], [heartRateSource], and
-         * [healthConnectStrengthGateway].
+         * [coachRepository], [settingsRepository], [apiKeyVault], [heartRateSource],
+         * [healthConnectStrengthGateway], and [companionGateway].
          *
          * @param repository Shared [StrengthRepository] instance.
          * @param hapticCueEmitter Haptics-only [HapticCueEmitter] instance.
@@ -1928,6 +1965,7 @@ class StrengthViewModel(
          * @param apiKeyVault Optional [ApiKeyVault] checking API key readiness before refinement.
          * @param heartRateSource Strength-only [StrengthHeartRateSource] streaming watch HR during lifts.
          * @param healthConnectStrengthGateway Optional [HealthConnectStrengthGateway] writing Strength HR samples.
+         * @param companionGateway Optional [StrengthCompanionGateway] syncing Strength timers to `:wear`.
          */
         fun factory(
             repository: StrengthRepository,
@@ -1937,6 +1975,7 @@ class StrengthViewModel(
             apiKeyVault: ApiKeyVault? = null,
             heartRateSource: StrengthHeartRateSource = NoOpStrengthHeartRateSource,
             healthConnectStrengthGateway: HealthConnectStrengthGateway? = null,
+            companionGateway: StrengthCompanionGateway = NoOpStrengthCompanionGateway,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 StrengthViewModel(
@@ -1947,7 +1986,151 @@ class StrengthViewModel(
                     apiKeyVault = apiKeyVault,
                     heartRateSource = heartRateSource,
                     healthConnectStrengthGateway = healthConnectStrengthGateway,
+                    companionGateway = companionGateway,
                 )
+            }
+        }
+    }
+
+    /**
+     * Subscribes to active session/timer transitions to publish compact companion snapshots and
+     * listens for watch timer commands strictly while an active strength session is open.
+     */
+    private fun launchWearCompanionSync() {
+        if (companionGateway === NoOpStrengthCompanionGateway) return
+        viewModelScope.launch {
+            combine(
+                repository.activeSessionFlow.onStart { emit(null) },
+                restTimerFlow,
+                circuitPlayerFlow,
+            ) { session, rest, circuit ->
+                Triple(session, rest, circuit)
+            }
+                .distinctUntilChangedBy { (session, rest, circuit) ->
+                    buildCompanionSyncKey(session, rest, circuit)
+                }
+                .collect { (session, rest, circuit) ->
+                    publishCompanionSnapshot(session = session, rest = rest, circuit = circuit)
+                }
+        }
+        viewModelScope.launch {
+            repository.activeSessionFlow
+                .onStart { emit(null) }
+                .map { session -> session != null }
+                .distinctUntilChanged()
+                .flatMapLatest { isActive ->
+                    if (isActive) companionGateway.observeWatchActions() else emptyFlow()
+                }
+                .collect(::handleWatchTimerAction)
+        }
+    }
+
+    /**
+     * Builds a structural deduplication key so 1-second countdown ticks do not spam Wear Data Layer.
+     *
+     * @param session Current active workout session, or `null`.
+     * @param rest Current rest timer state.
+     * @param circuit Current guided circuit player state.
+     */
+    private fun buildCompanionSyncKey(
+        session: ActiveWorkoutSession?,
+        rest: RestTimerState,
+        circuit: CircuitPlayerState,
+    ): String = listOf(
+        session?.sessionId.orEmpty(),
+        session?.title.orEmpty(),
+        session?.startedAtEpochMillis?.toString().orEmpty(),
+        rest.isRunning.toString(),
+        rest.label,
+        rest.totalSeconds.toString(),
+        circuit.isActive.toString(),
+        circuit.isPaused.toString(),
+        circuit.phase.name,
+        circuit.currentRound.toString(),
+        circuit.currentStationIndex.toString(),
+        circuit.currentStationName,
+        circuit.totalSeconds.toString(),
+    ).joinToString(separator = "|")
+
+    /**
+     * Emits the current [StrengthCompanionSnapshot] immediately over [companionGateway].
+     *
+     * @param session Current active strength session, or `null` when idle.
+     * @param rest Current rest timer state.
+     * @param circuit Current guided circuit player state.
+     */
+    private fun publishCompanionSnapshotNow(
+        session: ActiveWorkoutSession? = uiState.value.activeSession,
+        rest: RestTimerState = restTimerFlow.value,
+        circuit: CircuitPlayerState = circuitPlayerFlow.value,
+    ) {
+        publishCompanionSnapshot(session = session, rest = rest, circuit = circuit)
+    }
+
+    /**
+     * Serializes and dispatches [session], [rest], and [circuit] to `:wear` over [companionGateway].
+     *
+     * @param session Current active strength session, or `null` when idle.
+     * @param rest Current rest timer state.
+     * @param circuit Current guided circuit player state.
+     */
+    private fun publishCompanionSnapshot(
+        session: ActiveWorkoutSession?,
+        rest: RestTimerState,
+        circuit: CircuitPlayerState,
+    ) {
+        if (companionGateway === NoOpStrengthCompanionGateway) return
+        val isCircuitRunning = circuit.isActive && !circuit.isPaused && circuit.phase != CircuitPhase.COMPLETED
+        val snapshot = when {
+            isCircuitRunning -> StrengthCompanionSnapshot(
+                isWorkoutActive = session != null,
+                workoutTitle = session?.title.orEmpty(),
+                startedAtEpochMillis = session?.startedAtEpochMillis ?: 0L,
+                isTimerRunning = true,
+                timerLabel = circuit.currentStationName.ifBlank { circuit.phase.name },
+                timerRemainingSeconds = circuit.remainingSeconds,
+                timerTotalSeconds = circuit.totalSeconds,
+                updatedAtEpochMillis = clockMillis(),
+            )
+            else -> StrengthCompanionSnapshot(
+                isWorkoutActive = session != null,
+                workoutTitle = session?.title.orEmpty(),
+                startedAtEpochMillis = session?.startedAtEpochMillis ?: 0L,
+                isTimerRunning = rest.isRunning,
+                timerLabel = rest.label,
+                timerRemainingSeconds = rest.remainingSeconds,
+                timerTotalSeconds = rest.totalSeconds,
+                updatedAtEpochMillis = clockMillis(),
+            )
+        }
+        viewModelScope.launch {
+            companionGateway.publishSnapshot(snapshot)
+        }
+    }
+
+    /**
+     * Applies a wrist timer command received from `:wear` to the active rest or circuit countdown.
+     *
+     * @param payload Watch-initiated [WatchTimerActionPayload] action and duration.
+     */
+    private fun handleWatchTimerAction(payload: WatchTimerActionPayload) {
+        when (payload.action) {
+            WatchTimerAction.ADD_15S -> {
+                if (circuitPlayerFlow.value.isActive) {
+                    addGuidedCircuitSeconds(payload.seconds)
+                } else {
+                    addTimerSeconds(payload.seconds)
+                }
+            }
+            WatchTimerAction.SKIP -> {
+                if (circuitPlayerFlow.value.isActive) {
+                    skipGuidedCircuitPhase()
+                } else {
+                    skipTimer()
+                }
+            }
+            WatchTimerAction.START_TIMER -> {
+                startQuickTimer(REST_TIMER_LABEL, payload.seconds.coerceAtLeast(MIN_TIMER_SECONDS))
             }
         }
     }

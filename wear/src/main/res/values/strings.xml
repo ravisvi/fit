@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">SimplyFit</string>
+    <string name="tile_label">Gym Rest &amp; HR</string>
+    <string name="tile_description">Live gym heart rate, calories, elapsed time, and wrist rest-timer buzzes.</string>
+</resources>
