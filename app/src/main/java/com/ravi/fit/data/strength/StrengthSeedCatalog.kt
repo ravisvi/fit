@@ -73,6 +73,8 @@ object StrengthSeedCatalog {
     private const val CIRCUIT_REST_SECONDS: Int = 90
     private const val CIRCUIT_ROUNDS: Int = 3
     private const val MIN_DECODED_POSITIVE: Int = 1
+    private const val SAME_PATTERN_EXTENDED_PRIORITY: Int = 0
+    private const val RELATED_PATTERN_EXTENDED_PRIORITY: Int = 1
 
     private const val KEY_EXERCISE_ID: String = "exerciseId"
     private const val KEY_EXERCISE_NAME: String = "exerciseName"
@@ -303,6 +305,22 @@ object StrengthSeedCatalog {
         isTimedDefault = true,
     )
 
+    /**
+     * Single-joint isolation accessories excluded from automatic same-pattern Beginner swaps on
+     * multi-joint compounds unless explicitly mapped in [CURATED_SWAP_IDS_BY_EXERCISE].
+     */
+    private val ISOLATION_ACCESSORY_IDS: Set<String> = setOf(
+        CABLE_TRICEPS_EXTENSION.exerciseId,
+        DUMBBELL_TRICEPS_EXTENSION.exerciseId,
+        TRICEPS_ROPE_PUSHDOWN.exerciseId,
+        DUMBBELL_LATERAL_RAISE.exerciseId,
+        LEG_EXTENSION.exerciseId,
+        STANDING_CALF_RAISE.exerciseId,
+        LEG_CURL.exerciseId,
+        DUMBBELL_BICEPS_CURL.exerciseId,
+        HAMMER_CURL.exerciseId,
+    )
+
     private val CURATED_SWAP_IDS_BY_EXERCISE: Map<String, List<String>> = mapOf(
         WEIGHTED_BODYWEIGHT_DIPS.exerciseId to listOf(
             CABLE_TRICEPS_EXTENSION.exerciseId,
@@ -321,14 +339,12 @@ object StrengthSeedCatalog {
         OVERHEAD_BARBELL_PRESS.exerciseId to listOf(
             NEUTRAL_GRIP_DB_PRESS.exerciseId,
             SEATED_DB_SHOULDER_PRESS.exerciseId,
-            DUMBBELL_LATERAL_RAISE.exerciseId,
             INCLINE_DB_BENCH_PRESS.exerciseId,
         ),
         PULL_UPS_NEGATIVES.exerciseId to listOf(
             ASSISTED_PULL_UPS.exerciseId,
             WIDE_GRIP_LAT_PULLDOWN.exerciseId,
             SINGLE_ARM_LAT_PULLDOWNS.exerciseId,
-            DUMBBELL_BICEPS_CURL.exerciseId,
         ),
         ASSISTED_PULL_UPS.exerciseId to listOf(
             SINGLE_ARM_LAT_PULLDOWNS.exerciseId,
@@ -340,19 +356,16 @@ object StrengthSeedCatalog {
             CHEST_SUPPORTED_DB_ROW.exerciseId,
             SINGLE_ARM_DB_ROW.exerciseId,
             FACE_PULLS.exerciseId,
-            HAMMER_CURL.exerciseId,
         ),
         BARBELL_BACK_SQUAT.exerciseId to listOf(
             FRONT_SQUAT.exerciseId,
             GOBLET_SQUATS.exerciseId,
             BULGARIAN_SPLIT_SQUATS.exerciseId,
-            LEG_EXTENSION.exerciseId,
         ),
         CONVENTIONAL_DEADLIFT.exerciseId to listOf(
             ROMANIAN_DEADLIFT.exerciseId,
             SINGLE_LEG_RDL.exerciseId,
             KICKSTAND_RDLS.exerciseId,
-            LEG_CURL.exerciseId,
         ),
     )
 
@@ -383,31 +396,86 @@ object StrengthSeedCatalog {
         availableExercises: List<ExerciseDefinition>,
         mode: GymExperienceMode,
     ): SwapSubstituteOptions {
-        val byId = availableExercises.associateBy(ExerciseDefinition::exerciseId)
-        val curatedExplicit = CURATED_SWAP_IDS_BY_EXERCISE[currentExerciseId].orEmpty()
-            .mapNotNull { id -> byId[id] }
-            .filter { candidate -> candidate.exerciseId != currentExerciseId }
-        val samePattern = availableExercises.filter { candidate ->
-            candidate.movementPattern == currentPattern && candidate.exerciseId != currentExerciseId
-        }
-        val curatedCombined = (curatedExplicit + samePattern).distinctBy(ExerciseDefinition::exerciseId)
+        val curatedCombined = resolveCuratedSubstitutes(
+            currentExerciseId = currentExerciseId,
+            currentPattern = currentPattern,
+            availableExercises = availableExercises,
+        )
         if (mode == GymExperienceMode.BEGINNER) {
             return SwapSubstituteOptions(
                 curatedSubstitutes = curatedCombined,
                 extendedSubstitutes = emptyList(),
             )
         }
-        val curatedIds = curatedCombined.mapTo(HashSet()) { it.exerciseId }
-        val relatedPatterns = RELATED_PATTERNS_BY_PATTERN[currentPattern].orEmpty().toSet()
-        val extended = availableExercises.filter { candidate ->
-            candidate.exerciseId != currentExerciseId &&
-                candidate.exerciseId !in curatedIds &&
-                candidate.movementPattern in relatedPatterns
-        }
+        val extended = resolveExtendedSubstitutes(
+            currentExerciseId = currentExerciseId,
+            currentPattern = currentPattern,
+            availableExercises = availableExercises,
+            curatedIds = curatedCombined.mapTo(HashSet()) { it.exerciseId },
+        )
         return SwapSubstituteOptions(
             curatedSubstitutes = curatedCombined,
             extendedSubstitutes = extended,
         )
+    }
+
+    /**
+     * Resolves curated substitutes for [currentExerciseId], excluding unmapped single-joint
+     * isolation accessories when swapping a compound movement in Beginner mode.
+     *
+     * @param currentExerciseId Identifier of the active exercise slot being swapped.
+     * @param currentPattern Biomechanical [MovementPattern] of the active exercise slot.
+     * @param availableExercises Complete Movement-Pattern Exercise Library available on device.
+     * @return Deduplicated list of curated substitute [ExerciseDefinition] candidates.
+     */
+    private fun resolveCuratedSubstitutes(
+        currentExerciseId: String,
+        currentPattern: MovementPattern,
+        availableExercises: List<ExerciseDefinition>,
+    ): List<ExerciseDefinition> {
+        val byId = availableExercises.associateBy(ExerciseDefinition::exerciseId)
+        val curatedExplicit = CURATED_SWAP_IDS_BY_EXERCISE[currentExerciseId].orEmpty()
+            .mapNotNull { id -> byId[id] }
+            .filter { candidate -> candidate.exerciseId != currentExerciseId }
+        val isCurrentIsolation = currentExerciseId in ISOLATION_ACCESSORY_IDS
+        val samePattern = availableExercises.filter { candidate ->
+            candidate.movementPattern == currentPattern &&
+                candidate.exerciseId != currentExerciseId &&
+                (isCurrentIsolation || candidate.exerciseId !in ISOLATION_ACCESSORY_IDS)
+        }
+        return (curatedExplicit + samePattern).distinctBy(ExerciseDefinition::exerciseId)
+    }
+
+    /**
+     * Resolves Advanced-mode extended substitutes combining remaining same-pattern isolation
+     * accessories and biomechanically related cross-pattern movements not already in [curatedIds].
+     *
+     * @param currentExerciseId Identifier of the active exercise slot being swapped.
+     * @param currentPattern Biomechanical [MovementPattern] of the active exercise slot.
+     * @param availableExercises Complete Movement-Pattern Exercise Library available on device.
+     * @param curatedIds Exercise IDs already surfaced in `curatedSubstitutes`.
+     * @return Ordered list of extended [ExerciseDefinition] candidates for Advanced mode.
+     */
+    private fun resolveExtendedSubstitutes(
+        currentExerciseId: String,
+        currentPattern: MovementPattern,
+        availableExercises: List<ExerciseDefinition>,
+        curatedIds: Set<String>,
+    ): List<ExerciseDefinition> {
+        val relatedPatterns = RELATED_PATTERNS_BY_PATTERN[currentPattern].orEmpty().toSet()
+        return availableExercises
+            .filter { candidate ->
+                candidate.exerciseId != currentExerciseId &&
+                    candidate.exerciseId !in curatedIds &&
+                    (candidate.movementPattern == currentPattern || candidate.movementPattern in relatedPatterns)
+            }
+            .sortedBy { candidate ->
+                if (candidate.movementPattern == currentPattern) {
+                    SAME_PATTERN_EXTENDED_PRIORITY
+                } else {
+                    RELATED_PATTERN_EXTENDED_PRIORITY
+                }
+            }
     }
 
     /**
