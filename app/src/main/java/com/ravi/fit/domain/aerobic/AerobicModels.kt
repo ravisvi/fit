@@ -317,6 +317,7 @@ data class CardiacDriftResult(
  * @property avgCadenceSpm Optional rounded mean running cadence in steps per minute (`spm`).
  * @property splits Chronological per-kilometer splits (`Km 1..N`) computed from speed/HR/cadence telemetry.
  * @property runWalkDurability Session-level run-vs-walk durability metrics, or `null` when speed/cadence streams are absent.
+ * @property laps Chronological device-recorded [LapInterval] segments clamped to the session bounds.
  */
 data class AnalyzedRun(
     val sessionId: String,
@@ -339,6 +340,7 @@ data class AnalyzedRun(
     val avgCadenceSpm: Int? = null,
     val splits: List<KilometerSplit> = emptyList(),
     val runWalkDurability: RunWalkDurability? = null,
+    val laps: List<LapInterval> = emptyList(),
 )
 
 /**
