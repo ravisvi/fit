@@ -113,7 +113,9 @@ class StrengthViewModel(
     private var heartRateSampleJob: Job? = null
     private var heartRateLeaseJob: Job? = null
     private var activeHeartRateSessionId: String? = null
+    private var closingHeartRateSessionId: String? = null
     private val recordedHeartRateSamples: MutableList<LiveHeartRateSample> = mutableListOf()
+    private val completedHeartRateSamplesBySession: MutableMap<String, List<LiveHeartRateSample>> = LinkedHashMap()
     private var restTimerEndElapsedMillis: Long = 0L
     private var circuitPhaseEndElapsedMillis: Long = 0L
     private var timerFiveSecondAudioCueEnabled: Boolean = false
@@ -174,9 +176,8 @@ class StrengthViewModel(
             }
         }
         viewModelScope.launch {
-            repository.activeSessionFlow
-                .map { session -> session?.sessionId }
-                .distinctUntilChanged()
+            uiState
+                .map { state -> state.activeSession?.sessionId }
                 .collect(::syncStrengthHeartRateLease)
         }
     }
@@ -187,6 +188,7 @@ class StrengthViewModel(
     override fun onCleared() {
         val sessionId = activeHeartRateSessionId
         stopStrengthHeartRateLeaseInternal(clearRecordedSamples = true)
+        completedHeartRateSamplesBySession.clear()
         if (sessionId != null) {
             runCatching {
                 kotlinx.coroutines.runBlocking {
@@ -204,6 +206,11 @@ class StrengthViewModel(
      * @param activeSessionId Active strength workout session ID, or `null` when idle.
      */
     private suspend fun syncStrengthHeartRateLease(activeSessionId: String?) {
+        if (activeSessionId == null || activeSessionId != closingHeartRateSessionId) {
+            closingHeartRateSessionId = null
+        } else {
+            return
+        }
         val previousId = activeHeartRateSessionId
         if (previousId == activeSessionId) return
         if (previousId != null) {
@@ -223,11 +230,16 @@ class StrengthViewModel(
     private suspend fun startStrengthHeartRateLeaseInternal(sessionId: String) {
         activeHeartRateSessionId = sessionId
         recordedHeartRateSamples.clear()
+        completedHeartRateSamplesBySession[sessionId]?.let { priorSamples ->
+            recordedHeartRateSamples.addAll(
+                StrengthHeartRateProtocol.mergeSamples(emptyList(), priorSamples),
+            )
+        }
         liveHeartRateFlow.value = LiveStrengthHeartRateState(status = LiveHeartRateStatus.DISCONNECTED)
-        heartRateSource.startStrengthSessionLease(sessionId)
         heartRateSampleJob = viewModelScope.launch {
             heartRateSource.samplesFlow.collect(::recordIncomingHeartRateSample)
         }
+        heartRateSource.startStrengthSessionLease(sessionId)
         if (tickDelayMillis > 0L) {
             heartRateLeaseJob = viewModelScope.launch {
                 while (activeHeartRateSessionId == sessionId) {
@@ -263,7 +275,10 @@ class StrengthViewModel(
      */
     private fun recordIncomingHeartRateSample(sample: LiveHeartRateSample) {
         if (activeHeartRateSessionId == null) return
-        if (recordedHeartRateSamples.size < MAX_RECORDED_HR_SAMPLES) {
+        val lastIndex = recordedHeartRateSamples.lastIndex
+        if (lastIndex >= 0 && recordedHeartRateSamples[lastIndex].recordedAtEpochMillis == sample.recordedAtEpochMillis) {
+            recordedHeartRateSamples[lastIndex] = sample
+        } else if (recordedHeartRateSamples.size < StrengthHeartRateProtocol.MAX_SESSION_SAMPLES) {
             recordedHeartRateSamples.add(sample)
         }
         liveHeartRateFlow.value = LiveStrengthHeartRateState(
@@ -271,6 +286,26 @@ class StrengthViewModel(
             lastUpdatedEpochMillis = sample.recordedAtEpochMillis,
             status = LiveHeartRateStatus.LIVE,
         )
+    }
+
+    /**
+     * Caches [samples] for a completed [sessionId] so immediate reopen/undo flows preserve prior
+     * watch readings even if `READ_HEART_RATE` is ungranted, keeping the map bounded.
+     *
+     * @param sessionId Completed workout session identifier.
+     * @param samples Ordered, deduplicated [LiveHeartRateSample] list for the session.
+     */
+    private fun retainCompletedHeartRateSamples(
+        sessionId: String,
+        samples: List<LiveHeartRateSample>,
+    ) {
+        if (samples.isEmpty()) return
+        completedHeartRateSamplesBySession.remove(sessionId)
+        completedHeartRateSamplesBySession[sessionId] = samples
+        while (completedHeartRateSamplesBySession.size > MAX_RETAINED_HR_SESSIONS) {
+            val oldestKey = completedHeartRateSamplesBySession.keys.firstOrNull() ?: break
+            completedHeartRateSamplesBySession.remove(oldestKey)
+        }
     }
 
     /**
@@ -1296,7 +1331,12 @@ class StrengthViewModel(
      */
     fun completeWorkout(updateMasterTemplate: Boolean) {
         val sessionId = uiState.value.activeSession?.sessionId ?: return
-        val capturedSamples = recordedHeartRateSamples.toList()
+        val capturedSamples = StrengthHeartRateProtocol.mergeSamples(
+            existingSamples = completedHeartRateSamplesBySession[sessionId].orEmpty(),
+            newSamples = recordedHeartRateSamples,
+        )
+        retainCompletedHeartRateSamples(sessionId, capturedSamples)
+        closingHeartRateSessionId = sessionId
         finishPromptFlow.value = false
         sessionFocusFlow.value = null
         skipTimer()
@@ -1307,7 +1347,11 @@ class StrengthViewModel(
             val summary = repository.finishSession(sessionId, updateMasterTemplate)
             if (summary != null) {
                 if (capturedSamples.isNotEmpty()) {
-                    healthConnectStrengthGateway?.writeStrengthHeartRateSamples(summary.sessionId, capturedSamples)
+                    healthConnectStrengthGateway?.writeStrengthHeartRateSamples(
+                        clientRecordId = summary.sessionId,
+                        samples = capturedSamples,
+                        sessionStartEpochMillis = summary.startedAtEpochMillis,
+                    )
                 }
                 coachRepository?.clearAcceptedStrengthSwap(summary.sourceTemplateId)
                 selectedCoachSessionIdFlow.value = summary.sessionId
@@ -1323,6 +1367,9 @@ class StrengthViewModel(
      */
     fun reopenCompletedWorkout(sessionId: String) {
         if (uiState.value.activeSession != null) return
+        if (closingHeartRateSessionId == sessionId) {
+            closingHeartRateSessionId = null
+        }
         finishPromptFlow.value = false
         studioDraftFlow.value = null
         if (selectedCoachSessionIdFlow.value == sessionId) {
@@ -1336,6 +1383,8 @@ class StrengthViewModel(
      */
     fun discardActiveWorkout() {
         val sessionId = uiState.value.activeSession?.sessionId ?: return
+        val hadCompletedHeartRate = completedHeartRateSamplesBySession.remove(sessionId)?.isNotEmpty() == true
+        closingHeartRateSessionId = sessionId
         finishPromptFlow.value = false
         sessionFocusFlow.value = null
         skipTimer()
@@ -1344,6 +1393,9 @@ class StrengthViewModel(
         viewModelScope.launch {
             heartRateSource.stopStrengthSessionLease(sessionId)
             repository.discardSession(sessionId)
+            if (hadCompletedHeartRate) {
+                healthConnectStrengthGateway?.deleteStrengthHeartRateSamples(sessionId)
+            }
         }
     }
 
@@ -1862,7 +1914,7 @@ class StrengthViewModel(
         private const val NO_PRIOR_SESSION_ID: String = "none"
         private const val STRENGTH_SWAP_KEY_PREFIX: String = "strength_swap:"
         private const val WEIGHT_EPSILON: Double = 0.01
-        private const val MAX_RECORDED_HR_SAMPLES: Int = 7_200
+        private const val MAX_RETAINED_HR_SESSIONS: Int = 10
 
         /**
          * Creates a [ViewModelProvider.Factory] wired to [repository], [hapticCueEmitter], and optional
