@@ -178,7 +178,12 @@ class StrengthRepositoryAndViewModelTest {
     fun strengthViewModel_hapticsOnlyTimer_countsDownAndBuzzesExactlyOnCompletion() = runTest {
         var buzzCount = 0
         val emitter = HapticCueEmitter { buzzCount += 1 }
-        val viewModel = StrengthViewModel(repository, emitter, tickDelayMillis = MANUAL_TICK_DISABLED)
+        val viewModel = StrengthViewModel(
+            repository = repository,
+            hapticCueEmitter = emitter,
+            tickDelayMillis = MANUAL_TICK_DISABLED,
+            clockMillis = { nowMillis },
+        )
 
         viewModel.startQuickTimer("45s Work", TWO_SECOND_TEST_TIMER)
         Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -320,6 +325,7 @@ class StrengthRepositoryAndViewModelTest {
             hapticCueEmitter = HapticCueEmitter {},
             tickDelayMillis = MANUAL_TICK_DISABLED,
             coachRepository = coachRepo,
+            clockMillis = { nowMillis },
         )
         awaitCondition { viewModel.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
 
@@ -374,6 +380,62 @@ class StrengthRepositoryAndViewModelTest {
         assertNull(
             database.coachingCueDao().getCue(CoachingCueKeys.strengthSwapKey(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT)),
         )
+    }
+
+    /**
+     * Verifies accepted Coach swaps remain active before the 7-day [CoachingCueKeys.BODY_NOTE_TTL_MILLIS]
+     * boundary and are deterministically dropped from `continuityByTemplateId` once `nowMillis`
+     * reaches or exceeds expiry.
+     */
+    @Test
+    fun acceptedStrengthSwap_expiresDeterministicallyAfterBodyNoteTtl() = runTest {
+        val coachRepo = createCoachRepository(RecordingTestCoachTransport())
+        coachRepo.acceptProposedStrengthSwap(
+            ProposedStrengthSwap(
+                templateId = StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT,
+                fromExerciseId = "barbell_back_squat",
+                toExerciseId = "front_squat",
+                reason = "Swap barbell squat to front squat for today",
+                createdAtEpochMillis = nowMillis,
+            ),
+        )
+
+        val activeVm = StrengthViewModel(
+            repository = repository,
+            hapticCueEmitter = HapticCueEmitter {},
+            tickDelayMillis = MANUAL_TICK_DISABLED,
+            coachRepository = coachRepo,
+            clockMillis = { nowMillis },
+        )
+        awaitCondition {
+            activeVm.uiState.value.continuityByTemplateId[StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT]
+                ?.defaultSafePlan?.exerciseDiffs?.any { !it.swappedFromExerciseName.isNullOrBlank() } == true
+        }
+
+        nowMillis += CoachingCueKeys.BODY_NOTE_TTL_MILLIS
+        val expiredVm = StrengthViewModel(
+            repository = repository,
+            hapticCueEmitter = HapticCueEmitter {},
+            tickDelayMillis = MANUAL_TICK_DISABLED,
+            coachRepository = coachRepo,
+            clockMillis = { nowMillis },
+        )
+        awaitCondition { expiredVm.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
+
+        assertNotNull(
+            database.coachingCueDao().getCue(CoachingCueKeys.strengthSwapKey(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT)),
+        )
+        val expiredContinuity = expiredVm.uiState.value.continuityByTemplateId[StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT]
+        assertNotNull(expiredContinuity)
+        assertTrue(
+            expiredContinuity!!.defaultSafePlan.exerciseDiffs.none { !it.swappedFromExerciseName.isNullOrBlank() },
+        )
+
+        expiredVm.startWorkout(StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT)
+        awaitCondition { expiredVm.uiState.value.activeSession != null }
+        val startedSession = expiredVm.uiState.value.activeSession!!
+        assertFalse(startedSession.isSessionOnlyTailoring)
+        assertEquals("barbell_back_squat", startedSession.exerciseGroups.first().exerciseId)
     }
 
     /**
@@ -533,6 +595,7 @@ class StrengthRepositoryAndViewModelTest {
             coachRepository = coachRepo,
             settingsRepository = settingsRepo,
             apiKeyVault = unconfiguredVault,
+            clockMillis = { nowMillis },
         )
         awaitCondition { unconfiguredVm.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
 
@@ -557,6 +620,7 @@ class StrengthRepositoryAndViewModelTest {
             coachRepository = configuredCoachRepo,
             settingsRepository = settingsRepo,
             apiKeyVault = configuredVault,
+            clockMillis = { nowMillis },
         )
         awaitCondition { configuredVm.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
 
@@ -715,6 +779,7 @@ class StrengthRepositoryAndViewModelTest {
             hapticCueEmitter = HapticCueEmitter {},
             tickDelayMillis = MANUAL_TICK_DISABLED,
             coachRepository = coachRepo,
+            clockMillis = { nowMillis },
         )
         awaitCondition { viewModel.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
 
@@ -815,6 +880,7 @@ class StrengthRepositoryAndViewModelTest {
             repository = repository,
             hapticCueEmitter = HapticCueEmitter {},
             tickDelayMillis = MANUAL_TICK_DISABLED,
+            clockMillis = { nowMillis },
         )
         awaitCondition {
             viewModel.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES &&

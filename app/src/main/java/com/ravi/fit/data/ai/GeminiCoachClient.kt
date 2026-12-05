@@ -505,20 +505,24 @@ class GeminiCoachClient(
     }
 
     /**
-     * Extracts concatenated text parts from `candidates[0].content.parts`.
+     * Extracts concatenated non-thought answer text parts from `candidates[0].content.parts`,
+     * excluding internal reasoning parts marked `"thought": true` while retaining parts where
+     * `"thought"` is omitted or `false` (including parts carrying `"thoughtSignature"`).
      *
      * @param rawBody Raw HTTP 200 JSON payload from Gemini.
      */
     private fun extractCandidateText(rawBody: String): String {
         return try {
             val candidates = JSONObject(rawBody).optJSONArray("candidates") ?: return ""
-            if (candidates.length() == 0) return ""
-            val parts = candidates.getJSONObject(0)
+            val firstCandidate = candidates.optJSONObject(0) ?: return ""
+            val parts = firstCandidate
                 .optJSONObject("content")
                 ?.optJSONArray("parts") ?: return ""
             buildString {
                 for (index in 0 until parts.length()) {
-                    append(parts.getJSONObject(index).optString("text", ""))
+                    val part = parts.optJSONObject(index) ?: continue
+                    if (part.optBoolean("thought", false)) continue
+                    append(part.optString("text", ""))
                 }
             }.trim()
         } catch (_: Exception) {

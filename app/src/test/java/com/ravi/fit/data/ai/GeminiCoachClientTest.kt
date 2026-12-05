@@ -19,8 +19,10 @@ import com.ravi.fit.domain.coach.ApiKeyVaultStatus
 import com.ravi.fit.domain.coach.CoachRole
 import com.ravi.fit.domain.coach.CoachingCueKeys
 import com.ravi.fit.domain.coach.CrossModalBodyNote
+import com.ravi.fit.domain.coach.ParsedCoachTurn
 import com.ravi.fit.domain.coach.ProposedStrengthSwap
 import com.ravi.fit.domain.coach.RunCoachContext
+import com.ravi.fit.domain.coach.StructuredCoachJsonCodec
 import com.ravi.fit.domain.strength.LayoffTier
 import com.ravi.fit.domain.strength.LegsReadiness
 import com.ravi.fit.domain.strength.MovementPattern
@@ -45,6 +47,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -461,12 +464,239 @@ class GeminiCoachClientTest {
     }
 
     /**
+     * Verifies Issue #50: [OfflineFirstCoachRepository.sendCoachPrompt] persists `nextStrengthFocus`
+     * into `coaching_cues` even when Gemini wraps its debrief JSON inside a root `JSONArray`.
+     */
+    @Test
+    fun coachRepository_persistsNextStrengthFocusWhenDebriefIsArrayWrapped() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, FitDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val arrayWrappedDebrief = """
+                [
+                  {
+                    "headline": "Strong vertical pull progression offset by premature failure on incline press.",
+                    "whatWentWell": ["Assisted Pull-ups progressed cleanly."],
+                    "diagnosis": ["Incline Dumbbell Press hit RIR 0 early."],
+                    "nextStrengthFocus": {
+                      "headline": "Hold incline press load and aim for RIR 1–2",
+                      "loadAdjustmentHint": "Keep 50 lb DBs on incline next session."
+                    }
+                  }
+                ]
+            """.trimIndent()
+            val transport = RecordingCoachHttpTransport(
+                responseCode = HTTP_OK,
+                responseBody = buildGeminiJsonReply(arrayWrappedDebrief),
+            )
+            val repo = OfflineFirstCoachRepository(
+                coachMessageDao = db.coachMessageDao(),
+                geminiCoachClient = GeminiCoachClient(FakeApiKeyVault("test_cue_persist_key_1111"), transport),
+                clockMillis = { FIXED_CLOCK_MILLIS },
+                coachingCueDao = db.coachingCueDao(),
+            )
+            val strengthContext = com.ravi.fit.domain.coach.StrengthCoachContext(
+                sessionId = "strength-issue-50",
+                sourceTemplateId = StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH,
+                templateTitle = "Heavy Benchpress Based",
+                durationSeconds = SAMPLE_DURATION_SEC,
+                exercises = emptyList(),
+            )
+
+            val outcome = repo.sendCoachPrompt(strengthContext, "Analyze this workout", "gemini-4-hydrogen")
+            assertTrue(outcome is GeminiCoachResult.Success)
+            val persistedCue = db.coachingCueDao().getCue(
+                CoachingCueKeys.strengthFocusKey(StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH),
+            )
+            assertNotNull(persistedCue)
+            val decoded = StructuredCoachJsonCodec.decodeNextStrengthFocus(
+                persistedCue!!.payloadJson,
+            )
+            assertEquals("Hold incline press load and aim for RIR 1–2", decoded?.headline)
+            assertEquals("Keep 50 lb DBs on incline next session.", decoded?.loadAdjustmentHint)
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
+     * Verifies Issue #53: [GeminiCoachClient.generateCoachReply] excludes `"thought": true`
+     * reasoning parts (even when they contain draft `{...}` JSON), retains `"thoughtSignature"`
+     * answer parts, and yields clean JSON parsed into [StructuredCoachDebrief].
+     */
+    @Test
+    fun generateCoachReply_excludesThoughtPartsWithDraftJsonAndPreservesThoughtSignatureDebrief() = runTest {
+        val thoughtText = """Internal reasoning {"headline":"draft","bad":1} before final answer."""
+        val transport = RecordingCoachHttpTransport(
+            responseCode = HTTP_OK,
+            responseBody = buildGeminiPartsReply(
+                JSONObject().put("thought", true).put("text", thoughtText),
+                JSONObject()
+                    .put("thought", false)
+                    .put("thoughtSignature", "sig-debrief-001")
+                    .put("text", SAMPLE_DEBRIEF_JSON),
+            ),
+        )
+        val client = GeminiCoachClient(FakeApiKeyVault("test_thought_filter_1234"), transport)
+        val runContext = sampleRunContext()
+
+        val result = client.generateCoachReply(runContext, emptyList(), "Analyze my run", "gemini-4-hydrogen")
+        assertTrue(result is GeminiCoachResult.Success)
+        val replyText = (result as GeminiCoachResult.Success).replyText
+        assertFalse(replyText.contains("Internal reasoning"))
+        val parsed = StructuredCoachJsonCodec.parseModelReply(
+            rawContent = replyText,
+            sourceSessionId = runContext.run.sessionId,
+            nowEpochMillis = FIXED_CLOCK_MILLIS,
+        )
+        assertTrue(parsed is ParsedCoachTurn.Debrief)
+        val debrief = (parsed as ParsedCoachTurn.Debrief).debrief
+        assertEquals("Steady aerobic control across 30 minutes.", debrief.headline)
+        assertEquals(EXPECTED_DEBRIEF_CAP_BPM, debrief.nextRunFocus?.wholeRunCapBpm)
+    }
+
+    /**
+     * Verifies Issue #53: [OfflineFirstCoachRepository.sendCoachPrompt] persists `nextRunFocus`
+     * cues from thought-filtered replies without storing thought text in Room or echoing it in
+     * subsequent multi-turn `contents` requests.
+     */
+    @Test
+    fun sendCoachPrompt_neverPersistsOrEchoesThoughtTextAcrossMultiTurnHistory() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, FitDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val transport = RecordingCoachHttpTransport(
+                responseCode = HTTP_OK,
+                responseBody = buildGeminiPartsReply(
+                    JSONObject().put("thought", true).put("text", "Internal reasoning never stored."),
+                    JSONObject().put("thoughtSignature", "sig-debrief-001").put("text", SAMPLE_DEBRIEF_JSON),
+                ),
+            )
+            val repo = OfflineFirstCoachRepository(
+                coachMessageDao = db.coachMessageDao(),
+                geminiCoachClient = GeminiCoachClient(FakeApiKeyVault("test_thought_repo_1234"), transport),
+                clockMillis = { FIXED_CLOCK_MILLIS },
+                coachingCueDao = db.coachingCueDao(),
+            )
+            val runContext = sampleRunContext()
+
+            assertTrue(repo.sendCoachPrompt(runContext, "Analyze my run", "gemini-4-hydrogen") is GeminiCoachResult.Success)
+            val storedMessages = db.coachMessageDao().observeMessagesForWorkout(runContext.workoutKey).first()
+            assertTrue(storedMessages.none { it.content.contains("Internal reasoning") })
+            assertNotNull(db.coachingCueDao().getCue(CoachingCueKeys.KEY_ACTIVE_RUN_FOCUS))
+
+            transport.responseBody = buildGeminiPartsReply(
+                JSONObject().put("thought", true).put("text", "Second turn hidden thought."),
+                JSONObject().put("thoughtSignature", "sig-followup-002").put("text", """{"replyMarkdown":"Hold 136 BPM on hills."}"""),
+            )
+            assertTrue(repo.sendCoachPrompt(runContext, "What about hills?", "gemini-4-hydrogen") is GeminiCoachResult.Success)
+            assertFalse(transport.lastRequestJson.contains("Internal reasoning"))
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
+     * Verifies Issue #53: [GeminiCoachClient.generateTailoredStrengthVariants] and
+     * [OfflineFirstCoachRepository.tailorWorkoutWithGemini] succeed when a `"thought": true`
+     * reasoning part precedes the tailoring JSON payload.
+     */
+    @Test
+    fun tailorWorkoutWithGemini_succeedsWhenThinkingPartPrecedesTailoringJson() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, FitDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val transport = RecordingCoachHttpTransport(
+                responseCode = HTTP_OK,
+                responseBody = buildGeminiPartsReply(
+                    JSONObject().put("thought", true).put("text", "Checking readiness: {\"variants\": incomplete"),
+                    JSONObject().put("thoughtSignature", "sig-tailor-001").put("text", TAILOR_VARIANTS_REPLY_JSON),
+                ),
+            )
+            val client = GeminiCoachClient(FakeApiKeyVault("test_tailor_thought_5678"), transport)
+            val directOutcome = client.generateTailoredStrengthVariants("Tailor today's session", "gemini-4-hydrogen")
+            assertTrue(directOutcome is GeminiCoachResult.Success)
+            assertFalse((directOutcome as GeminiCoachResult.Success).replyText.contains("Checking readiness"))
+
+            val repo = OfflineFirstCoachRepository(
+                coachMessageDao = db.coachMessageDao(),
+                geminiCoachClient = client,
+                clockMillis = { FIXED_CLOCK_MILLIS },
+                coachingCueDao = db.coachingCueDao(),
+            )
+            val template = StrengthSeedCatalog.defaultTemplates().first()
+            val baselineNormal = sampleTailoredPlan(template = template, topWeightLbs = 185.0, setCount = 2)
+            val baselines = mapOf(
+                TailoredVariantsBundle.KEY_FRESH to baselineNormal,
+                TailoredVariantsBundle.KEY_NORMAL to baselineNormal,
+                TailoredVariantsBundle.KEY_SORE to baselineNormal,
+                TailoredVariantsBundle.KEY_EXPRESS_30M to baselineNormal,
+            )
+
+            val bundle = repo.tailorWorkoutWithGemini(template, baselines, "s-thought-1", "gemini-4-hydrogen")
+            assertNotNull(bundle)
+            assertEquals("Hold loads smooth today.", bundle!!.rationale)
+            assertEquals(EXPECTED_FRESH_TOP_WEIGHT_LBS, bundle.variants[TailoredVariantsBundle.KEY_FRESH]!!.exerciseDiffs.first().prescribedSets.first().weightLbs, 0.01)
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
+     * Verifies Issue #53: a Gemini response containing only `"thought": true` parts and zero
+     * answer parts resolves to [GeminiCoachResult.Failure] (`EMPTY_CANDIDATE_MESSAGE`) instead of
+     * surfacing internal reasoning as a completed reply.
+     */
+    @Test
+    fun generateCoachReply_whenCandidateContainsOnlyThoughtParts_returnsEmptyCandidateFailure() = runTest {
+        val vault = FakeApiKeyVault("test_only_thought_9012")
+        val transport = RecordingCoachHttpTransport(
+            responseCode = HTTP_OK,
+            responseBody = buildGeminiPartsReply(
+                JSONObject().put("thought", true).put("text", "Only internal reasoning, no final output."),
+                JSONObject().put("thought", true).put("text", "Still thinking..."),
+            ),
+        )
+        val client = GeminiCoachClient(vault, transport)
+
+        val coachOutcome = client.generateCoachReply(sampleRunContext(), emptyList(), "Analyze", "gemini-4-hydrogen")
+        assertTrue(coachOutcome is GeminiCoachResult.Failure)
+        assertTrue((coachOutcome as GeminiCoachResult.Failure).userMessage.contains("empty response"))
+
+        val tailorOutcome = client.generateTailoredStrengthVariants("Tailor", "gemini-4-hydrogen")
+        assertTrue(tailorOutcome is GeminiCoachResult.Failure)
+        assertTrue((tailorOutcome as GeminiCoachResult.Failure).userMessage.contains("empty response"))
+    }
+
+    /**
      * Wraps [text] inside a valid Gemini `generateContent` JSON candidate envelope.
      *
      * @param text Assistant reply text.
      */
     private fun buildGeminiJsonReply(text: String): String =
         """{"candidates":[{"content":{"role":"model","parts":[{"text":${JSONObject.quote(text)}}]}}]}"""
+
+    /**
+     * Wraps explicit candidate [parts] objects inside a Gemini `generateContent` JSON envelope.
+     *
+     * @param parts Ordered JSON part objects (`text`, optional `thought`, optional `thoughtSignature`).
+     */
+    private fun buildGeminiPartsReply(vararg parts: JSONObject): String {
+        val partsArray = JSONArray().apply {
+            parts.forEach { put(it) }
+        }
+        val content = JSONObject()
+            .put("role", "model")
+            .put("parts", partsArray)
+        val candidate = JSONObject().put("content", content)
+        return JSONObject().put("candidates", JSONArray().put(candidate)).toString()
+    }
 
     /**
      * Builds a baseline [TailoredWorkoutPlan] fixture for tailoring cache-key tests.
@@ -553,6 +783,21 @@ class GeminiCoachClientTest {
         private const val CEILING_BPM: Int = 144
         private const val EXPECTED_THREE_TURNS_IN_SECOND_CALL: Int = 3
         private const val EXPECTED_FOUR_PERSISTED_MESSAGES: Int = 4
+        private const val EXPECTED_DEBRIEF_CAP_BPM: Int = 138
+        private const val EXPECTED_FRESH_TOP_WEIGHT_LBS: Double = 190.0
+        private val SAMPLE_DEBRIEF_JSON = """
+            {
+              "headline": "Steady aerobic control across 30 minutes.",
+              "whatWentWell": ["Held 136 BPM average squarely inside Zone 2."],
+              "diagnosis": ["No late-run cardiac drift observed."],
+              "nextRunFocus": {
+                "wholeRunCapBpm": 138,
+                "openingPaceChip": "Open Km 1 ~8:10/km",
+                "durabilityGoalChip": "Goal: 32m continuous",
+                "summaryLine": "Keep early effort relaxed to build aerobic efficiency."
+              }
+            }
+        """.trimIndent()
         private val TAILOR_VARIANTS_REPLY_JSON = """
             {
               "rationale": "Hold loads smooth today.",
