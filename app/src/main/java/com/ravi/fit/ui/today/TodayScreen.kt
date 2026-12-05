@@ -1,6 +1,7 @@
 package com.ravi.fit.ui.today
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -45,8 +47,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -64,6 +69,7 @@ import com.ravi.fit.domain.coach.NextRunFocusEngine
 import com.ravi.fit.domain.coach.PreRunBriefing
 import com.ravi.fit.domain.hybrid.HybridTodaySummary
 import com.ravi.fit.domain.hybrid.LowerBodyFatigueWarning
+import com.ravi.fit.domain.strength.CompletedStrengthWorkoutSummary
 import com.ravi.fit.domain.strength.LayoffTier
 import com.ravi.fit.domain.strength.TemplateContinuityStatus
 import com.ravi.fit.domain.strength.WorkoutTemplate
@@ -126,6 +132,12 @@ private val AdherenceRingSize = 44.dp
 
 /** Stroke thickness of the circular Weekly Hybrid Adherence Ring. */
 private val AdherenceRingStrokeWidth = 5.dp
+
+/** Icon size inside the inline `"Wrapped"` share pill on [WeeklyHybridTargetCard]. */
+private val WrappedShareIconSize = 12.dp
+
+/** Gap between the share icon and `"Wrapped"` text inside [WeeklyWrappedPill]. */
+private val WrappedPillSpacing = 4.dp
 
 /** Minimum accessible touch target height (`48.dp`) for primary CTA buttons. */
 private val TouchTargetMinHeight = 48.dp
@@ -247,6 +259,10 @@ private const val PREVIEW_RUN_DRIFT_PERCENT = 3.7
  * @param onDismissRunCue Callback invoked with `sourceSessionId` when `"Dismiss cue"` is chosen.
  * @param activeWorkoutTitle Optional title of an in-progress strength session to resume directly from Today.
  * @param onResumeActiveWorkout Callback invoked when `"Resume Workout"` is tapped while a session is active.
+ * @param analyzedRuns Deduplicated Health Connect runs powering the Weekly Wrapped snapshot sheet.
+ * @param completedStrengthSessions Completed Room strength sessions powering the Weekly Wrapped snapshot sheet.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds.
+ * @param onShareWeeklySnapshot Optional callback override for Weekly Wrapped share payloads.
  * @param modifier Optional [Modifier] applied to the pull-to-refresh root container.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -271,8 +287,13 @@ fun TodayScreen(
     onDismissRunCue: (String) -> Unit = {},
     activeWorkoutTitle: String? = null,
     onResumeActiveWorkout: () -> Unit = {},
+    analyzedRuns: List<AnalyzedRun> = emptyList(),
+    completedStrengthSessions: List<CompletedStrengthWorkoutSummary> = emptyList(),
+    clockMillis: () -> Long = System::currentTimeMillis,
+    onShareWeeklySnapshot: ((WeeklySnapshotSharePayload) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    var isWeeklySnapshotOpen by rememberSaveable { mutableStateOf(false) }
     val effectiveSummary = resolveEffectiveSummary(
         hybridSummary = hybridSummary,
         completedWorkoutsThisWeek = completedWorkoutsThisWeek,
@@ -306,6 +327,17 @@ fun TodayScreen(
             onOpenRunDetail = onOpenRunDetail,
             activeWorkoutTitle = activeWorkoutTitle,
             onResumeActiveWorkout = onResumeActiveWorkout,
+            onOpenWeeklySnapshot = { isWeeklySnapshotOpen = true },
+        )
+    }
+    if (isWeeklySnapshotOpen) {
+        WeeklySnapshotSheet(
+            runs = analyzedRuns.ifEmpty { listOfNotNull(latestRun) },
+            completedStrengthSessions = completedStrengthSessions,
+            settings = settings,
+            clockMillis = clockMillis,
+            onDismiss = { isWeeklySnapshotOpen = false },
+            onSharePayload = onShareWeeklySnapshot,
         )
     }
 }
@@ -327,6 +359,7 @@ fun TodayScreen(
  * @param onOpenRunDetail Callback invoked with `sessionId` when [latestRun] is tapped.
  * @param activeWorkoutTitle Optional title of an active in-progress strength session.
  * @param onResumeActiveWorkout Callback invoked when `"Resume Workout"` is tapped.
+ * @param onOpenWeeklySnapshot Callback opening [WeeklySnapshotSheet] from the adherence card.
  */
 @Composable
 private fun TodayContentColumn(
@@ -344,6 +377,7 @@ private fun TodayContentColumn(
     onOpenRunDetail: (String) -> Unit,
     activeWorkoutTitle: String?,
     onResumeActiveWorkout: () -> Unit,
+    onOpenWeeklySnapshot: () -> Unit,
 ) {
     var liftHeroFirst by rememberSaveable { mutableStateOf(false) }
     Column(
@@ -360,6 +394,7 @@ private fun TodayContentColumn(
         WeeklyHybridTargetCard(
             settings = settings,
             summary = effectiveSummary,
+            onOpenWeeklySnapshot = onOpenWeeklySnapshot,
         )
         TodayHeroPairSection(
             liftHeroFirst = liftHeroFirst,
@@ -523,19 +558,34 @@ private fun ActiveZoneBandPill(
 
 /**
  * Compact weekly adherence card displaying a `44.dp` Emerald `Canvas` ring, exact
- * `M / N Workouts This Week` title, Fitbit + Strength breakdown, and Emerald streak badge.
+ * `M / N Workouts This Week` title, Fitbit + Strength breakdown, Emerald streak badge, and an
+ * inline `"Wrapped"` indicator opening the shareable trainer snapshot cards.
  *
  * @param settings Current [UserSettings] supplying [UserSettings.weeklyGoalSessions].
  * @param summary Unified [HybridTodaySummary] supplying adherence, breakdown, and streak state.
+ * @param onOpenWeeklySnapshot Callback invoked when tapping the card to open [WeeklySnapshotSheet].
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WeeklyHybridTargetCard(
     settings: UserSettings,
     summary: HybridTodaySummary,
+    onOpenWeeklySnapshot: () -> Unit,
 ) {
     val safeCompleted = summary.completedWorkoutsThisWeek.coerceAtLeast(DEFAULT_COMPLETED_WORKOUTS)
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("today_share_weekly_snapshot_card")
+            .semantics {
+                onClick(label = "Share Weekly Trainer Snapshot") {
+                    onOpenWeeklySnapshot()
+                    true
+                }
+            }
+            .pointerInput(onOpenWeeklySnapshot) {
+                detectTapGestures { onOpenWeeklySnapshot() }
+            },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Row(
@@ -566,11 +616,54 @@ private fun WeeklyHybridTargetCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                WeeklyStreakBadge(
-                    consecutiveGoalWeeks = summary.consecutiveGoalWeeks,
-                    gateTargetWeeks = summary.gateTargetWeeks,
-                )
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = TextPairSpacing),
+                    horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+                    verticalArrangement = Arrangement.spacedBy(ChipSpacing),
+                ) {
+                    WeeklyStreakBadge(
+                        consecutiveGoalWeeks = summary.consecutiveGoalWeeks,
+                        gateTargetWeeks = summary.gateTargetWeeks,
+                    )
+                    WeeklyWrappedPill()
+                }
             }
+        }
+    }
+}
+
+/**
+ * Compact non-clickable Cobalt `"Wrapped"` pill paired beside [WeeklyStreakBadge] inside
+ * [WeeklyHybridTargetCard] to signal tap-to-share trainer cards without adding vertical height.
+ */
+@Composable
+private fun WeeklyWrappedPill() {
+    val semantic = FitThemeTokens.semanticColors
+    Surface(
+        shape = RoundedCornerShape(PillCornerRadius),
+        color = semantic.coachContainer,
+        contentColor = semantic.onCoachContainer,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(WrappedPillSpacing),
+            modifier = Modifier.padding(
+                horizontal = TagPillHorizontalPadding,
+                vertical = TagPillVerticalPadding,
+            ),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = null,
+                modifier = Modifier.size(WrappedShareIconSize),
+            )
+            Text(
+                text = "Wrapped",
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = SINGLE_LINE_LIMIT,
+            )
         }
     }
 }
@@ -652,9 +745,7 @@ private fun WeeklyStreakBadge(
         shape = RoundedCornerShape(PillCornerRadius),
         color = containerColor,
         contentColor = contentColor,
-        modifier = Modifier
-            .padding(top = TextPairSpacing)
-            .testTag("today_streak_badge"),
+        modifier = Modifier.testTag("today_streak_badge"),
     ) {
         Text(
             text = "Streak: $consecutiveGoalWeeks wks • Gate $consecutiveGoalWeeks/$gateTargetWeeks",
