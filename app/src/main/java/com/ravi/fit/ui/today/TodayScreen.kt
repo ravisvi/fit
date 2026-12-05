@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.onClick
@@ -142,11 +143,26 @@ private val WrappedPillSpacing = 4.dp
 /** Minimum accessible touch target height (`48.dp`) for primary CTA buttons. */
 private val TouchTargetMinHeight = 48.dp
 
+/** Compact horizontal padding (`16.dp`) inside Next Lift action buttons. */
+private val NextLiftButtonHorizontalPadding = 16.dp
+
+/** Compact vertical padding (`10.dp`) inside Next Lift action buttons preserving `48.dp` height. */
+private val NextLiftButtonVerticalPadding = 10.dp
+
+/** Compact gap (`6.dp`) between the dumbbell icon and primary Next Lift CTA label. */
+private val NextLiftIconSpacing = 6.dp
+
 /** Default zero workout count when no sessions are logged in the current week. */
 private const val DEFAULT_COMPLETED_WORKOUTS = 0
 
 /** Singular item count used for single-line text truncation and pluralization. */
 private const val SINGLE_LINE_LIMIT = 1
+
+/** Two-line cap for focus cues so coaching instructions remain readable without crowding the fold. */
+private const val FOCUS_LINE_MAX_LINES = 2
+
+/** Font-scale threshold above which Next Lift CTAs stack vertically to prevent label truncation. */
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.15f
 
 /** Minimum adherence progress threshold above which the active ring arc is drawn. */
 private const val MIN_ADHERENCE_PROGRESS = 0f
@@ -810,7 +826,7 @@ private fun TodayBeforeYouRunCard(
                     text = "Focus: ${briefing.summaryLine}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = SINGLE_LINE_LIMIT,
+                    maxLines = FOCUS_LINE_MAX_LINES,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag("today_run_coach_focus_line"),
                 )
@@ -1262,37 +1278,143 @@ private fun NextLiftTemplateBody(
             modifier = Modifier.testTag("today_next_lift_focus_line"),
         )
     }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-        verticalAlignment = Alignment.CenterVertically,
+    NextLiftActionRow(
+        templateId = template.templateId,
+        layoffTier = layoffTier,
+        onStartNextLift = onStartNextLift,
+        onCustomizeNextLift = onCustomizeNextLift,
+    )
+}
+
+/**
+ * Responsive action bar pairing the primary Next Lift start CTA with `"✨ Customize"`.
+ *
+ * Keeps both buttons side-by-side at default font scales and stacks them vertically when
+ * `LocalDensity.current.fontScale > LARGE_FONT_SCALE_THRESHOLD` so CTA labels never clip.
+ *
+ * @param templateId Identifier of the recommended [WorkoutTemplate].
+ * @param layoffTier Optional [LayoffTier] adapting the primary CTA label.
+ * @param onStartNextLift Callback invoked with [templateId] when the primary CTA is tapped.
+ * @param onCustomizeNextLift Callback invoked with [templateId] when `"✨ Customize"` is tapped.
+ */
+@Composable
+private fun NextLiftActionRow(
+    templateId: String,
+    layoffTier: LayoffTier?,
+    onStartNextLift: (String) -> Unit,
+    onCustomizeNextLift: (String) -> Unit,
+) {
+    val shouldStack = LocalDensity.current.fontScale > LARGE_FONT_SCALE_THRESHOLD
+    val maxLabelLines = if (shouldStack) FOCUS_LINE_MAX_LINES else SINGLE_LINE_LIMIT
+    val buttonContentPadding = PaddingValues(
+        horizontal = NextLiftButtonHorizontalPadding,
+        vertical = NextLiftButtonVerticalPadding,
+    )
+    if (shouldStack) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(InlineSpacing),
+        ) {
+            StartNextLiftButton(
+                label = resolveNextLiftButtonLabel(layoffTier),
+                maxLabelLines = maxLabelLines,
+                contentPadding = buttonContentPadding,
+                onClick = { onStartNextLift(templateId) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            CustomizeNextLiftButton(
+                maxLabelLines = maxLabelLines,
+                contentPadding = buttonContentPadding,
+                onClick = { onCustomizeNextLift(templateId) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StartNextLiftButton(
+                label = resolveNextLiftButtonLabel(layoffTier),
+                maxLabelLines = maxLabelLines,
+                contentPadding = buttonContentPadding,
+                onClick = { onStartNextLift(templateId) },
+                modifier = Modifier.weight(TITLE_FILL_WEIGHT),
+            )
+            CustomizeNextLiftButton(
+                maxLabelLines = maxLabelLines,
+                contentPadding = buttonContentPadding,
+                onClick = { onCustomizeNextLift(templateId) },
+            )
+        }
+    }
+}
+
+/**
+ * Primary filled CTA button launching the recommended strength routine from Today.
+ *
+ * @param label Resolved action text (`"Start Next Lift"`, `"Start Re-Entry"`, or `"Start Ramp-Back"`).
+ * @param maxLabelLines Maximum text lines permitted before ellipsizing.
+ * @param contentPadding Padding applied inside the button surface.
+ * @param onClick Callback invoked when tapped.
+ * @param modifier Layout [Modifier] controlling width or row weight.
+ */
+@Composable
+private fun StartNextLiftButton(
+    label: String,
+    maxLabelLines: Int,
+    contentPadding: PaddingValues,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Button(
+        onClick = onClick,
+        contentPadding = contentPadding,
+        modifier = modifier
+            .defaultMinSize(minHeight = TouchTargetMinHeight)
+            .testTag("today_start_next_lift_button"),
     ) {
-        Button(
-            onClick = { onStartNextLift(template.templateId) },
-            modifier = Modifier
-                .weight(TITLE_FILL_WEIGHT)
-                .defaultMinSize(minHeight = TouchTargetMinHeight)
-                .testTag("today_start_next_lift_button"),
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_dumbbell_24),
-                contentDescription = null,
-            )
-            Spacer(modifier = Modifier.width(InlineSpacing))
-            Text(
-                text = resolveNextLiftButtonLabel(layoffTier),
-                maxLines = SINGLE_LINE_LIMIT,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        OutlinedButton(
-            onClick = { onCustomizeNextLift(template.templateId) },
-            modifier = Modifier
-                .defaultMinSize(minHeight = TouchTargetMinHeight)
-                .testTag("today_customize_next_lift_button"),
-        ) {
-            Text(text = "✨ Customize")
-        }
+        Icon(
+            painter = painterResource(R.drawable.ic_dumbbell_24),
+            contentDescription = null,
+        )
+        Spacer(modifier = Modifier.width(NextLiftIconSpacing))
+        Text(
+            text = label,
+            maxLines = maxLabelLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Secondary outlined CTA button opening the Workout Tailor sheet for the queued template.
+ *
+ * @param maxLabelLines Maximum text lines permitted before ellipsizing.
+ * @param contentPadding Padding applied inside the button surface.
+ * @param onClick Callback invoked when tapped.
+ * @param modifier Layout [Modifier] controlling width at large font scales.
+ */
+@Composable
+private fun CustomizeNextLiftButton(
+    maxLabelLines: Int,
+    contentPadding: PaddingValues,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        contentPadding = contentPadding,
+        modifier = modifier
+            .defaultMinSize(minHeight = TouchTargetMinHeight)
+            .testTag("today_customize_next_lift_button"),
+    ) {
+        Text(
+            text = "✨ Customize",
+            maxLines = maxLabelLines,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

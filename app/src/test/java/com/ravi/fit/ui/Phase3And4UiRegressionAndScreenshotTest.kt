@@ -78,6 +78,7 @@ import com.ravi.fit.ui.settings.SettingsViewModel
 import com.ravi.fit.ui.theme.FitTheme
 import java.io.File
 import java.io.FileOutputStream
+import java.net.UnknownHostException
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
@@ -144,6 +145,58 @@ class Phase3And4UiRegressionAndScreenshotTest {
         configureApiKeyAndModelInSettingsAndCapture(fixture = fixture)
         reopenRunDetailVerifyCoachDiagnosisAndFollowUpDark(fixture = fixture)
         navigateToStrengthVerifyRirChipsAndCaptureDark(fixture = fixture)
+    }
+
+    /**
+     * Verifies issue #51: when an API key is configured and DNS fails persistently,
+     * `CoachErrorBanner` hides raw hostnames, renders `48dp` Retry and Dismiss buttons instead of
+     * `coach_open_settings_button`, re-sends the exact failed prompt on Retry, and clears stale
+     * errors on route disposal.
+     */
+    @Test
+    fun coachErrorBanner_showsRetryAndDismissWhenConfigured_recoversOnRetry_andClearsOnRouteDisposal() {
+        val fixture = createPhase3And4Fixture(
+            seedAliasNote = false,
+            initialApiKey = FAKE_VAULT_API_KEY,
+            transientRetryDelayMillis = ZERO_LONG,
+        )
+        mountPhase3And4FitApp(fixture = fixture, darkTheme = false)
+        composeRule.onNodeWithTag("today_latest_run_card").performScrollTo().performClick()
+        composeRule.onNodeWithTag("workout_coach_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("coach_analyze_button").performScrollTo().assertIsDisplayed()
+
+        enqueueUnknownHostPair(fixture.coachTransport)
+        composeRule.onNodeWithTag("coach_chip_0").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, fixture.coachTransport.callCount)
+
+        composeRule.onNodeWithTag("coach_error_banner").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("generativelanguage.googleapis.com", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Check your internet connection", substring = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("coach_open_settings_button").assertDoesNotExist()
+        assertMinTouchTargetHeight("coach_retry_button")
+        assertMinTouchTargetHeight("coach_dismiss_error_button")
+
+        composeRule.onNodeWithTag("coach_dismiss_error_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_error_banner").assertDoesNotExist()
+
+        enqueueUnknownHostPair(fixture.coachTransport)
+        composeRule.onNodeWithTag("coach_chip_0").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_error_banner").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("coach_retry_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_error_banner").assertDoesNotExist()
+        composeRule.onNodeWithTag("coach_message_1").performScrollTo().assertIsDisplayed()
+        assertTrue(fixture.coachTransport.lastRequestJsonBody.contains("why did I need to walk late in this run"))
+
+        enqueueUnknownHostPair(fixture.coachTransport)
+        composeRule.onNodeWithTag("coach_chip_1").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_error_banner").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("today_latest_run_card").performScrollTo().performClick()
+        composeRule.onNodeWithTag("workout_coach_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("coach_error_banner").assertDoesNotExist()
     }
 
     /**
@@ -579,9 +632,13 @@ class Phase3And4UiRegressionAndScreenshotTest {
      * @param seedAliasNote Whether to pre-seed an athlete note under [NRC_DUPLICATE_SESSION_ID].
      * @return Populated [Phase3And4UiFixture] ready for UI mounting.
      */
-    private fun createPhase3And4Fixture(seedAliasNote: Boolean): Phase3And4UiFixture {
+    private fun createPhase3And4Fixture(
+        seedAliasNote: Boolean,
+        initialApiKey: String? = null,
+        transientRetryDelayMillis: Long = DEFAULT_TEST_RETRY_DELAY_MILLIS,
+    ): Phase3And4UiFixture {
         val settingsRepository = InMemoryPhase3And4SettingsRepository()
-        val apiKeyVault = InMemoryApiKeyVault(initialKey = null)
+        val apiKeyVault = InMemoryApiKeyVault(initialKey = initialApiKey)
         val settingsViewModel = createGrantedSettingsViewModel(settingsRepository, apiKeyVault)
         val initialAnnotations = if (seedAliasNote) buildPreSeededAliasAnnotationMap() else emptyMap()
         val annotationDao = FakeAnnotationDao(initialEntities = initialAnnotations)
@@ -597,7 +654,12 @@ class Phase3And4UiRegressionAndScreenshotTest {
             computeDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
         ).also { vm -> vm.syncRuns() }
         val coachTransport = FakeCoachHttpTransport()
-        val coachViewModel = createCoachViewModel(settingsRepository, apiKeyVault, coachTransport)
+        val coachViewModel = createCoachViewModel(
+            settingsRepository = settingsRepository,
+            apiKeyVault = apiKeyVault,
+            coachTransport = coachTransport,
+            transientRetryDelayMillis = transientRetryDelayMillis,
+        )
         return Phase3And4UiFixture(settingsViewModel, runsViewModel, coachViewModel, coachTransport)
     }
 
@@ -608,17 +670,23 @@ class Phase3And4UiRegressionAndScreenshotTest {
      * @param settingsRepository Repository providing model selection and athlete profile context.
      * @param apiKeyVault In-memory [ApiKeyVault] shared with [SettingsViewModel].
      * @param coachTransport Fake [CoachHttpTransport] returning deterministic JSON replies.
+     * @param transientRetryDelayMillis Delay before retrying transient DNS failures in [GeminiCoachClient].
      * @return Configured [CoachViewModel].
      */
     private fun createCoachViewModel(
         settingsRepository: SettingsRepository,
         apiKeyVault: ApiKeyVault,
         coachTransport: FakeCoachHttpTransport,
+        transientRetryDelayMillis: Long = DEFAULT_TEST_RETRY_DELAY_MILLIS,
     ): CoachViewModel {
         var advancingClockMillis = FIXED_NOW_EPOCH_MILLIS
         val coachRepository = OfflineFirstCoachRepository(
             coachMessageDao = InMemoryCoachMessageDao(),
-            geminiCoachClient = GeminiCoachClient(apiKeyVault = apiKeyVault, transport = coachTransport),
+            geminiCoachClient = GeminiCoachClient(
+                apiKeyVault = apiKeyVault,
+                transport = coachTransport,
+                transientRetryDelayMillis = transientRetryDelayMillis,
+            ),
             clockMillis = {
                 advancingClockMillis += MILLIS_PER_SECOND
                 advancingClockMillis
@@ -629,6 +697,29 @@ class Phase3And4UiRegressionAndScreenshotTest {
             settingsRepository = settingsRepository,
             apiKeyVault = apiKeyVault,
         )
+    }
+
+    /**
+     * Enqueues two [UnknownHostException] failures (initial attempt + 1 bounded retry) onto [transport].
+     *
+     * @param transport Fake transport under test.
+     */
+    private fun enqueueUnknownHostPair(transport: FakeCoachHttpTransport) {
+        val rawError =
+            "Unable to resolve host \"generativelanguage.googleapis.com\": No address associated with hostname"
+        transport.nextFailures.addLast(UnknownHostException(rawError))
+        transport.nextFailures.addLast(UnknownHostException(rawError))
+    }
+
+    /**
+     * Asserts that the composable tagged [tag] is displayed and meets the 48dp minimum touch target height.
+     *
+     * @param tag Compose semantics `testTag` of the interactive control.
+     */
+    private fun assertMinTouchTargetHeight(tag: String) {
+        val node = composeRule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().fetchSemanticsNode()
+        val heightDp = with(composeRule.density) { node.size.height.toDp().value }
+        assertTrue("Expected $tag height >= 48dp, got ${heightDp}dp", heightDp >= MIN_TOUCH_TARGET_DP)
     }
 
     /**
@@ -1398,6 +1489,12 @@ class Phase3And4UiRegressionAndScreenshotTest {
         /** Most recent endpoint URL passed to [postGenerateContent]. */
         var lastEndpointUrl: String = ""
 
+        /** Most recent serialized JSON request payload passed to [postGenerateContent]. */
+        var lastRequestJsonBody: String = ""
+
+        /** Optional FIFO queue of network exceptions thrown before falling back to HTTP 200 replies. */
+        val nextFailures: ArrayDeque<Exception> = ArrayDeque()
+
         /**
          * Records request metadata and returns a valid HTTP 200 Gemini JSON candidate response.
          *
@@ -1413,6 +1510,10 @@ class Phase3And4UiRegressionAndScreenshotTest {
         ): Pair<Int, String> {
             callCount += SINGLE_INDEX_OFFSET
             lastEndpointUrl = endpointUrl
+            lastRequestJsonBody = requestJsonBody
+            if (nextFailures.isNotEmpty()) {
+                throw nextFailures.removeFirst()
+            }
             val replyText = selectCoachReply(requestJsonBody)
             return HTTP_STATUS_OK to wrapGeminiCandidateJson(replyText)
         }
@@ -1461,6 +1562,8 @@ class Phase3And4UiRegressionAndScreenshotTest {
         private const val MILLIS_PER_SECOND = 1_000L
         private const val EXPECTED_SINGLE_DEDUP_RUN_COUNT = 1
         private const val EXPECTED_TOTAL_COACH_HTTP_CALLS = 4
+        private const val DEFAULT_TEST_RETRY_DELAY_MILLIS = 2_000L
+        private const val MIN_TOUCH_TARGET_DP = 47.9f
 
         private const val SHOT_01_TODAY_DEDUP_LIGHT = "01_phase3_today_dedup_1of3_light.png"
         private const val SHOT_02_RUN_DETAIL_SPLITS_LIGHT = "02_phase3_run_detail_splits_durability_light.png"
