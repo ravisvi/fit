@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -37,8 +38,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -167,6 +170,8 @@ private enum class DeltaActionState {
  * @param onShareToGeminiApp Callback invoked with a formatted plain-text workout brief for `ACTION_SEND`.
  * @param onOpenSettings Optional callback navigating to Settings when the user needs to add an API key.
  * @param onClearThread Callback invoked to reset the persisted chat thread for this workout.
+ * @param onRetryLastPrompt Optional callback re-sending the last attempted prompt when an error banner is shown.
+ * @param onDismissError Optional callback dismissing any transient error banner for this workout.
  * @param onAcceptProposedRunFocus Callback invoked when the athlete confirms a proposed run cue update.
  * @param onAcceptProposedStrengthSwap Callback invoked when the athlete confirms a proposed exercise swap.
  * @param onSaveBodyNote Callback invoked when the athlete confirms saving a 7-day cross-modal body note.
@@ -189,6 +194,8 @@ fun WorkoutCoachCard(
     onShareToGeminiApp: (String) -> Unit = {},
     onOpenSettings: (() -> Unit)? = null,
     onClearThread: () -> Unit = {},
+    onRetryLastPrompt: (() -> Unit)? = null,
+    onDismissError: (() -> Unit)? = null,
     onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit = {},
     onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit = {},
     onSaveBodyNote: (CrossModalBodyNote) -> Unit = {},
@@ -199,6 +206,12 @@ fun WorkoutCoachCard(
     isRunCueDismissed: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val latestOnDismissError by rememberUpdatedState(onDismissError)
+    DisposableEffect(context.workoutKey) {
+        onDispose {
+            latestOnDismissError?.invoke()
+        }
+    }
     Card(
         modifier = modifier.fillMaxWidth().testTag("workout_coach_card"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -224,6 +237,8 @@ fun WorkoutCoachCard(
                 errorMessage = errorMessage,
                 showSettingsAction = !apiKeyStatus.isConfigured,
                 onOpenSettings = onOpenSettings,
+                onRetryLastPrompt = onRetryLastPrompt,
+                onDismissError = onDismissError,
                 onAskCoach = onAskCoach,
                 onAcceptProposedRunFocus = onAcceptProposedRunFocus,
                 onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
@@ -248,6 +263,8 @@ fun WorkoutCoachCard(
  * @param errorMessage Optional actionable error message.
  * @param showSettingsAction Whether to surface Settings key setup actions when no API key is configured.
  * @param onOpenSettings Optional callback opening Settings.
+ * @param onRetryLastPrompt Optional callback re-sending the last attempted prompt for this workout.
+ * @param onDismissError Optional callback dismissing the active error banner.
  * @param onAskCoach Callback invoked when submitting a follow-up question.
  * @param onAcceptProposedRunFocus Callback invoked when confirming a proposed run cue update.
  * @param onAcceptProposedStrengthSwap Callback invoked when confirming a proposed exercise swap.
@@ -266,6 +283,8 @@ private fun CoachStatusAndThreadBody(
     errorMessage: String?,
     showSettingsAction: Boolean,
     onOpenSettings: (() -> Unit)?,
+    onRetryLastPrompt: (() -> Unit)?,
+    onDismissError: (() -> Unit)?,
     onAskCoach: (String) -> Unit,
     onAcceptProposedRunFocus: (NextRunFocusCue) -> Unit,
     onAcceptProposedStrengthSwap: (ProposedStrengthSwap) -> Unit,
@@ -282,7 +301,14 @@ private fun CoachStatusAndThreadBody(
         LinearProgressIndicator(modifier = Modifier.fillMaxWidth().testTag("coach_loading_indicator"))
     }
     if (errorMessage != null) {
-        CoachErrorBanner(errorMessage = errorMessage, showSettingsAction = showSettingsAction, onOpenSettings = onOpenSettings)
+        CoachErrorBanner(
+            errorMessage = errorMessage,
+            showSettingsAction = showSettingsAction,
+            isLoading = isLoading,
+            onOpenSettings = onOpenSettings,
+            onRetry = onRetryLastPrompt,
+            onDismiss = onDismissError,
+        )
     } else if (showSettingsAction) {
         CoachKeySetupInfoCard(onOpenSettings = onOpenSettings)
     }
@@ -566,13 +592,19 @@ private fun resolveAnalyzeButtonLabel(
  *
  * @param errorMessage Safe diagnostic string explaining how to recover.
  * @param showSettingsAction Whether to show a direct `"Open Settings → AI Coach"` button.
+ * @param isLoading `true` while a retry request is actively running.
  * @param onOpenSettings Optional callback opening the Settings tab.
+ * @param onRetry Optional callback re-sending the last attempted prompt when a key is configured.
+ * @param onDismiss Optional callback dismissing the transient error banner.
  */
 @Composable
 private fun CoachErrorBanner(
     errorMessage: String,
     showSettingsAction: Boolean,
+    isLoading: Boolean,
     onOpenSettings: (() -> Unit)?,
+    onRetry: (() -> Unit)?,
+    onDismiss: (() -> Unit)?,
 ) {
     val semantic = FitThemeTokens.semanticColors
     val bannerModifier = Modifier
@@ -586,9 +618,68 @@ private fun CoachErrorBanner(
         if (showSettingsAction && onOpenSettings != null) {
             OutlinedButton(
                 onClick = onOpenSettings,
-                modifier = Modifier.fillMaxWidth().testTag("coach_open_settings_button"),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("coach_open_settings_button"),
             ) {
                 Text(text = "Open Settings → AI Coach")
+            }
+        } else if (!showSettingsAction && (onRetry != null || onDismiss != null)) {
+            CoachErrorRecoveryRow(
+                enabled = !isLoading,
+                textColor = semantic.onAlertContainer,
+                onRetry = onRetry,
+                onDismiss = onDismiss,
+            )
+        }
+    }
+}
+
+/**
+ * Recovery action row inside [CoachErrorBanner] providing 48dp Retry and Dismiss targets when
+ * an API key is already configured.
+ *
+ * @param enabled Whether actions can be triggered (`false` while a request is in flight).
+ * @param textColor High-contrast ink [Color] matching `alertContainer`.
+ * @param onRetry Optional callback re-sending the last attempted prompt.
+ * @param onDismiss Optional callback clearing the active error banner.
+ */
+@Composable
+private fun CoachErrorRecoveryRow(
+    enabled: Boolean,
+    textColor: Color,
+    onRetry: (() -> Unit)?,
+    onDismiss: (() -> Unit)?,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(InlineGap),
+    ) {
+        if (onRetry != null) {
+            OutlinedButton(
+                onClick = onRetry,
+                enabled = enabled,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = textColor),
+                modifier = Modifier
+                    .weight(FLEX_WEIGHT)
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("coach_retry_button"),
+            ) {
+                Text(text = "Retry")
+            }
+        }
+        if (onDismiss != null) {
+            TextButton(
+                onClick = onDismiss,
+                enabled = enabled,
+                colors = ButtonDefaults.textButtonColors(contentColor = textColor),
+                modifier = Modifier
+                    .weight(FLEX_WEIGHT)
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("coach_dismiss_error_button"),
+            ) {
+                Text(text = "Dismiss")
             }
         }
     }
