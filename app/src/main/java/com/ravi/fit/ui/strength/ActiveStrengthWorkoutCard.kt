@@ -203,9 +203,12 @@ private const val PREVIEW_BACKOFF_ONE_RM_LBS = 209.0
  * @property onSetExactWeight Sets an exact load in pounds on `setId` from direct keypad input.
  * @property onSetExactRepsOrSeconds Sets exact reps or seconds on `setId` from direct keypad input.
  * @property onSelectRir Assigns Reps-in-Reserve (`0..4`) to `setId`.
+ * @property onSelectRirWithDraft Optional draft-flushing variant of [onSelectRir] committing open inline edits first.
  * @property onCycleSetType Cycles `setId` through `WARMUP -> TOP -> WORKING`.
  * @property onToggleSetCompleted Marks `setId` completed or uncompleted (triggering rest timer on check).
+ * @property onToggleSetCompletedWithDraft Optional draft-flushing variant of [onToggleSetCompleted] committing open inline edits first.
  * @property onAddSet Appends a new working set to the exercise at `exerciseOrder`.
+ * @property onAddSetWithDraft Optional draft-flushing variant of [onAddSet] committing open inline edits first.
  * @property onRemoveSet Deletes `setId` when more than one set exists in its exercise group.
  * @property onMoveExercise Reorders an exercise from `fromOrder` by signed `deltaOrder` (`-1` up, `+1` down).
  * @property onSwapExercise Replaces the exercise at `exerciseOrder` with an equivalent [ExerciseDefinition].
@@ -243,9 +246,12 @@ data class StrengthLoggerCallbacks(
     val onSetExactWeight: (Long, Double) -> Unit = { _, _ -> },
     val onSetExactRepsOrSeconds: (Long, Int) -> Unit = { _, _ -> },
     val onSelectRir: (Long, Int) -> Unit = { _, _ -> },
+    val onSelectRirWithDraft: ((Long, Int, PendingInlineSetEdit?) -> Unit)? = null,
     val onCycleSetType: (Long) -> Unit = {},
     val onToggleSetCompleted: (Long) -> Unit = {},
+    val onToggleSetCompletedWithDraft: ((Long, PendingInlineSetEdit?) -> Unit)? = null,
     val onAddSet: (Int) -> Unit = {},
+    val onAddSetWithDraft: ((Int, PendingInlineSetEdit?) -> Unit)? = null,
     val onRemoveSet: (Long) -> Unit = {},
     val onMoveExercise: (Int, Int) -> Unit = { _, _ -> },
     val onSwapExercise: (Int, ExerciseDefinition) -> Unit = { _, _ -> },
@@ -675,6 +681,28 @@ private fun ExerciseGroupCard(
     onToggleSwap: () -> Unit,
     callbacks: StrengthLoggerCallbacks,
 ) {
+    val isBodyweightGroup = isTimedCircuit || isBodyweightExerciseId(group.exerciseId)
+    var editingSetId by rememberSaveable(group.exerciseOrder, group.exerciseId) { mutableStateOf<Long?>(null) }
+    var weightDraft by rememberSaveable(group.exerciseOrder, group.exerciseId) { mutableStateOf("") }
+    var repsDraft by rememberSaveable(group.exerciseOrder, group.exerciseId) { mutableStateOf("") }
+    var revealedLoadSetIds by remember(group.exerciseOrder, group.exerciseId) { mutableStateOf(emptySet<Long>()) }
+    val editingSet = remember(group.sets, editingSetId) {
+        editingSetId?.let { id -> group.sets.firstOrNull { set -> set.setId == id } }
+    }
+    LaunchedEffect(editingSetId, editingSet?.setId) {
+        if (editingSetId != null && editingSet == null) editingSetId = null
+    }
+    LaunchedEffect(editingSet?.setId, editingSet?.weightLbs) {
+        editingSet?.let { set -> weightDraft = StrengthMetrics.formatWeightLabel(set.weightLbs) }
+    }
+    LaunchedEffect(editingSet?.setId, editingSet?.repsOrSeconds) {
+        editingSet?.let { set -> repsDraft = set.repsOrSeconds.toString() }
+    }
+    val currentPendingEdit = {
+        val hideZero = editingSet != null && isSetLoadHidden(editingSet, isBodyweightGroup, revealedLoadSetIds)
+        buildPendingInlineSetEdit(editingSet, hideZero, weightDraft, repsDraft)
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth().testTag("exercise_group_${group.exerciseOrder}"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -699,9 +727,48 @@ private fun ExerciseGroupCard(
             if (group.showEarlyRirZeroHint) {
                 EarlyRirZeroBanner(exerciseOrder = group.exerciseOrder)
             }
-            ExerciseSetsColumn(group = group, isTimedCircuit = isTimedCircuit, callbacks = callbacks)
+            ExerciseSetsColumn(
+                group = group,
+                isBodyweightGroup = isBodyweightGroup,
+                editingSetId = editingSetId,
+                weightDraft = weightDraft,
+                repsDraft = repsDraft,
+                revealedLoadSetIds = revealedLoadSetIds,
+                onWeightDraftChange = { weightDraft = it },
+                onRepsDraftChange = { repsDraft = it },
+                onRevealLoad = { setId -> revealedLoadSetIds = revealedLoadSetIds + setId },
+                onToggleInlineEditor = { targetSet ->
+                    if (editingSetId == targetSet.setId) {
+                        editingSetId = null
+                    } else {
+                        flushPendingInlineEditFallback(currentPendingEdit(), callbacks)
+                        weightDraft = StrengthMetrics.formatWeightLabel(targetSet.weightLbs)
+                        repsDraft = targetSet.repsOrSeconds.toString()
+                        editingSetId = targetSet.setId
+                    }
+                },
+                onApplyInlineEditor = {
+                    flushPendingInlineEditFallback(currentPendingEdit(), callbacks)
+                    editingSetId = null
+                },
+                onToggleSetCompleted = { setId ->
+                    val pending = currentPendingEdit()
+                    editingSetId = null
+                    dispatchToggleCompletedWithPending(setId, pending, callbacks)
+                },
+                onSelectRir = { setId, rir ->
+                    val pending = currentPendingEdit()
+                    editingSetId = null
+                    dispatchSelectRirWithPending(setId, rir, pending, callbacks)
+                },
+                callbacks = callbacks,
+            )
             OutlinedButton(
-                onClick = { callbacks.onAddSet(group.exerciseOrder) },
+                onClick = {
+                    val pending = currentPendingEdit()
+                    editingSetId = null
+                    dispatchAddSetWithPending(group.exerciseOrder, pending, callbacks)
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = TouchTargetMinSize)
@@ -1208,44 +1275,200 @@ private fun EarlyRirZeroBanner(exerciseOrder: Int) {
  * Renders flat tabular [LoggedStrengthSet] strips inside [group] separated by thin dividers.
  *
  * @param group Parent [ActiveExerciseGroup] containing the sets.
- * @param isTimedCircuit `true` when the parent session is a timed circuit.
- * @param callbacks [StrengthLoggerCallbacks] handling set edits, completion, and removal.
+ * @param isBodyweightGroup `true` when sets collapse `0 lb` into a bodyweight toggle chip by default.
+ * @param editingSetId Primary key of the set row whose inline keypad is open, or `null`.
+ * @param weightDraft Current text draft inside the open inline weight field.
+ * @param repsDraft Current text draft inside the open inline reps/seconds field.
+ * @param revealedLoadSetIds Set IDs whose load stepper has been explicitly revealed via `+ Load`.
+ * @param onWeightDraftChange Callback updating [weightDraft] when typed.
+ * @param onRepsDraftChange Callback updating [repsDraft] when typed.
+ * @param onRevealLoad Callback revealing load controls for a bodyweight set ID.
+ * @param onToggleInlineEditor Callback opening or closing the inline editor for a target set.
+ * @param onApplyInlineEditor Callback committing pending inline edits and closing the editor.
+ * @param onToggleSetCompleted Callback flushing pending inline edits and toggling set completion.
+ * @param onSelectRir Callback flushing pending inline edits and recording/completing RIR.
+ * @param callbacks [StrengthLoggerCallbacks] handling remaining set mutations.
  */
 @Composable
 private fun ExerciseSetsColumn(
     group: ActiveExerciseGroup,
-    isTimedCircuit: Boolean,
+    isBodyweightGroup: Boolean,
+    editingSetId: Long?,
+    weightDraft: String,
+    repsDraft: String,
+    revealedLoadSetIds: Set<Long>,
+    onWeightDraftChange: (String) -> Unit,
+    onRepsDraftChange: (String) -> Unit,
+    onRevealLoad: (Long) -> Unit,
+    onToggleInlineEditor: (LoggedStrengthSet) -> Unit,
+    onApplyInlineEditor: () -> Unit,
+    onToggleSetCompleted: (Long) -> Unit,
+    onSelectRir: (Long, Int) -> Unit,
     callbacks: StrengthLoggerCallbacks,
 ) {
     val canRemoveSet = group.sets.size > MIN_SETS_PER_EXERCISE
-    val isBodyweightGroup = isTimedCircuit || isBodyweightExerciseId(group.exerciseId)
     val isAssisted = StrengthContinuityEngine.isAssistedMovement(group.exerciseId, group.exerciseName)
-    var editingSetId by rememberSaveable(group.exerciseOrder, group.exerciseId) { mutableStateOf<Long?>(null) }
-    var revealedLoadSetIds by remember(group.exerciseOrder, group.exerciseId) { mutableStateOf(emptySet<Long>()) }
 
     Column(verticalArrangement = Arrangement.spacedBy(CompactGap)) {
         group.sets.forEachIndexed { index, set ->
             if (index > FIRST_EXERCISE_INDEX) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
-            val isLoadRevealed = set.setId in revealedLoadSetIds || set.weightLbs > ZERO_WEIGHT_LBS
-            val hideZeroWeight = set.weightLbs == ZERO_WEIGHT_LBS &&
-                (isBodyweightGroup || set.isTimedSet) &&
-                !isLoadRevealed
+            val hideZeroWeight = isSetLoadHidden(set, isBodyweightGroup, revealedLoadSetIds)
             StrengthSetRow(
                 set = set,
                 canRemoveSet = canRemoveSet,
                 hideZeroWeight = hideZeroWeight,
                 isAssisted = isAssisted,
                 isInlineEditorOpen = editingSetId == set.setId,
-                onRevealLoad = { revealedLoadSetIds = revealedLoadSetIds + set.setId },
-                onToggleInlineEditor = {
-                    editingSetId = if (editingSetId == set.setId) null else set.setId
-                },
-                onCloseInlineEditor = { editingSetId = null },
+                weightDraft = weightDraft,
+                repsDraft = repsDraft,
+                onWeightDraftChange = onWeightDraftChange,
+                onRepsDraftChange = onRepsDraftChange,
+                onRevealLoad = { onRevealLoad(set.setId) },
+                onToggleInlineEditor = { onToggleInlineEditor(set) },
+                onApplyInlineEditor = onApplyInlineEditor,
+                onToggleSetCompleted = onToggleSetCompleted,
+                onSelectRir = onSelectRir,
                 callbacks = callbacks,
             )
         }
+    }
+}
+
+/**
+ * Returns `true` when [set] should hide its `0 lb` load stepper behind a `"Bodyweight"` + `"+ Load"` chip.
+ *
+ * @param set Target [LoggedStrengthSet] row.
+ * @param isBodyweightGroup `true` when the parent exercise or circuit defaults to bodyweight.
+ * @param revealedLoadSetIds Set IDs whose load stepper has been explicitly revealed.
+ */
+private fun isSetLoadHidden(
+    set: LoggedStrengthSet,
+    isBodyweightGroup: Boolean,
+    revealedLoadSetIds: Set<Long>,
+): Boolean {
+    val isLoadRevealed = set.setId in revealedLoadSetIds || set.weightLbs > ZERO_WEIGHT_LBS
+    return set.weightLbs == ZERO_WEIGHT_LBS && (isBodyweightGroup || set.isTimedSet) && !isLoadRevealed
+}
+
+/**
+ * Builds a [PendingInlineSetEdit] from [weightDraft] and [repsDraft] when [editingSet] has valid
+ * modified values, returning `null` if nothing changed or no editor is open.
+ *
+ * @param editingSet Currently edited [LoggedStrengthSet], or `null`.
+ * @param hideZeroWeight `true` when weight input is hidden for a bodyweight movement.
+ * @param weightDraft Text currently entered in the inline weight input field.
+ * @param repsDraft Text currently entered in the inline reps/seconds input field.
+ */
+private fun buildPendingInlineSetEdit(
+    editingSet: LoggedStrengthSet?,
+    hideZeroWeight: Boolean,
+    weightDraft: String,
+    repsDraft: String,
+): PendingInlineSetEdit? {
+    if (editingSet == null) return null
+    val pendingWeight = if (hideZeroWeight) {
+        null
+    } else {
+        weightDraft.trim().toDoubleOrNull()?.takeIf { exact ->
+            exact.isFinite() && exact != editingSet.weightLbs
+        }
+    }
+    val pendingReps = repsDraft.trim().toIntOrNull()?.takeIf { exact ->
+        exact != editingSet.repsOrSeconds
+    }
+    if (pendingWeight == null && pendingReps == null) return null
+    return PendingInlineSetEdit(
+        setId = editingSet.setId,
+        weightLbs = pendingWeight,
+        repsOrSeconds = pendingReps,
+    )
+}
+
+/**
+ * Commits non-null fields of [pendingEdit] through [StrengthLoggerCallbacks.onSetExactWeight] and
+ * [StrengthLoggerCallbacks.onSetExactRepsOrSeconds] for standalone preview/test callers.
+ *
+ * @param pendingEdit Pending inline keypad edits, or `null` when nothing changed.
+ * @param callbacks [StrengthLoggerCallbacks] dispatching exact set field updates.
+ */
+private fun flushPendingInlineEditFallback(
+    pendingEdit: PendingInlineSetEdit?,
+    callbacks: StrengthLoggerCallbacks,
+) {
+    if (pendingEdit == null) return
+    pendingEdit.weightLbs?.let { exactLbs -> callbacks.onSetExactWeight(pendingEdit.setId, exactLbs) }
+    pendingEdit.repsOrSeconds?.let { exactReps ->
+        callbacks.onSetExactRepsOrSeconds(pendingEdit.setId, exactReps)
+    }
+}
+
+/**
+ * Dispatches set completion through the sequential draft-aware ViewModel callback when available,
+ * falling back to flushing exact edits before [StrengthLoggerCallbacks.onToggleSetCompleted].
+ *
+ * @param setId Primary key of the set being marked done/undone.
+ * @param pendingEdit Unapplied inline keypad edits to commit sequentially beforehand.
+ * @param callbacks [StrengthLoggerCallbacks] supplying completion and exact-edit handlers.
+ */
+private fun dispatchToggleCompletedWithPending(
+    setId: Long,
+    pendingEdit: PendingInlineSetEdit?,
+    callbacks: StrengthLoggerCallbacks,
+) {
+    val draftAware = callbacks.onToggleSetCompletedWithDraft
+    if (draftAware != null) {
+        draftAware(setId, pendingEdit)
+    } else {
+        flushPendingInlineEditFallback(pendingEdit, callbacks)
+        callbacks.onToggleSetCompleted(setId)
+    }
+}
+
+/**
+ * Dispatches 1-tap RIR selection through the sequential draft-aware ViewModel callback when
+ * available, falling back to flushing exact edits before [StrengthLoggerCallbacks.onSelectRir].
+ *
+ * @param setId Primary key of the rated set.
+ * @param rir Selected Reps-in-Reserve (`0..4`).
+ * @param pendingEdit Unapplied inline keypad edits to commit sequentially beforehand.
+ * @param callbacks [StrengthLoggerCallbacks] supplying RIR and exact-edit handlers.
+ */
+private fun dispatchSelectRirWithPending(
+    setId: Long,
+    rir: Int,
+    pendingEdit: PendingInlineSetEdit?,
+    callbacks: StrengthLoggerCallbacks,
+) {
+    val draftAware = callbacks.onSelectRirWithDraft
+    if (draftAware != null) {
+        draftAware(setId, rir, pendingEdit)
+    } else {
+        flushPendingInlineEditFallback(pendingEdit, callbacks)
+        callbacks.onSelectRir(setId, rir)
+    }
+}
+
+/**
+ * Dispatches `+ Add Set` through the sequential draft-aware ViewModel callback when available,
+ * falling back to flushing exact edits before [StrengthLoggerCallbacks.onAddSet].
+ *
+ * @param exerciseOrder 0-based exercise block index receiving the new set.
+ * @param pendingEdit Unapplied inline keypad edits to commit sequentially beforehand.
+ * @param callbacks [StrengthLoggerCallbacks] supplying add-set and exact-edit handlers.
+ */
+private fun dispatchAddSetWithPending(
+    exerciseOrder: Int,
+    pendingEdit: PendingInlineSetEdit?,
+    callbacks: StrengthLoggerCallbacks,
+) {
+    val draftAware = callbacks.onAddSetWithDraft
+    if (draftAware != null) {
+        draftAware(exerciseOrder, pendingEdit)
+    } else {
+        flushPendingInlineEditFallback(pendingEdit, callbacks)
+        callbacks.onAddSet(exerciseOrder)
     }
 }
 
@@ -1272,10 +1495,16 @@ internal fun isBodyweightExerciseId(exerciseId: String): Boolean {
  * @param hideZeroWeight `true` when `0 lb` should collapse into a `"Bodyweight"` + `"+ Load"` chip.
  * @param isAssisted `true` when the exercise uses counterweight assistance (`"lb assist"`).
  * @param isInlineEditorOpen `true` when the direct keypad & `±2.5 lb` micro-load editor is expanded.
+ * @param weightDraft Current text draft inside the open inline weight field.
+ * @param repsDraft Current text draft inside the open inline reps/seconds field.
+ * @param onWeightDraftChange Callback updating [weightDraft] when typed.
+ * @param onRepsDraftChange Callback updating [repsDraft] when typed.
  * @param onRevealLoad Callback revealing weight controls for a bodyweight set.
  * @param onToggleInlineEditor Callback toggling the direct keypad editor for this set.
- * @param onCloseInlineEditor Callback closing the direct keypad editor after applying.
- * @param callbacks [StrengthLoggerCallbacks] dispatching set interactions.
+ * @param onApplyInlineEditor Callback committing pending edits and closing the direct keypad editor.
+ * @param onToggleSetCompleted Callback flushing open inline drafts and toggling completion.
+ * @param onSelectRir Callback flushing open inline drafts and assigning/completing RIR.
+ * @param callbacks [StrengthLoggerCallbacks] dispatching remaining set interactions.
  */
 @Composable
 private fun StrengthSetRow(
@@ -1284,9 +1513,15 @@ private fun StrengthSetRow(
     hideZeroWeight: Boolean,
     isAssisted: Boolean,
     isInlineEditorOpen: Boolean,
+    weightDraft: String,
+    repsDraft: String,
+    onWeightDraftChange: (String) -> Unit,
+    onRepsDraftChange: (String) -> Unit,
     onRevealLoad: () -> Unit,
     onToggleInlineEditor: () -> Unit,
-    onCloseInlineEditor: () -> Unit,
+    onApplyInlineEditor: () -> Unit,
+    onToggleSetCompleted: (Long) -> Unit,
+    onSelectRir: (Long, Int) -> Unit,
     callbacks: StrengthLoggerCallbacks,
 ) {
     Column(
@@ -1295,7 +1530,12 @@ private fun StrengthSetRow(
             .padding(horizontal = SetStripHorizontalPadding, vertical = SetStripVerticalPadding),
         verticalArrangement = Arrangement.spacedBy(SetRowSpacing),
     ) {
-        SetHeaderAndCompletionRow(set = set, canRemoveSet = canRemoveSet, callbacks = callbacks)
+        SetHeaderAndCompletionRow(
+            set = set,
+            canRemoveSet = canRemoveSet,
+            onToggleSetCompleted = onToggleSetCompleted,
+            callbacks = callbacks,
+        )
         SetLoadAndRepsStepperRow(
             set = set,
             hideZeroWeight = hideZeroWeight,
@@ -1309,10 +1549,12 @@ private fun StrengthSetRow(
             InlineExactSetEditorRow(
                 set = set,
                 hideZeroWeight = hideZeroWeight,
+                weightDraft = weightDraft,
+                repsDraft = repsDraft,
+                onWeightDraftChange = onWeightDraftChange,
+                onRepsDraftChange = onRepsDraftChange,
                 onAdjustWeight = callbacks.onAdjustWeight,
-                onSetExactWeight = callbacks.onSetExactWeight,
-                onSetExactRepsOrSeconds = callbacks.onSetExactRepsOrSeconds,
-                onClose = onCloseInlineEditor,
+                onApply = onApplyInlineEditor,
             )
         }
         if (!set.isTimedSet && set.setType != SetType.WARMUP) {
@@ -1321,7 +1563,7 @@ private fun StrengthSetRow(
                 selectedRir = set.rir,
                 targetRir = set.targetRir,
                 isCompleted = set.isCompleted,
-                onSelectRir = callbacks.onSelectRir,
+                onSelectRir = onSelectRir,
             )
         }
     }
@@ -1333,12 +1575,14 @@ private fun StrengthSetRow(
  *
  * @param set [LoggedStrengthSet] rendered on this row.
  * @param canRemoveSet Whether `"remove_set_${set.setId}"` should be shown.
- * @param callbacks [StrengthLoggerCallbacks] dispatching set-type, completion, and remove events.
+ * @param onToggleSetCompleted Callback flushing open inline drafts and toggling set completion.
+ * @param callbacks [StrengthLoggerCallbacks] dispatching set-type and remove events.
  */
 @Composable
 private fun SetHeaderAndCompletionRow(
     set: LoggedStrengthSet,
     canRemoveSet: Boolean,
+    onToggleSetCompleted: (Long) -> Unit,
     callbacks: StrengthLoggerCallbacks,
 ) {
     Row(
@@ -1359,7 +1603,7 @@ private fun SetHeaderAndCompletionRow(
                 }
             }
         }
-        SetCompletionAndRemoveButtons(set, canRemoveSet, callbacks.onToggleSetCompleted, callbacks.onRemoveSet)
+        SetCompletionAndRemoveButtons(set, canRemoveSet, onToggleSetCompleted, callbacks.onRemoveSet)
     }
 }
 
@@ -1601,30 +1845,24 @@ private fun CompactMetricStepper(
  *
  * @param set Current [LoggedStrengthSet] being edited.
  * @param hideZeroWeight `true` when external load controls are hidden for a bodyweight movement.
+ * @param weightDraft Current text draft inside the weight input field.
+ * @param repsDraft Current text draft inside the reps/seconds input field.
+ * @param onWeightDraftChange Callback updating [weightDraft] when typed.
+ * @param onRepsDraftChange Callback updating [repsDraft] when typed.
  * @param onAdjustWeight Callback adjusting load by `±2.5 lb`.
- * @param onSetExactWeight Callback committing typed decimal weight in pounds.
- * @param onSetExactRepsOrSeconds Callback committing typed integer reps or seconds.
- * @param onClose Callback closing the inline editor after applying edits.
+ * @param onApply Callback committing pending edits and closing the inline editor.
  */
 @Composable
 private fun InlineExactSetEditorRow(
     set: LoggedStrengthSet,
     hideZeroWeight: Boolean,
+    weightDraft: String,
+    repsDraft: String,
+    onWeightDraftChange: (String) -> Unit,
+    onRepsDraftChange: (String) -> Unit,
     onAdjustWeight: (Long, Double) -> Unit,
-    onSetExactWeight: (Long, Double) -> Unit,
-    onSetExactRepsOrSeconds: (Long, Int) -> Unit,
-    onClose: () -> Unit,
+    onApply: () -> Unit,
 ) {
-    var weightDraft by remember(set.setId) { mutableStateOf(StrengthMetrics.formatWeightLabel(set.weightLbs)) }
-    var repsDraft by remember(set.setId) { mutableStateOf(set.repsOrSeconds.toString()) }
-
-    LaunchedEffect(set.weightLbs) {
-        weightDraft = StrengthMetrics.formatWeightLabel(set.weightLbs)
-    }
-    LaunchedEffect(set.repsOrSeconds) {
-        repsDraft = set.repsOrSeconds.toString()
-    }
-
     Surface(
         shape = RoundedCornerShape(NestedCornerRadius),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1635,7 +1873,7 @@ private fun InlineExactSetEditorRow(
                 if (!hideZeroWeight) {
                     OutlinedTextField(
                         value = weightDraft,
-                        onValueChange = { weightDraft = it },
+                        onValueChange = onWeightDraftChange,
                         label = { Text("Weight (lb)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -1644,7 +1882,7 @@ private fun InlineExactSetEditorRow(
                 }
                 OutlinedTextField(
                     value = repsDraft,
-                    onValueChange = { repsDraft = it },
+                    onValueChange = onRepsDraftChange,
                     label = { Text(if (set.isTimedSet) "Seconds" else "Reps") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -1668,21 +1906,7 @@ private fun InlineExactSetEditorRow(
                 }
                 Spacer(modifier = Modifier.weight(FLEX_WEIGHT))
                 Button(
-                    onClick = {
-                        if (!hideZeroWeight) {
-                            weightDraft.trim().toDoubleOrNull()?.let { exactLbs ->
-                                if (exactLbs != set.weightLbs) {
-                                    onSetExactWeight(set.setId, exactLbs)
-                                }
-                            }
-                        }
-                        repsDraft.trim().toIntOrNull()?.let { exactReps ->
-                            if (exactReps != set.repsOrSeconds) {
-                                onSetExactRepsOrSeconds(set.setId, exactReps)
-                            }
-                        }
-                        onClose()
-                    },
+                    onClick = onApply,
                     modifier = Modifier.defaultMinSize(minHeight = TouchTargetMinSize).testTag("apply_exact_set_${set.setId}"),
                 ) { Text(text = "Apply", maxLines = SINGLE_LINE) }
             }
