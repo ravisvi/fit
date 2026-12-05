@@ -352,6 +352,7 @@ private fun buildStrengthLoggerCallbacks(vm: StrengthViewModel?): StrengthLogger
         onSwapExercise = vm::swapExercise,
         onCreateAndSwapCustomExercise = vm::createAndSwapCustomExercise,
         onAddExercise = vm::addExercise,
+        onCreateAndAddCustomExercise = vm::createAndAddCustomExercise,
         onUpdateNotes = vm::updateNotes,
         onStartQuickTimer = vm::startQuickTimer,
         onAddTimerSeconds = vm::addTimerSeconds,
