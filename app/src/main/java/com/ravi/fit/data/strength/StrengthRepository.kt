@@ -583,9 +583,12 @@ class OfflineFirstStrengthRepository(
         setId: Long,
         rir: Int,
     ): Boolean {
-        strengthDao.getSetById(setId) ?: return false
+        val existing = strengthDao.getSetById(setId) ?: return false
         val clampedRir = rir.coerceIn(StrengthMetrics.MIN_RIR, StrengthMetrics.MAX_RIR)
         strengthDao.completeSetWithRir(setId, clampedRir, clockMillis())
+        if (!existing.isCompleted) {
+            propagateWeightToSubsequentSets(setId)
+        }
         return true
     }
 
@@ -594,8 +597,13 @@ class OfflineFirstStrengthRepository(
      *
      * @param setId Target set primary key.
      */
-    override suspend fun completeSetIfPending(setId: Long): Boolean =
-        strengthDao.markSetCompletedIfPending(setId, clockMillis()) > EMPTY_COUNT
+    override suspend fun completeSetIfPending(setId: Long): Boolean {
+        val transitioned = strengthDao.markSetCompletedIfPending(setId, clockMillis()) > EMPTY_COUNT
+        if (transitioned) {
+            propagateWeightToSubsequentSets(setId)
+        }
+        return transitioned
+    }
 
     /**
      * Increments or decrements `weightLbs` on [setId] by [deltaLbs], clamped to `>= 0.0`.
@@ -710,12 +718,16 @@ class OfflineFirstStrengthRepository(
                 rir = nextRir,
             ),
         )
+        if (nextCompleted) {
+            propagateWeightToSubsequentSets(setId)
+        }
         return nextCompleted
     }
 
     /**
-     * Clones the last set in [exerciseOrder] of [sessionId] as an uncompleted `WORKING` set and
-     * flags `hasStructuralChanges = true`.
+     * Clones the last set in [exerciseOrder] of [sessionId] as an uncompleted `WORKING` set,
+     * falling back to the latest non-zero weight in the exercise group when the trailing set is `0 lb`,
+     * and flags `hasStructuralChanges = true`.
      *
      * @param sessionId Active workout session identifier.
      * @param exerciseOrder 0-based order of the exercise block.
@@ -725,9 +737,11 @@ class OfflineFirstStrengthRepository(
         exerciseOrder: Int,
     ) {
         val session = strengthDao.getSessionById(sessionId) ?: return
-        val groupSets = strengthDao.getSetsForSession(sessionId)
-            .filter { set -> set.exerciseOrder == exerciseOrder }
-        val lastSet = groupSets.lastOrNull() ?: return
+        val sortedGroupSets = sortSessionSets(
+            strengthDao.getSetsForSession(sessionId).filter { set -> set.exerciseOrder == exerciseOrder },
+        )
+        val lastSet = sortedGroupSets.lastOrNull() ?: return
+        val inheritedWeightLbs = resolveAddedSetWeightLbs(sortedGroupSets, lastSet)
         val targetRir = if (lastSet.isTimedSet) {
             null
         } else {
@@ -737,6 +751,7 @@ class OfflineFirstStrengthRepository(
             setId = AUTO_GENERATE_SET_ID,
             setNumber = lastSet.setNumber + SET_NUMBER_STEP,
             setType = SetType.WORKING.name,
+            weightLbs = inheritedWeightLbs,
             rir = null,
             isCompleted = false,
             completedAtEpochMillis = null,
@@ -812,7 +827,11 @@ class OfflineFirstStrengthRepository(
             .filter { set -> set.exerciseOrder == exerciseOrder }
         if (groupSets.isEmpty()) return
         if (groupSets.all { set -> set.exerciseId == newExercise.exerciseId }) return
-        val updatedSets = groupSets.map { set -> applyExerciseSwapToSet(set, session, newExercise) }
+        val ghostSet = strengthDao.getLatestGhostSetForExercise(newExercise.exerciseId, sessionId)
+        val fallbackWeightLbs = resolveSwapFallbackWeightLbs(newExercise, ghostSet)
+        val updatedSets = groupSets.map { set ->
+            applyExerciseSwapToSet(set, session, newExercise, fallbackWeightLbs, ghostSet)
+        }
         strengthDao.insertSets(updatedSets)
         markStructuralChange(session)
     }
@@ -1253,31 +1272,128 @@ class OfflineFirstStrengthRepository(
     }
 
     /**
-     * Applies [newExercise] metadata to [set], cleanly converting `isTimedSet`, `repsOrSeconds`,
-     * and `targetRir` whenever `set.isTimedSet != newExercise.isTimedDefault`.
+     * Propagates a newly completed set's non-zero `weightLbs` to subsequent uncompleted sets in the
+     * same exercise block whenever a downstream set starts at `0.0 lb` or shares the same `setType`,
+     * preserving intentional `WARMUP -> TOP -> WORKING` back-off steps and already-completed rows.
+     *
+     * @param completedSetId Primary key of the set that just transitioned to completed.
+     */
+    private suspend fun propagateWeightToSubsequentSets(completedSetId: Long) {
+        val completedSet = strengthDao.getSetById(completedSetId) ?: return
+        if (!completedSet.isCompleted || completedSet.weightLbs <= MIN_WEIGHT_LBS) return
+        val groupSets = sortSessionSets(strengthDao.getSetsForSession(completedSet.sessionId))
+            .filter { set -> set.exerciseOrder == completedSet.exerciseOrder }
+        val updatedDownstream = groupSets.mapNotNull { candidate ->
+            val shouldPrefill = candidate.setNumber > completedSet.setNumber &&
+                !candidate.isCompleted &&
+                candidate.weightLbs != completedSet.weightLbs &&
+                (candidate.weightLbs <= MIN_WEIGHT_LBS || candidate.setType == completedSet.setType)
+            if (shouldPrefill) {
+                candidate.copy(weightLbs = completedSet.weightLbs)
+            } else {
+                null
+            }
+        }
+        if (updatedDownstream.isNotEmpty()) {
+            strengthDao.insertSets(updatedDownstream)
+        }
+    }
+
+    /**
+     * Resolves the external load in pounds for a newly appended set in [sortedGroupSets], falling
+     * back to the latest completed or non-zero set when [lastSet] still sits at `0.0 lb`.
+     *
+     * @param sortedGroupSets Ordered sets belonging to the target exercise block.
+     * @param lastSet Final set currently present in [sortedGroupSets].
+     */
+    private fun resolveAddedSetWeightLbs(
+        sortedGroupSets: List<SessionSetEntity>,
+        lastSet: SessionSetEntity,
+    ): Double {
+        if (lastSet.weightLbs > MIN_WEIGHT_LBS) return lastSet.weightLbs
+        val latestCompletedNonZero = sortedGroupSets
+            .lastOrNull { set -> set.isCompleted && set.weightLbs > MIN_WEIGHT_LBS }
+            ?.weightLbs
+        return latestCompletedNonZero
+            ?: sortedGroupSets.lastOrNull { set -> set.weightLbs > MIN_WEIGHT_LBS }?.weightLbs
+            ?: MIN_WEIGHT_LBS
+    }
+
+    /**
+     * Resolves starting load for uncompleted sets of [newExercise] after a mid-workout swap,
+     * preferring prior completed [ghostSet] weight, then seeded template slot defaults, then `0.0`.
+     *
+     * @param newExercise Selected replacement [ExerciseDefinition].
+     * @param ghostSet Optional prior completed non-warmup set for [newExercise].
+     */
+    private fun resolveSwapFallbackWeightLbs(
+        newExercise: ExerciseDefinition,
+        ghostSet: SessionSetEntity?,
+    ): Double {
+        val ghostWeight = ghostSet?.weightLbs?.coerceAtLeast(MIN_WEIGHT_LBS)
+        if (ghostWeight != null) return ghostWeight
+        val seedSlotWeight = StrengthSeedCatalog.defaultTemplates()
+            .asSequence()
+            .flatMap { template -> template.slots.asSequence() }
+            .firstOrNull { slot -> slot.exerciseId == newExercise.exerciseId }
+            ?.defaultWeightLbs
+            ?.coerceAtLeast(MIN_WEIGHT_LBS)
+        return seedSlotWeight ?: MIN_WEIGHT_LBS
+    }
+
+    /**
+     * Resolves target seconds or repetitions when a swap changes `isTimedSet`.
+     *
+     * @param targetTimed `true` when the replacement exercise tracks seconds instead of reps.
+     * @param session Parent [WorkoutSessionEntity] providing circuit work interval fallback.
+     * @param ghostSet Optional prior completed non-warmup set for the replacement exercise.
+     */
+    private fun resolveSwappedCount(
+        targetTimed: Boolean,
+        session: WorkoutSessionEntity,
+        ghostSet: SessionSetEntity?,
+    ): Int = if (targetTimed) {
+        session.workSeconds.takeIf { seconds -> seconds > ZERO_SECONDS }
+            ?: ghostSet?.takeIf { set -> set.isTimedSet }?.repsOrSeconds
+            ?: DEFAULT_TIMED_HOLD_SECONDS
+    } else {
+        ghostSet?.takeIf { set -> !set.isTimedSet }?.repsOrSeconds ?: DEFAULT_SWAPPED_REPS
+    }
+
+    /**
+     * Applies [newExercise] metadata to [set], prefilling uncompleted sets from [fallbackWeightLbs]
+     * and converting `isTimedSet`, `repsOrSeconds`, and `targetRir` when timed mode changes.
      *
      * @param set Existing [SessionSetEntity] row in the swapped group.
      * @param session Parent [WorkoutSessionEntity] supplying circuit work interval fallback.
      * @param newExercise Selected replacement [ExerciseDefinition].
+     * @param fallbackWeightLbs Resolved starting weight in pounds for uncompleted swapped sets.
+     * @param ghostSet Optional prior completed non-warmup set for [newExercise].
      */
     private fun applyExerciseSwapToSet(
         set: SessionSetEntity,
         session: WorkoutSessionEntity,
         newExercise: ExerciseDefinition,
+        fallbackWeightLbs: Double,
+        ghostSet: SessionSetEntity?,
     ): SessionSetEntity {
-        val targetTimed = newExercise.isTimedDefault
-        if (set.isTimedSet == targetTimed) {
+        if (set.isCompleted) {
             return set.copy(
                 exerciseId = newExercise.exerciseId,
                 exerciseName = newExercise.name,
                 movementPattern = newExercise.movementPattern.name,
             )
         }
-        val nextRepsOrSeconds = if (targetTimed) {
-            session.workSeconds.takeIf { seconds -> seconds > ZERO_SECONDS } ?: DEFAULT_TIMED_HOLD_SECONDS
-        } else {
-            DEFAULT_SWAPPED_REPS
+        val targetTimed = newExercise.isTimedDefault
+        if (set.isTimedSet == targetTimed) {
+            return set.copy(
+                exerciseId = newExercise.exerciseId,
+                exerciseName = newExercise.name,
+                movementPattern = newExercise.movementPattern.name,
+                weightLbs = fallbackWeightLbs,
+            )
         }
+        val nextRepsOrSeconds = resolveSwappedCount(targetTimed, session, ghostSet)
         val isWarmup = SetType.fromStoredName(set.setType) == SetType.WARMUP
         val nextRir = if (targetTimed || isWarmup) null else set.rir
         val nextTargetRir = if (targetTimed || isWarmup) null else (set.targetRir ?: StrengthMetrics.DEFAULT_WORKING_RIR)
@@ -1285,6 +1401,7 @@ class OfflineFirstStrengthRepository(
             exerciseId = newExercise.exerciseId,
             exerciseName = newExercise.name,
             movementPattern = newExercise.movementPattern.name,
+            weightLbs = fallbackWeightLbs,
             repsOrSeconds = nextRepsOrSeconds,
             isTimedSet = targetTimed,
             rir = nextRir,

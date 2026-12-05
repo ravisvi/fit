@@ -75,6 +75,21 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
+ * Unapplied exact weight or repetition edits captured from an open `InlineExactSetEditorRow`
+ * so `Done`, 1-tap `RIR`, and `+ Add Set` commit them sequentially before mutating completion
+ * or cloning sets in Room.
+ *
+ * @property setId Primary key of the set row whose inline editor holds unapplied edits.
+ * @property weightLbs Pending exact external load in pounds, or `null` when unchanged.
+ * @property repsOrSeconds Pending exact repetitions or seconds, or `null` when unchanged.
+ */
+data class PendingInlineSetEdit(
+    val setId: Long,
+    val weightLbs: Double? = null,
+    val repsOrSeconds: Int? = null,
+)
+
+/**
  * Presentation state holder coordinating the Phase 5–8 Strength & Timed-Circuit Logger,
  * Program & Template Studio, haptics-only rest/circuit countdown timers, continuity & layoff
  * tailoring, 1-tap RIR completion, and Strength AI Coach selection.
@@ -599,14 +614,20 @@ class StrengthViewModel(
     }
 
     /**
-     * Records or updates Reps-in-Reserve (`0..4`) on [setId].
+     * Records or updates Reps-in-Reserve (`0..4`) on [setId], flushing any open inline keypad
+     * [pendingEdit] sequentially before completion/propagation runs in Room.
      * When [setId] is currently uncompleted in the live session, completes the set atomically in
      * 1 tap and starts the haptics-only rest timer.
      *
      * @param setId Target set primary key.
      * @param rir Selected RIR integer (`0..4`).
+     * @param pendingEdit Optional unapplied inline keypad edits to commit before rating RIR.
      */
-    fun selectRir(setId: Long, rir: Int) {
+    fun selectRir(
+        setId: Long,
+        rir: Int,
+        pendingEdit: PendingInlineSetEdit? = null,
+    ) {
         val activeSession = uiState.value.activeSession
         val targetSet = activeSession
             ?.exerciseGroups
@@ -615,6 +636,7 @@ class StrengthViewModel(
             ?.firstOrNull { set -> set.setId == setId }
         val isUncompletedInSession = targetSet != null && !targetSet.isCompleted
         viewModelScope.launch {
+            applyPendingInlineEdit(pendingEdit)
             if (isUncompletedInSession) {
                 val completed = repository.completeSetWithRir(setId, rir)
                 val currentSession = uiState.value.activeSession ?: activeSession
@@ -638,13 +660,19 @@ class StrengthViewModel(
     }
 
     /**
-     * Toggles [setId]'s completion state and automatically starts the rest timer on straight-set
-     * workouts when checked off.
+     * Toggles [setId]'s completion state—flushing any open inline keypad [pendingEdit]
+     * sequentially first—and automatically starts the rest timer on straight-set workouts when
+     * checked off.
      *
      * @param setId Target set primary key.
+     * @param pendingEdit Optional unapplied inline keypad edits to commit before toggling completion.
      */
-    fun toggleSetCompleted(setId: Long) {
+    fun toggleSetCompleted(
+        setId: Long,
+        pendingEdit: PendingInlineSetEdit? = null,
+    ) {
         viewModelScope.launch {
+            applyPendingInlineEdit(pendingEdit)
             val markedDone = repository.toggleSetCompleted(setId)
             val activeSession = uiState.value.activeSession
             val restSec = activeSession?.restSeconds ?: DEFAULT_REST_SECONDS
@@ -655,13 +683,36 @@ class StrengthViewModel(
     }
 
     /**
-     * Appends `+1 Set` to [exerciseOrder] inside the active workout session.
+     * Appends `+1 Set` to [exerciseOrder] inside the active workout session, flushing any open
+     * inline keypad [pendingEdit] sequentially before cloning the trailing set.
      *
      * @param exerciseOrder 0-based order of the exercise block.
+     * @param pendingEdit Optional unapplied inline keypad edits to commit before adding a set.
      */
-    fun addSet(exerciseOrder: Int) {
+    fun addSet(
+        exerciseOrder: Int,
+        pendingEdit: PendingInlineSetEdit? = null,
+    ) {
         val sessionId = uiState.value.activeSession?.sessionId ?: return
-        viewModelScope.launch { repository.addSetToExercise(sessionId, exerciseOrder) }
+        viewModelScope.launch {
+            applyPendingInlineEdit(pendingEdit)
+            repository.addSetToExercise(sessionId, exerciseOrder)
+        }
+    }
+
+    /**
+     * Commits pending inline weight/rep overrides sequentially inside the caller's coroutine.
+     *
+     * @param pendingEdit Optional [PendingInlineSetEdit] captured from an open inline keypad.
+     */
+    private suspend fun applyPendingInlineEdit(pendingEdit: PendingInlineSetEdit?) {
+        if (pendingEdit == null) return
+        pendingEdit.weightLbs?.let { exactLbs ->
+            repository.setExactWeight(pendingEdit.setId, exactLbs)
+        }
+        pendingEdit.repsOrSeconds?.let { exactReps ->
+            repository.setExactRepsOrSeconds(pendingEdit.setId, exactReps)
+        }
     }
 
     /**
