@@ -1094,6 +1094,7 @@ class Phase8PaletteCoachAndTailorUiTest {
                         hapticCueEmitter = HapticCueEmitter {},
                         tickDelayMillis = MANUAL_TICK_DISABLED,
                         coachRepository = coachRepo,
+                        clockMillis = { clockHolder.nowMillis },
                     )
                 }
             },
