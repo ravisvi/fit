@@ -6,17 +6,21 @@ import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -33,12 +37,20 @@ import com.ravi.fit.data.health.HealthConnectGateway
 import com.ravi.fit.data.health.HealthConnectManager
 import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.local.FitDatabase
+import com.ravi.fit.data.local.RunAnnotationDao
+import com.ravi.fit.data.local.RunAnnotationEntity
+import com.ravi.fit.data.runs.HealthConnectRunSource
+import com.ravi.fit.data.runs.OfflineFirstRunRepository
 import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.SettingsRepository
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.strength.HealthConnectStrengthGateway
 import com.ravi.fit.data.strength.OfflineFirstStrengthRepository
 import com.ravi.fit.data.strength.StrengthSeedCatalog
+import com.ravi.fit.domain.aerobic.CadenceSamplePoint
+import com.ravi.fit.domain.aerobic.HeartRateSamplePoint
+import com.ravi.fit.domain.aerobic.RawRunRecord
+import com.ravi.fit.domain.aerobic.SpeedSamplePoint
 import com.ravi.fit.domain.coach.ApiKeySource
 import com.ravi.fit.domain.coach.ApiKeyVaultStatus
 import com.ravi.fit.domain.feedback.DiagnosticRedactor
@@ -48,16 +60,19 @@ import com.ravi.fit.domain.feedback.FeedbackCategory
 import com.ravi.fit.domain.feedback.FeedbackDraft
 import com.ravi.fit.domain.feedback.FeedbackSubmitResult
 import com.ravi.fit.ui.navigation.FitApp
+import com.ravi.fit.ui.runs.RunsViewModel
 import com.ravi.fit.ui.settings.SettingsViewModel
 import com.ravi.fit.ui.strength.StrengthViewModel
 import com.ravi.fit.ui.theme.FitTheme
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.time.ZoneOffset
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
@@ -73,6 +88,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Unit and Robolectric Compose UI test suite for Issue #19: diagnostic secret redaction, ring
@@ -81,7 +97,8 @@ import org.robolectric.annotation.Config
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class FeedbackReporterTest {
 
     /** Compose UI rule exercising `FitApp` + `ActiveStrengthScreen` + `FeedbackSheet`. */
@@ -362,8 +379,9 @@ class FeedbackReporterTest {
         strengthViewModel.startQuickTimer(label = "Rest Timer", durationSeconds = 90)
         awaitCondition { strengthViewModel.uiState.value.restTimer.isRunning }
 
-        // Open FeedbackSheet from ActiveStrengthScreen.
-        composeRule.onNodeWithTag("global_feedback_trigger").performScrollTo().performClick()
+        // Open sticky FeedbackSheet from ActiveStrengthScreen without scrolling.
+        composeRule.onAllNodesWithTag("global_feedback_trigger").assertCountEquals(1)
+        composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("feedback_sheet").assertIsDisplayed()
 
         // Enter notes, inspect redacted diagnostics, check opt-in screenshot default OFF, then share bundle.
@@ -384,6 +402,208 @@ class FeedbackReporterTest {
         assertEquals(firstSetId, strengthViewModel.uiState.value.activeSession?.exerciseGroups?.first()?.sets?.first()?.setId)
         assertTrue(strengthViewModel.uiState.value.restTimer.isRunning)
         assertEquals(90, strengthViewModel.uiState.value.restTimer.remainingSeconds)
+    }
+
+    /**
+     * Regression test for Issue #45: verifies scrolling to the bottom of `RunDetailScreen`
+     * (`run_detail/{sessionId}`) keeps both `run_detail_back_button` and `global_feedback_trigger`
+     * pinned and visible, and captures an opt-in screenshot of the scrolled lower screen.
+     */
+    @Test
+    fun runDetailScreen_scrolledToBottom_keepsFeedbackAndBackButtonsStickyAndCapturesScreenshot() {
+        val settingsRepo = FakeSettingsRepo()
+        val settingsViewModel = ViewModelProvider(
+            viewModelStore,
+            SettingsViewModel.factory(
+                settingsRepository = settingsRepo,
+                healthConnectManager = HealthConnectManager(StubHcGateway),
+                gitHubTokenVault = InMemoryTokenVault(null),
+            ),
+        )[SettingsViewModel::class.java]
+        val runId = "sticky-run-1"
+        val runRepository = OfflineFirstRunRepository(
+            runSource = FakeRunSource(listOf(buildSeededLongRun(runId))),
+            annotationDao = InMemoryAnnotationDao(),
+            clockMillis = { INITIAL_CLOCK_MILLIS },
+        )
+        val runsViewModel = ViewModelProvider(
+            viewModelStore,
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = RunsViewModel(
+                    runRepository = runRepository,
+                    settingsRepository = settingsRepo,
+                    clockMillis = { INITIAL_CLOCK_MILLIS },
+                    zoneId = ZoneOffset.UTC,
+                ) as T
+            },
+        )[RunsViewModel::class.java]
+        runsViewModel.syncRuns()
+
+        var sharedBundleText: String? = null
+        var sharedScreenshotPng: ByteArray? = null
+        composeRule.setContent {
+            FitTheme(darkTheme = true) {
+                FitApp(
+                    viewModel = settingsViewModel,
+                    onRequestHealthPermissions = {},
+                    runsViewModel = runsViewModel,
+                    onShareFeedbackBundle = { text, png ->
+                        sharedBundleText = text
+                        sharedScreenshotPng = png
+                    },
+                )
+            }
+        }
+
+        awaitCondition { runsViewModel.uiState.value.analyzedRuns.isNotEmpty() }
+        composeRule.onNodeWithTag("nav_runs").performClick()
+        composeRule.onNodeWithTag("run_card_$runId").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_scroll_column").assertIsDisplayed()
+
+        // Scroll all the way to the bottom notes card and verify sticky header actions stay visible.
+        composeRule.onNodeWithTag("save_run_notes_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("run_detail_scroll_column").performTouchInput { swipeUp() }
+        composeRule.onNodeWithTag("run_detail_back_button").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("global_feedback_trigger").assertCountEquals(1)
+        composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed().performClick()
+
+        composeRule.onNodeWithTag("feedback_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("feedback_notes_input").performTextInput("Lower splits capture check")
+        composeRule.onNodeWithTag("feedback_include_screenshot_switch").performScrollTo().performClick()
+        composeRule.onNodeWithTag("feedback_include_screenshot_switch").assertIsOn()
+        composeRule.onNodeWithTag("feedback_share_fallback_button").performScrollTo().performClick()
+
+        assertTrue(sharedBundleText?.contains("run_detail/{sessionId}") == true)
+        assertTrue(sharedBundleText?.contains("Lower splits capture check") == true)
+        assertTrue((sharedScreenshotPng?.size ?: 0) > 0)
+    }
+
+    /**
+     * Regression test for Issue #45: verifies `TemplateStudioScreen` and timed-circuit
+     * `ActiveStrengthScreen` (`GuidedCircuitPlayerCard`) each expose a single sticky
+     * `global_feedback_trigger` outside their scroll containers even when scrolled to the bottom.
+     */
+    @Test
+    fun templateStudioAndTimedCircuit_scrolledToBottom_keepSingleFeedbackTriggerSticky() {
+        val repository = OfflineFirstStrengthRepository(
+            strengthDao = database.strengthDao(),
+            healthConnectGateway = StubStrengthGateway,
+        )
+        val settingsViewModel = ViewModelProvider(
+            viewModelStore,
+            SettingsViewModel.factory(
+                settingsRepository = FakeSettingsRepo(),
+                healthConnectManager = HealthConnectManager(StubHcGateway),
+                gitHubTokenVault = InMemoryTokenVault(null),
+            ),
+        )[SettingsViewModel::class.java]
+        val strengthViewModel = ViewModelProvider(
+            viewModelStore,
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = StrengthViewModel(
+                    repository = repository,
+                    tickDelayMillis = 0L,
+                ) as T
+            },
+        )[StrengthViewModel::class.java]
+
+        composeRule.setContent {
+            FitTheme(darkTheme = false) {
+                FitApp(
+                    viewModel = settingsViewModel,
+                    onRequestHealthPermissions = {},
+                    strengthViewModel = strengthViewModel,
+                )
+            }
+        }
+
+        awaitCondition { strengthViewModel.uiState.value.templates.isNotEmpty() }
+        composeRule.onNodeWithTag("nav_strength").performClick()
+
+        // 1. TemplateStudioScreen: scroll to bottom button and open sticky feedback trigger.
+        composeRule.onNodeWithTag("open_new_template_studio_button").performClick()
+        composeRule.onNodeWithTag("template_studio_screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("studio_open_picker_button").performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodesWithTag("global_feedback_trigger").assertCountEquals(1)
+        composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("feedback_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("feedback_dismiss_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("feedback_sheet").assertDoesNotExist()
+        composeRule.onNodeWithTag("studio_back_button").performClick()
+
+        // 2. ActiveStrengthScreen (GuidedCircuitPlayerCard): scroll to bottom notes and open sticky trigger.
+        composeRule.onNodeWithTag("start_template_${StrengthSeedCatalog.TEMPLATE_HOME_CIRCUIT}")
+            .performScrollTo()
+            .performClick()
+        awaitCondition { strengthViewModel.uiState.value.activeSession != null }
+        composeRule.onNodeWithTag("guided_circuit_player_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("strength_session_notes_input").performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodesWithTag("global_feedback_trigger").assertCountEquals(1)
+        composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("feedback_sheet").assertIsDisplayed()
+    }
+
+    /**
+     * Builds a deterministic 40-minute multi-kilometer [RawRunRecord] for sticky Run Detail tests.
+     *
+     * @param sessionId Stable session identifier.
+     */
+    private fun buildSeededLongRun(sessionId: String): RawRunRecord {
+        val durationMinutes = 40
+        val startEpochMillis = INITIAL_CLOCK_MILLIS - 7_200_000L
+        val endEpochMillis = startEpochMillis + durationMinutes * 60_000L
+        val hrSamples = (0 until durationMinutes).map { minute ->
+            HeartRateSamplePoint(
+                timestampEpochMillis = startEpochMillis + minute * 60_000L,
+                bpm = 134 + (minute % 3),
+            )
+        }
+        val speedSamples = (0 until durationMinutes).map { minute ->
+            SpeedSamplePoint(
+                timestampEpochMillis = startEpochMillis + minute * 60_000L,
+                metersPerSecond = 2.1,
+            )
+        }
+        val cadenceSamples = (0 until durationMinutes).map { minute ->
+            CadenceSamplePoint(
+                timestampEpochMillis = startEpochMillis + minute * 60_000L,
+                stepsPerMinute = 168.0,
+            )
+        }
+        return RawRunRecord(
+            sessionId = sessionId,
+            title = "Morning Zone 2 Build",
+            startTimeEpochMillis = startEpochMillis,
+            endTimeEpochMillis = endEpochMillis,
+            distanceMeters = 5_040.0,
+            heartRateSamples = hrSamples,
+            speedSamples = speedSamples,
+            dataOriginPackage = "com.fitbit.FitbitMobile",
+            cadenceSamples = cadenceSamples,
+            elevationGainMeters = 42.0,
+        )
+    }
+
+    private class FakeRunSource(
+        private val runs: List<RawRunRecord>,
+    ) : HealthConnectRunSource {
+        override suspend fun readRuns(
+            startTimeMillis: Long,
+            endTimeMillis: Long,
+        ): List<RawRunRecord> = runs.filter { run ->
+            run.startTimeEpochMillis in startTimeMillis..endTimeMillis
+        }
+    }
+
+    private class InMemoryAnnotationDao : RunAnnotationDao {
+        private val mapFlow = MutableStateFlow<Map<String, RunAnnotationEntity>>(emptyMap())
+        override fun observeAllAnnotations(): Flow<List<RunAnnotationEntity>> = mapFlow.map { it.values.toList() }
+        override suspend fun getAnnotation(sessionId: String): RunAnnotationEntity? = mapFlow.value[sessionId]
+        override suspend fun upsertAnnotation(entity: RunAnnotationEntity) {
+            mapFlow.value = mapFlow.value + (entity.sessionId to entity)
+        }
     }
 
     /**

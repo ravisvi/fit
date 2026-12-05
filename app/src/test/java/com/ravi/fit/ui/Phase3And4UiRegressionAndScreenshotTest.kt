@@ -193,7 +193,7 @@ class Phase3And4UiRegressionAndScreenshotTest {
         composeRule.onNodeWithTag("coach_chip_1").performScrollTo().performClick()
         composeRule.onNodeWithTag("coach_error_banner").performScrollTo().assertIsDisplayed()
 
-        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_back_button").performClick()
         composeRule.onNodeWithTag("today_latest_run_card").performScrollTo().performClick()
         composeRule.onNodeWithTag("workout_coach_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("coach_error_banner").assertDoesNotExist()
@@ -556,7 +556,7 @@ class Phase3And4UiRegressionAndScreenshotTest {
      * @param fixture Active [Phase3And4UiFixture] exposing [SettingsViewModel] and [InMemoryApiKeyVault].
      */
     private fun configureApiKeyAndModelInSettingsAndCapture(fixture: Phase3And4UiFixture) {
-        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_back_button").performClick()
         composeRule.onNodeWithTag("nav_settings").performClick()
         composeRule.onNodeWithTag("nav_settings").assertIsSelected()
 
@@ -606,7 +606,7 @@ class Phase3And4UiRegressionAndScreenshotTest {
      * @param fixture Active [Phase3And4UiFixture] tracking total Gemini transport calls.
      */
     private fun navigateToStrengthVerifyRirChipsAndCaptureDark(fixture: Phase3And4UiFixture) {
-        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_back_button").performClick()
         composeRule.onNodeWithTag("nav_strength").performClick()
         composeRule.onNodeWithTag("nav_strength").assertIsSelected()
 

@@ -594,8 +594,8 @@ class SimplyFitGoldenScreenshotTest {
     }
 
     /**
-     * Returns `true` when [node] lies completely inside the vertical viewport (not clipped by a
-     * scroll container boundary).
+     * Returns `true` when [node] lies completely inside the vertical viewport and inside every
+     * scrollable ancestor's clip bounds (not partially scrolled off a scroll container boundary).
      *
      * @param node Candidate [SemanticsNode] inspected for unclipped bounds.
      */
@@ -603,7 +603,23 @@ class SimplyFitGoldenScreenshotTest {
         val view = hostView ?: return false
         if (!isVisibleInViewport(node)) return false
         val b = node.boundsInRoot
-        return b.top > VIEWPORT_EDGE_MARGIN_PX && b.bottom < view.height.toFloat() - VIEWPORT_EDGE_MARGIN_PX
+        if (b.top <= VIEWPORT_EDGE_MARGIN_PX || b.bottom >= view.height.toFloat() - VIEWPORT_EDGE_MARGIN_PX) {
+            return false
+        }
+        var ancestor = node.parent
+        while (ancestor != null) {
+            val isVerticalScroller = ancestor.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+            if (isVerticalScroller) {
+                val sb = ancestor.boundsInRoot
+                if (b.top <= sb.top + VIEWPORT_EDGE_MARGIN_PX ||
+                    b.bottom >= sb.bottom - VIEWPORT_EDGE_MARGIN_PX
+                ) {
+                    return false
+                }
+            }
+            ancestor = ancestor.parent
+        }
+        return true
     }
 
     /**

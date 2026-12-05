@@ -182,6 +182,7 @@ data class TemplateStudioCallbacks(
  * @param draft Active [TemplateStudioDraft] state rendered in the editor.
  * @param availableExercises Movement-Pattern Exercise Library entries available to add.
  * @param callbacks [TemplateStudioCallbacks] dispatching draft, navigation, and library mutations.
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param modifier Optional [Modifier] applied to the full-screen root container.
  */
 @Composable
@@ -195,7 +196,10 @@ fun TemplateStudioScreen(
     var showExercisePicker by rememberSaveable(draft.editingTemplateId) { mutableStateOf(false) }
 
     Column(
-        modifier = modifier.fillMaxSize().testTag("template_studio_screen"),
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding()
+            .testTag("template_studio_screen"),
     ) {
         StudioStickyTopHeader(
             isEditing = draft.editingTemplateId != null,
@@ -208,9 +212,11 @@ fun TemplateStudioScreen(
             draft = draft,
             callbacks = callbacks,
             onOpenPicker = { showExercisePicker = true },
-            onOpenFeedback = onOpenFeedback,
             modifier = Modifier.weight(FULL_WEIGHT).fillMaxWidth(),
         )
+        if (onOpenFeedback != null) {
+            StickyFeedbackFooterBar(onOpenFeedback = onOpenFeedback)
+        }
     }
 
     if (showExercisePicker) {
@@ -281,12 +287,11 @@ private fun StudioStickyTopHeader(
 }
 
 /**
- * Vertically scrollable editor body inside [TemplateStudioScreen] with IME padding so inputs stay visible.
+ * Vertically scrollable editor body inside [TemplateStudioScreen] so inputs stay reachable.
  *
  * @param draft Active [TemplateStudioDraft] snapshot.
  * @param callbacks [TemplateStudioCallbacks] handling field, timer, and slot edits.
  * @param onOpenPicker Callback opening [ExercisePickerSheet].
- * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param modifier [Modifier] sizing the scrollable column inside the parent layout.
  */
 @Composable
@@ -294,13 +299,11 @@ private fun StudioScrollableBody(
     draft: TemplateStudioDraft,
     callbacks: TemplateStudioCallbacks,
     onOpenPicker: () -> Unit,
-    onOpenFeedback: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
-            .imePadding()
             .padding(ScreenPadding),
         verticalArrangement = Arrangement.spacedBy(StudioSectionSpacing),
     ) {
@@ -316,17 +319,6 @@ private fun StudioScrollableBody(
                 .testTag("studio_open_picker_button"),
         ) {
             Text(text = "+ Add Exercise")
-        }
-        if (onOpenFeedback != null) {
-            TextButton(
-                onClick = onOpenFeedback,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = TouchTargetMinSize)
-                    .testTag("global_feedback_trigger"),
-            ) {
-                Text(text = "Report Bug / Send Feedback")
-            }
         }
     }
 }

@@ -262,7 +262,7 @@ class Phase8PaletteCoachAndTailorUiTest {
         composeRule.onNodeWithText("Active on Today ✓").assertDoesNotExist()
         capturePixelScreenshot(SHOT_COACH_STRUCTURED_DARK)
 
-        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_back_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("nav_strength").performClick()
         composeRule.onNodeWithTag("customize_template_${StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT}")
@@ -717,7 +717,7 @@ class Phase8PaletteCoachAndTailorUiTest {
         composeRule.onNodeWithText("Note saved ✓").performScrollTo().assertIsDisplayed()
         awaitCondition { fixture.coachViewModel.uiState.value.activeBodyNote != null }
 
-        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_back_button").performClick()
         composeRule.onNodeWithTag("nav_today").performClick()
         composeRule.onNodeWithTag("today_run_cue_menu_button").performClick()
         composeRule.onNodeWithText("Dismiss cue").performClick()

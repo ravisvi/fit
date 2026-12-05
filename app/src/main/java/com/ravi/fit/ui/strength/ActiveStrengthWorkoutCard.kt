@@ -299,7 +299,6 @@ data class StrengthLoggerCallbacks(
  * @param circuitPlayer Current [CircuitPlayerState] driving [GuidedCircuitPlayerCard] on circuits.
  * @param showInlineRestBanner Whether to render [ActiveRestTimerBanner] inline inside this card.
  * @param gymExperienceMode Active [GymExperienceMode] controlling beginner vs. advanced swap scope.
- * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  */
 @Composable
 fun ActiveStrengthWorkoutCard(
@@ -312,7 +311,6 @@ fun ActiveStrengthWorkoutCard(
     circuitPlayer: CircuitPlayerState = CircuitPlayerState(),
     showInlineRestBanner: Boolean = true,
     gymExperienceMode: GymExperienceMode = GymExperienceMode.BEGINNER,
-    onOpenFeedback: (() -> Unit)? = null,
 ) {
     var openSwapOrder by rememberSaveable(session.sessionId) { mutableStateOf(NO_SWAP_EXERCISE_OPEN) }
     var showAddPicker by rememberSaveable(session.sessionId) { mutableStateOf(false) }
@@ -347,7 +345,6 @@ fun ActiveStrengthWorkoutCard(
                 onDismissAddPicker = { showAddPicker = false },
                 showFinishTemplatePrompt = showFinishTemplatePrompt,
                 onRequestDiscard = { showDiscardConfirm = true },
-                onOpenFeedback = onOpenFeedback,
                 callbacks = callbacks,
             )
         }
@@ -2062,7 +2059,6 @@ private fun ActiveSessionBottomControls(
     onDismissAddPicker: () -> Unit,
     showFinishTemplatePrompt: Boolean,
     onRequestDiscard: () -> Unit,
-    onOpenFeedback: (() -> Unit)?,
     callbacks: StrengthLoggerCallbacks,
 ) {
     var notesDraft by rememberSaveable(sessionId) { mutableStateOf(notes) }
@@ -2104,17 +2100,6 @@ private fun ActiveSessionBottomControls(
             onRequestFinish = callbacks.onRequestFinish,
             onRequestDiscard = onRequestDiscard,
         )
-        if (onOpenFeedback != null) {
-            TextButton(
-                onClick = onOpenFeedback,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = TouchTargetMinSize)
-                    .testTag("global_feedback_trigger"),
-            ) {
-                Text(text = "Report Bug / Send Feedback")
-            }
-        }
     }
 }
 
