@@ -98,6 +98,40 @@ class CoachPromptBuilderTest {
     }
 
     /**
+     * Verifies Run, Strength, and Tailoring prompts explicitly forbid root JSON arrays (`[...]`)
+     * and instruct using the conversational `replyMarkdown` object for casual/targeted Turn 1 questions.
+     */
+    @Test
+    fun systemAndTailoringPrompts_forbidJsonArraysAndClarifyConversationalTurn1Schema() {
+        val runInstruction = CoachPromptBuilder.buildSystemInstruction(createSampleRunCoachContext())
+        val strengthContext = StrengthCoachContext(
+            sessionId = "strength-bench-1",
+            templateTitle = "Heavy Benchpress Based",
+            durationSeconds = SAMPLE_STRENGTH_DURATION_SEC,
+            exercises = emptyList(),
+        )
+        val strengthInstruction = CoachPromptBuilder.buildSystemInstruction(strengthContext)
+        val template = com.ravi.fit.data.strength.StrengthSeedCatalog.defaultTemplates().first()
+        val baselinePlan = com.ravi.fit.domain.strength.StrengthContinuityEngine.buildTailoredPlan(
+            template = template,
+            completedSessions = emptyList(),
+        )
+        val tailoringPrompt = CoachPromptBuilder.buildStrengthTailoringPrompt(
+            template = template,
+            baselinePlan = baselinePlan,
+        )
+
+        listOf(runInstruction, strengthInstruction).forEach { instruction ->
+            assertTrue(instruction.contains("single root JSON object {...}"))
+            assertTrue(instruction.contains("never a JSON array [...]"))
+            assertTrue(instruction.contains("even on the first turn"))
+            assertTrue(instruction.contains("\"replyMarkdown\""))
+        }
+        assertTrue(tailoringPrompt.contains("single root JSON object {...}"))
+        assertTrue(tailoringPrompt.contains("never a JSON array [...]"))
+    }
+
+    /**
      * Builds a realistic [RunCoachContext] mirroring Run #1 (late-run walking to stay in Zone 2).
      */
     private fun createSampleRunCoachContext(): RunCoachContext {
