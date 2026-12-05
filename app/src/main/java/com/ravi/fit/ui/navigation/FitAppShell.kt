@@ -1424,6 +1424,9 @@ private fun TodayDestination(
         onDismissRunCue = coachCallbacks.onDismissRunCue,
         activeWorkoutTitle = strengthState.activeSession?.title,
         onResumeActiveWorkout = { navigateToActiveWorkout(navController) },
+        analyzedRuns = runsUiState.analyzedRuns,
+        completedStrengthSessions = strengthState.completedSessions,
+        clockMillis = clockMillis,
     )
 }
 
