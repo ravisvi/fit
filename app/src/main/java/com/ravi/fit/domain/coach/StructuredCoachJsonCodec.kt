@@ -21,11 +21,41 @@ object StructuredCoachJsonCodec {
     private const val MIN_POSITIVE_INT: Int = 1
     private const val WARMUP_RATIO: Double = 0.70
     private const val ASSISTED_WARMUP_OFFSET_LBS: Double = 15.0
+    private const val INITIAL_SEARCH_INDEX: Int = 0
+    private const val SINGLE_ITEM_COUNT: Int = 1
+    private val FOLLOW_UP_TEXT_KEYS: List<String> = listOf(
+        "replyMarkdown",
+        "reply",
+        "message",
+        "response",
+        "answer",
+        "text",
+        "summary",
+    )
+    private val FOLLOW_UP_DELTA_KEYS: Set<String> = setOf(
+        "proposedRunFocus",
+        "proposedStrengthSwap",
+        "bodyNote",
+        "crossModalBodyNote",
+    )
+    private val GENERIC_WRAPPER_KEYS: Set<String> = setOf(
+        "content",
+        "output",
+        "body",
+        "value",
+        "data",
+        "result",
+    )
+    private val FENCED_CODE_BLOCK_REGEX: Regex = Regex("""```(?:[a-zA-Z0-9_-]+)?\s*\n([\s\S]*?)```""")
+    private val TRAILING_COMMA_REGEX: Regex = Regex(""",\s*([}\]])""")
+    private val CAMEL_CASE_BOUNDARY_REGEX: Regex = Regex("""([a-z0-9])([A-Z])""")
+    private val KEY_SEPARATOR_REGEX: Regex = Regex("""[_-]+""")
+    private val WHITESPACE_REGEX: Regex = Regex("""\s+""")
 
     /**
      * Parses a raw Gemini [rawContent] reply into either [ParsedCoachTurn.Debrief] or
-     * [ParsedCoachTurn.FollowUp], stripping optional code fences and falling back cleanly to
-     * plain markdown when the text is non-JSON.
+     * [ParsedCoachTurn.FollowUp], unwrapping root JSON arrays (`[{...}]`), fenced/preamble JSON,
+     * alternate conversational keys, and unexpected JSON shapes cleanly so raw JSON never leaks.
      *
      * @param rawContent Raw assistant reply text from Gemini or legacy plain-text Room storage.
      * @param sourceSessionId Fallback workout session ID when omitted inside nested cue JSON.
@@ -40,16 +70,19 @@ object StructuredCoachJsonCodec {
         templateId: String = "",
         nowEpochMillis: Long = System.currentTimeMillis(),
     ): ParsedCoachTurn {
-        val cleaned = stripCodeFences(rawContent)
-        val json = tryParseJsonObject(cleaned)
+        val parsedJson = parseJsonPayload(rawContent)
             ?: return ParsedCoachTurn.FollowUp(CoachFollowUpEnvelope(replyMarkdown = rawContent.trim()))
-        if (isDebriefJson(json)) {
-            val debrief = decodeDebriefFromJson(json, sourceSessionId, sourceLabel, templateId, nowEpochMillis)
-            if (debrief != null) return ParsedCoachTurn.Debrief(debrief)
+        val rootObject = unwrapRootJsonObject(parsedJson)
+        if (rootObject != null) {
+            if (isDebriefJson(rootObject)) {
+                decodeDebriefFromJson(rootObject, sourceSessionId, sourceLabel, templateId, nowEpochMillis)
+                    ?.let { debrief -> return ParsedCoachTurn.Debrief(debrief) }
+            }
+            decodeFollowUpFromJson(rootObject, sourceSessionId, sourceLabel, templateId, nowEpochMillis)
+                ?.let { followUp -> return ParsedCoachTurn.FollowUp(followUp) }
         }
-        val followUp = decodeFollowUpFromJson(json, sourceSessionId, sourceLabel, templateId, nowEpochMillis)
-        if (followUp != null) return ParsedCoachTurn.FollowUp(followUp)
-        return ParsedCoachTurn.FollowUp(CoachFollowUpEnvelope(replyMarkdown = rawContent.trim()))
+        val readableFallback = formatJsonValueAsMarkdown(parsedJson).ifBlank { rawContent.trim() }
+        return ParsedCoachTurn.FollowUp(CoachFollowUpEnvelope(replyMarkdown = readableFallback))
     }
 
     /**
@@ -163,9 +196,10 @@ object StructuredCoachJsonCodec {
         lastSessionId: String,
         dateKey: String,
     ): TailoredVariantsBundle? {
-        val json = tryParseJsonObject(stripCodeFences(rawReply)) ?: return null
+        val parsed = parseJsonPayload(rawReply) ?: return null
+        val json = unwrapRootJsonObject(parsed, preferredKey = "variants") ?: return null
         val variantsObj = json.optJSONObject("variants") ?: return null
-        val sharedRationale = json.optString("rationale", "").trim()
+        val sharedRationale = optNonNullString(json, "rationale")
         val refinedMap = LinkedHashMap<String, TailoredWorkoutPlan>()
         baselineVariants.forEach { (variantKey, baselinePlan) ->
             val overrideObj = variantsObj.optJSONObject(variantKey)
@@ -292,10 +326,10 @@ object StructuredCoachJsonCodec {
         overrideObj: JSONObject,
         fallbackRationale: String,
     ): TailoredWorkoutPlan {
-        val rationale = overrideObj.optString("rationale", "").trim().ifEmpty {
+        val rationale = optNonNullString(overrideObj, "rationale").ifEmpty {
             fallbackRationale.ifEmpty { baseline.rationale }
         }
-        val focusBadge = overrideObj.optString("focusBadge", "").trim().ifEmpty { baseline.focusBadge }
+        val focusBadge = optNonNullString(overrideObj, "focusBadge").ifEmpty { baseline.focusBadge }
         val updatedCircuit = refineCircuitSpec(
             baselineSpec = baseline.circuitSpec,
             baselineDiffs = baseline.exerciseDiffs,
@@ -558,16 +592,150 @@ object StructuredCoachJsonCodec {
     }
 
     /**
-     * Strips ```json or ``` markdown code fences surrounding an LLM JSON response.
+     * Parses [rawContent] into a [JSONObject] or [JSONArray], stripping code fences, optional
+     * preamble/postamble prose, and trailing commas while avoiding false positives on inline
+     * bracketed numbers inside ordinary prose.
      *
      * @param rawContent Raw model output text.
      */
-    private fun stripCodeFences(rawContent: String): String {
+    private fun parseJsonPayload(rawContent: String): Any? {
         val trimmed = rawContent.trim()
-        if (!trimmed.startsWith("```")) return trimmed
-        val firstNewline = trimmed.indexOf('\n')
-        val withoutOpenFence = if (firstNewline >= 0) trimmed.substring(firstNewline + 1) else trimmed.removePrefix("```")
-        return withoutOpenFence.removeSuffix("```").trim()
+        if (trimmed.isEmpty()) return null
+        val fencedContent = extractCodeBlockContent(trimmed)
+        if (fencedContent != null) {
+            return tryParseDirectJsonValue(fencedContent, allowPrimitiveArray = true)
+                ?: extractEmbeddedJsonValue(fencedContent)
+        }
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            return tryParseDirectJsonValue(trimmed, allowPrimitiveArray = true)
+        }
+        return extractEmbeddedJsonValue(trimmed)
+    }
+
+    /**
+     * Strips leading/trailing markdown code fences or extracts the first fenced block whose body
+     * begins with `{` or `[`.
+     *
+     * @param trimmed Trimmed raw model output text.
+     */
+    private fun extractCodeBlockContent(trimmed: String): String? {
+        if (trimmed.startsWith("```")) {
+            val firstNewline = trimmed.indexOf('\n')
+            val withoutOpen = if (firstNewline >= 0) trimmed.substring(firstNewline + 1) else trimmed.removePrefix("```")
+            val closeIdx = withoutOpen.lastIndexOf("```")
+            val body = if (closeIdx >= 0) withoutOpen.substring(0, closeIdx) else withoutOpen
+            return body.trim()
+        }
+        val match = FENCED_CODE_BLOCK_REGEX.findAll(trimmed)
+            .map { it.groupValues[1].trim() }
+            .firstOrNull { block -> block.startsWith("{") || block.startsWith("[") }
+        return match
+    }
+
+    /**
+     * Scans [text] for the first balanced JSON object `{...}` or object-containing JSON array
+     * `[{...}]`, skipping non-JSON bracketed text such as `[see note]` or `[126, 144]`.
+     *
+     * @param text Candidate response text that may contain preamble or trailing notes.
+     */
+    private fun extractEmbeddedJsonValue(text: String): Any? {
+        var cursor = INITIAL_SEARCH_INDEX
+        while (cursor < text.length) {
+            val nextStart = findNextJsonStart(text, cursor) ?: return null
+            val slice = extractBalancedJsonSlice(text, nextStart)
+            if (slice != null) {
+                val parsed = tryParseDirectJsonValue(slice, allowPrimitiveArray = false)
+                if (parsed != null) return parsed
+            }
+            cursor = nextStart + SINGLE_ITEM_COUNT
+        }
+        return null
+    }
+
+    /**
+     * Returns the index of the next `{` or `[` at or after [fromIndex], or `null` if none exists.
+     *
+     * @param text Input string to scan.
+     * @param fromIndex Inclusive start index for the scan.
+     */
+    private fun findNextJsonStart(
+        text: String,
+        fromIndex: Int,
+    ): Int? {
+        for (i in fromIndex until text.length) {
+            if (text[i] == '{' || text[i] == '[') return i
+        }
+        return null
+    }
+
+    /**
+     * Extracts a balanced `{...}` or `[...]` slice starting at [startIndex], respecting string
+     * literals and backslash escapes.
+     *
+     * @param text Input string containing candidate JSON.
+     * @param startIndex Index of the opening `{` or `[` character.
+     */
+    private fun extractBalancedJsonSlice(
+        text: String,
+        startIndex: Int,
+    ): String? {
+        val openChar = text[startIndex]
+        val closeChar = if (openChar == '{') '}' else ']'
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in startIndex until text.length) {
+            val ch = text[i]
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\' && inString) {
+                escaped = true
+            } else if (ch == '"') {
+                inString = !inString
+            } else if (!inString && ch == openChar) {
+                depth++
+            } else if (!inString && ch == closeChar) {
+                depth--
+                if (depth == 0) return text.substring(startIndex, i + 1)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Attempts to parse [candidate] directly (or after stripping trailing commas) into a
+     * [JSONObject] or [JSONArray].
+     *
+     * @param candidate Trimmed JSON candidate starting with `{` or `[`.
+     * @param allowPrimitiveArray When `false`, rejects [JSONArray]s without any [JSONObject] items.
+     */
+    private fun tryParseDirectJsonValue(
+        candidate: String,
+        allowPrimitiveArray: Boolean,
+    ): Any? {
+        parseRawJsonValue(candidate, allowPrimitiveArray)?.let { return it }
+        val withoutTrailingCommas = TRAILING_COMMA_REGEX.replace(candidate, "$1")
+        if (withoutTrailingCommas == candidate) return null
+        return parseRawJsonValue(withoutTrailingCommas, allowPrimitiveArray)
+    }
+
+    /**
+     * Parses [candidate] strictly using `org.json` without fallback transformations.
+     *
+     * @param candidate JSON candidate string starting with `{` or `[`.
+     * @param allowPrimitiveArray When `false`, rejects [JSONArray]s without any [JSONObject] items.
+     */
+    private fun parseRawJsonValue(
+        candidate: String,
+        allowPrimitiveArray: Boolean,
+    ): Any? {
+        if (candidate.startsWith("{")) return tryParseJsonObject(candidate)
+        if (candidate.startsWith("[")) {
+            val array = tryParseJsonArray(candidate) ?: return null
+            if (!allowPrimitiveArray && !containsJsonObject(array)) return null
+            return array
+        }
+        return null
     }
 
     /**
@@ -585,15 +753,84 @@ object StructuredCoachJsonCodec {
     }
 
     /**
-     * Returns `true` when [json] carries structured debrief sections (`whatWentWell`, `diagnosis`, or `headline`).
+     * Attempts to parse [candidate] as a [JSONArray], returning `null` if invalid JSON.
+     *
+     * @param candidate Trimmed string candidate.
+     */
+    private fun tryParseJsonArray(candidate: String): JSONArray? {
+        if (!candidate.startsWith("[")) return null
+        return try {
+            JSONArray(candidate)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Returns `true` when [array] contains at least one [JSONObject] element.
+     *
+     * @param array Parsed [JSONArray] to inspect.
+     */
+    private fun containsJsonObject(array: JSONArray): Boolean {
+        for (i in 0 until array.length()) {
+            if (array.optJSONObject(i) != null) return true
+        }
+        return false
+    }
+
+    /**
+     * Unwraps a root [JSONObject] from either a [JSONObject] or a single-object [JSONArray]
+     * wrapper (`[{...}]`).
+     *
+     * @param parsed Parsed root [JSONObject] or [JSONArray].
+     * @param preferredKey Optional key required when selecting from a multi-element [JSONArray].
+     */
+    private fun unwrapRootJsonObject(
+        parsed: Any,
+        preferredKey: String? = null,
+    ): JSONObject? {
+        if (parsed is JSONObject) return parsed
+        if (parsed !is JSONArray) return null
+        val nonEmptyObjects = ArrayList<JSONObject>()
+        for (i in 0 until parsed.length()) {
+            val item = parsed.opt(i) ?: continue
+            if (item === JSONObject.NULL) continue
+            if (item is JSONObject) {
+                if (item.length() > 0) nonEmptyObjects.add(item)
+            } else if (preferredKey == null && item.toString().isNotBlank()) {
+                return null
+            }
+        }
+        if (preferredKey != null) {
+            return nonEmptyObjects.firstOrNull { obj -> obj.has(preferredKey) }
+                ?: nonEmptyObjects.singleOrNull()
+        }
+        return nonEmptyObjects.singleOrNull()
+    }
+
+    /**
+     * Returns `true` when [json] carries structured debrief sections (`whatWentWell`, `diagnosis`,
+     * or a `headline` without explicit follow-up conversation keys).
      *
      * @param json Parsed root [JSONObject].
      */
-    private fun isDebriefJson(json: JSONObject): Boolean =
-        json.has("whatWentWell") || json.has("diagnosis") || json.has("headline")
+    private fun isDebriefJson(json: JSONObject): Boolean {
+        if (readStringListFromField(json, "whatWentWell").isNotEmpty()) return true
+        if (readStringListFromField(json, "diagnosis").isNotEmpty()) return true
+        val hasConversationKey = FOLLOW_UP_TEXT_KEYS.any { key ->
+            key != "summary" && optNonNullReadableValue(json, key).isNotEmpty()
+        }
+        return optNonNullString(json, "headline").isNotEmpty() && !hasConversationKey
+    }
 
     /**
      * Decodes a [StructuredCoachDebrief] from [json], returning `null` if all core fields are empty.
+     *
+     * @param json Parsed debrief [JSONObject].
+     * @param sourceSessionId Fallback workout session ID when omitted inside nested cue JSON.
+     * @param sourceLabel Fallback provenance label when omitted inside nested run cue JSON.
+     * @param templateId Fallback template ID when omitted inside nested strength cue JSON.
+     * @param nowEpochMillis Reference UTC epoch timestamp in milliseconds.
      */
     private fun decodeDebriefFromJson(
         json: JSONObject,
@@ -602,9 +839,9 @@ object StructuredCoachJsonCodec {
         templateId: String,
         nowEpochMillis: Long,
     ): StructuredCoachDebrief? {
-        val headline = json.optString("headline", "").trim()
-        val whatWentWell = readStringList(json.optJSONArray("whatWentWell"))
-        val diagnosis = readStringList(json.optJSONArray("diagnosis"))
+        val headline = optNonNullString(json, "headline")
+        val whatWentWell = readStringListFromField(json, "whatWentWell")
+        val diagnosis = readStringListFromField(json, "diagnosis")
         if (headline.isEmpty() && whatWentWell.isEmpty() && diagnosis.isEmpty()) return null
         val runFocus = json.optJSONObject("nextRunFocus")?.let { obj ->
             decodeNextRunFocusJson(obj, sourceSessionId, sourceLabel, nowEpochMillis)
@@ -622,7 +859,14 @@ object StructuredCoachJsonCodec {
     }
 
     /**
-     * Decodes a [CoachFollowUpEnvelope] from [json], returning `null` when `replyMarkdown` is absent.
+     * Decodes a [CoachFollowUpEnvelope] from [json], supporting `replyMarkdown` plus common
+     * conversational fallback keys and optional delta proposals.
+     *
+     * @param json Parsed follow-up [JSONObject].
+     * @param sourceSessionId Fallback workout session ID for nested run cues.
+     * @param sourceLabel Fallback provenance label for nested run cues.
+     * @param templateId Fallback template ID for nested strength swaps.
+     * @param nowEpochMillis Reference UTC epoch timestamp in milliseconds.
      */
     private fun decodeFollowUpFromJson(
         json: JSONObject,
@@ -631,8 +875,6 @@ object StructuredCoachJsonCodec {
         templateId: String,
         nowEpochMillis: Long,
     ): CoachFollowUpEnvelope? {
-        val replyMarkdown = json.optString("replyMarkdown", "").trim()
-        if (replyMarkdown.isEmpty()) return null
         val proposedRun = json.optJSONObject("proposedRunFocus")?.let { obj ->
             decodeNextRunFocusJson(obj, sourceSessionId, sourceLabel, nowEpochMillis)
         }
@@ -641,6 +883,8 @@ object StructuredCoachJsonCodec {
         }
         val bodyNoteObj = json.optJSONObject("bodyNote") ?: json.optJSONObject("crossModalBodyNote")
         val bodyNote = bodyNoteObj?.let { obj -> decodeBodyNoteJson(obj, nowEpochMillis) }
+        val hasDelta = proposedRun != null || proposedSwap != null || bodyNote != null
+        val replyMarkdown = extractFollowUpReplyText(json, hasDelta = hasDelta) ?: return null
         return CoachFollowUpEnvelope(
             replyMarkdown = replyMarkdown,
             proposedRunFocus = proposedRun,
@@ -650,7 +894,33 @@ object StructuredCoachJsonCodec {
     }
 
     /**
+     * Extracts clean readable follow-up prose from [FOLLOW_UP_TEXT_KEYS] or non-delta fields inside
+     * [json], returning `null` when no prose or delta content is present.
+     *
+     * @param json Parsed follow-up [JSONObject].
+     * @param hasDelta `true` when at least one inline delta proposal decoded successfully.
+     */
+    private fun extractFollowUpReplyText(
+        json: JSONObject,
+        hasDelta: Boolean,
+    ): String? {
+        val primaryText = FOLLOW_UP_TEXT_KEYS
+            .asSequence()
+            .map { key -> optNonNullReadableValue(json, key) }
+            .firstOrNull { value -> value.isNotEmpty() }
+        if (!primaryText.isNullOrEmpty()) return primaryText
+        val formattedRemainder = formatJsonObjectAsMarkdown(json, excludedKeys = FOLLOW_UP_DELTA_KEYS)
+        if (formattedRemainder.isNotEmpty()) return formattedRemainder
+        return if (hasDelta) "Coach update suggested:" else null
+    }
+
+    /**
      * Decodes a [NextRunFocusCue] JSON object using fallback provenance values when omitted by Gemini.
+     *
+     * @param json Nested `nextRunFocus` or `proposedRunFocus` [JSONObject].
+     * @param fallbackSessionId Fallback workout session ID.
+     * @param fallbackSourceLabel Fallback provenance badge text.
+     * @param nowEpochMillis Reference UTC epoch timestamp in milliseconds.
      */
     private fun decodeNextRunFocusJson(
         json: JSONObject,
@@ -658,12 +928,12 @@ object StructuredCoachJsonCodec {
         fallbackSourceLabel: String,
         nowEpochMillis: Long,
     ): NextRunFocusCue? {
-        val openingPace = json.optString("openingPaceChip", "").trim()
-        val durabilityGoal = json.optString("durabilityGoalChip", "").trim()
-        val summaryLine = json.optString("summaryLine", "").trim()
+        val openingPace = optNonNullString(json, "openingPaceChip")
+        val durabilityGoal = optNonNullString(json, "durabilityGoalChip")
+        val summaryLine = optNonNullString(json, "summaryLine")
         if (openingPace.isEmpty() && durabilityGoal.isEmpty() && summaryLine.isEmpty()) return null
-        val sessionId = json.optString("sourceSessionId", "").trim().ifEmpty { fallbackSessionId }
-        val sourceLabel = json.optString("sourceLabel", "").trim().ifEmpty { fallbackSourceLabel }
+        val sessionId = optNonNullString(json, "sourceSessionId").ifEmpty { fallbackSessionId }
+        val sourceLabel = optNonNullString(json, "sourceLabel").ifEmpty { fallbackSourceLabel }
         val rawCap = if (json.has("wholeRunCapBpm") && !json.isNull("wholeRunCapBpm")) {
             json.optInt("wholeRunCapBpm", -1).takeIf { it in 80..210 }
         } else {
@@ -684,6 +954,11 @@ object StructuredCoachJsonCodec {
 
     /**
      * Decodes a [NextStrengthFocusCue] JSON object using fallback IDs when omitted by Gemini.
+     *
+     * @param json Nested `nextStrengthFocus` [JSONObject].
+     * @param fallbackTemplateId Fallback normalized template slug.
+     * @param fallbackSessionId Fallback strength session ID.
+     * @param nowEpochMillis Reference UTC epoch timestamp in milliseconds.
      */
     private fun decodeNextStrengthFocusJson(
         json: JSONObject,
@@ -691,12 +966,12 @@ object StructuredCoachJsonCodec {
         fallbackSessionId: String,
         nowEpochMillis: Long,
     ): NextStrengthFocusCue? {
-        val headline = json.optString("headline", "").trim()
-        val hint = json.optString("loadAdjustmentHint", "").trim()
+        val headline = optNonNullString(json, "headline")
+        val hint = optNonNullString(json, "loadAdjustmentHint")
         if (headline.isEmpty() && hint.isEmpty()) return null
         return NextStrengthFocusCue(
-            templateId = json.optString("templateId", "").trim().ifEmpty { fallbackTemplateId },
-            sourceSessionId = json.optString("sourceSessionId", "").trim().ifEmpty { fallbackSessionId },
+            templateId = optNonNullString(json, "templateId").ifEmpty { fallbackTemplateId },
+            sourceSessionId = optNonNullString(json, "sourceSessionId").ifEmpty { fallbackSessionId },
             headline = headline.ifEmpty { "Next Lift Focus" },
             loadAdjustmentHint = hint,
             createdAtEpochMillis = json.optLong("createdAtEpochMillis", nowEpochMillis),
@@ -705,18 +980,22 @@ object StructuredCoachJsonCodec {
 
     /**
      * Decodes a [ProposedStrengthSwap] JSON object.
+     *
+     * @param json Nested `proposedStrengthSwap` [JSONObject].
+     * @param fallbackTemplateId Fallback normalized template slug.
+     * @param nowEpochMillis Reference UTC epoch timestamp in milliseconds.
      */
     private fun decodeProposedSwapJson(
         json: JSONObject,
         fallbackTemplateId: String,
         nowEpochMillis: Long,
     ): ProposedStrengthSwap? {
-        val fromId = json.optString("fromExerciseId", "").trim()
-        val toId = json.optString("toExerciseId", "").trim()
-        val reason = json.optString("reason", "").trim()
+        val fromId = optNonNullString(json, "fromExerciseId")
+        val toId = optNonNullString(json, "toExerciseId")
+        val reason = optNonNullString(json, "reason")
         if (toId.isEmpty() || reason.isEmpty()) return null
         return ProposedStrengthSwap(
-            templateId = json.optString("templateId", "").trim().ifEmpty { fallbackTemplateId },
+            templateId = optNonNullString(json, "templateId").ifEmpty { fallbackTemplateId },
             fromExerciseId = fromId,
             toExerciseId = toId,
             reason = reason,
@@ -726,12 +1005,15 @@ object StructuredCoachJsonCodec {
 
     /**
      * Decodes a [CrossModalBodyNote] JSON object, computing a 7-day expiration when omitted.
+     *
+     * @param json Nested `bodyNote` or `crossModalBodyNote` [JSONObject].
+     * @param nowEpochMillis Reference UTC epoch timestamp in milliseconds.
      */
     private fun decodeBodyNoteJson(
         json: JSONObject,
         nowEpochMillis: Long,
     ): CrossModalBodyNote? {
-        val note = json.optString("note", "").trim()
+        val note = optNonNullString(json, "note")
         if (note.isEmpty()) return null
         val delta = json.optInt("suggestedRunCapDeltaBpm", 0).coerceIn(-15, 0)
         val createdAt = json.optLong("createdAtEpochMillis", nowEpochMillis)
@@ -745,15 +1027,163 @@ object StructuredCoachJsonCodec {
     }
 
     /**
+     * Extracts trimmed non-blank strings from an optional [JSONArray] or scalar string field [key]
+     * inside [json], converting any nested JSON elements cleanly instead of raw `{...}` strings.
+     *
+     * @param json Source [JSONObject].
+     * @param key Field name expected to hold a list of takeaways or single summary string.
+     */
+    private fun readStringListFromField(
+        json: JSONObject,
+        key: String,
+    ): List<String> {
+        if (!json.has(key) || json.isNull(key)) return emptyList()
+        val array = json.optJSONArray(key)
+        if (array != null) return readStringList(array)
+        val single = optNonNullReadableValue(json, key)
+        return if (single.isNotEmpty()) listOf(single) else emptyList()
+    }
+
+    /**
      * Extracts trimmed non-blank strings from an optional [JSONArray].
+     *
+     * @param array Source [JSONArray], or `null`.
      */
     private fun readStringList(array: JSONArray?): List<String> {
         if (array == null) return emptyList()
         return buildList {
             for (index in 0 until array.length()) {
-                val item = array.optString(index, "").trim()
-                if (item.isNotEmpty()) add(item)
+                val formatted = formatJsonValueAsMarkdown(array.opt(index))
+                if (formatted.isNotEmpty()) add(formatted)
             }
         }
+    }
+
+    /**
+     * Reads a non-null scalar string for [key] in [json], returning `""` for missing, `JSONObject.NULL`,
+     * or nested container types.
+     *
+     * @param json Source [JSONObject].
+     * @param key Property name to inspect.
+     */
+    private fun optNonNullString(
+        json: JSONObject,
+        key: String,
+    ): String {
+        if (!json.has(key) || json.isNull(key)) return ""
+        val raw = json.opt(key) ?: return ""
+        return when (raw) {
+            JSONObject.NULL, is JSONObject, is JSONArray -> ""
+            else -> raw.toString().trim()
+        }
+    }
+
+    /**
+     * Reads [key] from [json] as clean readable text, formatting nested [JSONObject] or [JSONArray]
+     * values into prose/bullets instead of raw JSON syntax.
+     *
+     * @param json Source [JSONObject].
+     * @param key Property name to inspect.
+     */
+    private fun optNonNullReadableValue(
+        json: JSONObject,
+        key: String,
+    ): String {
+        if (!json.has(key) || json.isNull(key)) return ""
+        return formatJsonValueAsMarkdown(json.opt(key))
+    }
+
+    /**
+     * Formats an arbitrary parsed JSON [value] (`JSONObject`, `JSONArray`, or scalar) into clean
+     * markdown prose/bullets so raw JSON brackets or `"key":` syntax never leak into chat UI.
+     *
+     * @param value Arbitrary JSON value (`String`, [JSONObject], [JSONArray], primitive, or `null`).
+     */
+    private fun formatJsonValueAsMarkdown(value: Any?): String = when (value) {
+        null, JSONObject.NULL -> ""
+        is String -> value.trim()
+        is JSONObject -> formatJsonObjectAsMarkdown(value)
+        is JSONArray -> formatJsonArrayAsMarkdown(value)
+        else -> value.toString().trim()
+    }
+
+    /**
+     * Formats a [JSONObject] into human-readable labeled paragraphs and bullet lists while skipping
+     * [excludedKeys].
+     *
+     * @param obj Parsed [JSONObject] to format.
+     * @param excludedKeys Optional keys omitted from prose output (e.g., already-decoded delta keys).
+     */
+    private fun formatJsonObjectAsMarkdown(
+        obj: JSONObject,
+        excludedKeys: Set<String> = emptySet(),
+    ): String {
+        val sections = ArrayList<String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key in excludedKeys || obj.isNull(key)) continue
+            val formattedValue = formatJsonValueAsMarkdown(obj.opt(key))
+            if (formattedValue.isEmpty()) continue
+            sections.add(formatKeyValueSection(key, formattedValue))
+        }
+        return sections.joinToString("\n\n")
+    }
+
+    /**
+     * Formats a single non-empty JSON field [key] and its already-formatted [value] into clean prose.
+     *
+     * @param key Raw JSON property name.
+     * @param value Readable formatted value text.
+     */
+    private fun formatKeyValueSection(
+        key: String,
+        value: String,
+    ): String {
+        if (key.lowercase() in GENERIC_WRAPPER_KEYS) return value
+        val label = humanizeJsonKey(key)
+        return if (value.contains('\n')) {
+            "**$label**\n$value"
+        } else {
+            "**$label:** $value"
+        }
+    }
+
+    /**
+     * Formats a [JSONArray] into markdown bullets or separated sections when elements are objects.
+     *
+     * @param array Parsed [JSONArray] to format.
+     */
+    private fun formatJsonArrayAsMarkdown(array: JSONArray): String {
+        val items = ArrayList<String>()
+        var containsObject = false
+        for (i in 0 until array.length()) {
+            val raw = array.opt(i) ?: continue
+            if (raw === JSONObject.NULL) continue
+            if (raw is JSONObject) containsObject = true
+            val formatted = formatJsonValueAsMarkdown(raw)
+            if (formatted.isNotEmpty()) items.add(formatted)
+        }
+        if (items.isEmpty()) return ""
+        if (containsObject) return items.joinToString("\n\n")
+        if (items.size == SINGLE_ITEM_COUNT) return items.first()
+        return items.joinToString("\n") { item -> "- $item" }
+    }
+
+    /**
+     * Converts a `camelCase` or `snake_case` JSON key into a readable Title Case label.
+     *
+     * @param rawKey Raw JSON property name.
+     */
+    private fun humanizeJsonKey(rawKey: String): String {
+        val spaced = CAMEL_CASE_BOUNDARY_REGEX.replace(rawKey, "$1 $2")
+            .replace(KEY_SEPARATOR_REGEX, " ")
+            .trim()
+        if (spaced.isEmpty()) return "Note"
+        return spaced.split(WHITESPACE_REGEX)
+            .filter { word -> word.isNotEmpty() }
+            .joinToString(" ") { word ->
+                word.replaceFirstChar { ch -> ch.uppercaseChar() }
+            }
     }
 }

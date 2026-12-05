@@ -362,6 +362,64 @@ class GeminiCoachClientTest {
     }
 
     /**
+     * Verifies Issue #50: [OfflineFirstCoachRepository.sendCoachPrompt] persists `nextStrengthFocus`
+     * into `coaching_cues` even when Gemini wraps its debrief JSON inside a root `JSONArray`.
+     */
+    @Test
+    fun coachRepository_persistsNextStrengthFocusWhenDebriefIsArrayWrapped() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, FitDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val arrayWrappedDebrief = """
+                [
+                  {
+                    "headline": "Strong vertical pull progression offset by premature failure on incline press.",
+                    "whatWentWell": ["Assisted Pull-ups progressed cleanly."],
+                    "diagnosis": ["Incline Dumbbell Press hit RIR 0 early."],
+                    "nextStrengthFocus": {
+                      "headline": "Hold incline press load and aim for RIR 1–2",
+                      "loadAdjustmentHint": "Keep 50 lb DBs on incline next session."
+                    }
+                  }
+                ]
+            """.trimIndent()
+            val transport = RecordingCoachHttpTransport(
+                responseCode = HTTP_OK,
+                responseBody = buildGeminiJsonReply(arrayWrappedDebrief),
+            )
+            val repo = OfflineFirstCoachRepository(
+                coachMessageDao = db.coachMessageDao(),
+                geminiCoachClient = GeminiCoachClient(FakeApiKeyVault("test_cue_persist_key_1111"), transport),
+                clockMillis = { FIXED_CLOCK_MILLIS },
+                coachingCueDao = db.coachingCueDao(),
+            )
+            val strengthContext = com.ravi.fit.domain.coach.StrengthCoachContext(
+                sessionId = "strength-issue-50",
+                sourceTemplateId = StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH,
+                templateTitle = "Heavy Benchpress Based",
+                durationSeconds = SAMPLE_DURATION_SEC,
+                exercises = emptyList(),
+            )
+
+            val outcome = repo.sendCoachPrompt(strengthContext, "Analyze this workout", "gemini-4-hydrogen")
+            assertTrue(outcome is GeminiCoachResult.Success)
+            val persistedCue = db.coachingCueDao().getCue(
+                CoachingCueKeys.strengthFocusKey(StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH),
+            )
+            assertNotNull(persistedCue)
+            val decoded = com.ravi.fit.domain.coach.StructuredCoachJsonCodec.decodeNextStrengthFocus(
+                persistedCue!!.payloadJson,
+            )
+            assertEquals("Hold incline press load and aim for RIR 1–2", decoded?.headline)
+            assertEquals("Keep 50 lb DBs on incline next session.", decoded?.loadAdjustmentHint)
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
      * Wraps [text] inside a valid Gemini `generateContent` JSON candidate envelope.
      *
      * @param text Assistant reply text.
