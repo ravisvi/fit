@@ -3,6 +3,8 @@ package com.ravi.fit.ui.strength
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +39,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,14 +101,19 @@ private val TailorButtonVerticalPadding = 4.dp
 /** Corner radius for the collapsed `"🎯 ..."` focus pill in the sticky top bar. */
 private val FocusPillCornerRadius = 10.dp
 
-/** Extra horizontal separation between `"✨ Tailor"` and `"Finish"` to prevent mis-taps. */
-private val TailorFinishExtraSpacing = 4.dp
+/** Horizontal separation between `"✨ Tailor"` and `"Finish"` to prevent mis-taps. */
+private val TopBarActionSpacing = 12.dp
+
+/** Vertical gap between action row and full-width title/badge block in expanded top bar mode. */
+private val TopBarExpandedRowSpacing = 4.dp
 
 /** Vertical spacing between explanatory copy and buttons inside [FinishTemplateChoiceDialog]. */
 private val FinishDialogSpacing = 12.dp
 
 private const val FULL_WEIGHT = 1f
 private const val SINGLE_LINE = 1
+private const val EXPANDED_TITLE_MAX_LINES = 2
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.15f
 private const val MILLIS_PER_SECOND = 1_000L
 private const val ZERO_SECONDS = 0L
 private const val TICK_DELAY_MILLIS = 1_000L
@@ -288,7 +295,9 @@ private fun FinishTemplateChoiceDialog(
 
 /**
  * Sticky top bar outside the scroll container showing a minimize/back button, workout title,
- * live `mm:ss` elapsed badge, optional collapsed `🎯` focus pill, `"✨ Tailor"`, and `"Finish"`.
+ * live `mm:ss` elapsed badge, optional live watch HR pill, optional collapsed `🎯` focus pill,
+ * `"✨ Tailor"`, and `"Finish"`. Adapts into a two-row layout when `fontScale > 1.15f` or when both
+ * Live HR and the collapsed focus pill are active so neither title nor pills are crushed.
  *
  * @param title Active workout title.
  * @param elapsedSeconds Live elapsed duration in whole seconds.
@@ -312,76 +321,295 @@ private fun ActiveWorkoutStickyTopBar(
     onOpenTailor: () -> Unit,
     onFinish: () -> Unit,
 ) {
+    val hasLiveHeartRate = liveHeartRate.shouldShowBadge && liveHeartRate.bpm != null
+    val hasFocusChip = showCollapsedFocusBadge && focusBadge != null
+    val fontScale = LocalDensity.current.fontScale
+    val useExpandedLayout = fontScale > LARGE_FONT_SCALE_THRESHOLD || (hasLiveHeartRate && hasFocusChip)
+
     Surface(
         tonalElevation = TopBarElevation,
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth(),
     ) {
+        val containerModifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = TopBarHorizontalPadding, vertical = TopBarVerticalPadding)
+        if (useExpandedLayout) {
+            ExpandedStickyTopBarContent(
+                title = title,
+                elapsedSeconds = elapsedSeconds,
+                liveHeartRate = liveHeartRate,
+                focusBadge = focusBadge,
+                showCollapsedFocusBadge = showCollapsedFocusBadge,
+                finishButtonEnabled = finishButtonEnabled,
+                onBack = onBack,
+                onOpenTailor = onOpenTailor,
+                onFinish = onFinish,
+                modifier = containerModifier,
+            )
+        } else {
+            CompactStickyTopBarContent(
+                title = title,
+                elapsedSeconds = elapsedSeconds,
+                liveHeartRate = liveHeartRate,
+                focusBadge = focusBadge,
+                showCollapsedFocusBadge = showCollapsedFocusBadge,
+                finishButtonEnabled = finishButtonEnabled,
+                onBack = onBack,
+                onOpenTailor = onOpenTailor,
+                onFinish = onFinish,
+                modifier = containerModifier,
+            )
+        }
+    }
+}
+
+/**
+ * Single-row sticky top bar layout used at standard font scales when at most one secondary badge
+ * accompanies the elapsed timer.
+ *
+ * @param title Active workout title.
+ * @param elapsedSeconds Live elapsed duration in whole seconds.
+ * @param liveHeartRate Strength-only [LiveStrengthHeartRateState] streamed from the watch companion.
+ * @param focusBadge Optional focus badge text displayed once a set is completed.
+ * @param showCollapsedFocusBadge `true` once Set 1 is completed.
+ * @param finishButtonEnabled Whether `"Finish"` accepts taps.
+ * @param onBack Callback popping back to the Strength Hub.
+ * @param onOpenTailor Callback opening [TailorWorkoutSheet].
+ * @param onFinish Callback initiating workout completion.
+ * @param modifier [Modifier] providing width and outer bar padding.
+ */
+@Composable
+private fun CompactStickyTopBarContent(
+    title: String,
+    elapsedSeconds: Long,
+    liveHeartRate: LiveStrengthHeartRateState,
+    focusBadge: String?,
+    showCollapsedFocusBadge: Boolean,
+    finishButtonEnabled: Boolean,
+    onBack: () -> Unit,
+    onOpenTailor: () -> Unit,
+    onFinish: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(TopBarGap),
+    ) {
+        StickyTopBarBackButton(onBack = onBack)
+        Column(
+            modifier = Modifier.weight(FULL_WEIGHT),
+            verticalArrangement = Arrangement.spacedBy(ElapsedBadgeVerticalPadding),
+        ) {
+            StickyTopBarTitle(title = title, maxLines = SINGLE_LINE)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(TopBarGap),
+            ) {
+                StickyTopBarBadgeItems(
+                    elapsedSeconds = elapsedSeconds,
+                    liveHeartRate = liveHeartRate,
+                    focusBadge = focusBadge,
+                    showCollapsedFocusBadge = showCollapsedFocusBadge,
+                    focusChipModifier = Modifier.weight(FULL_WEIGHT, fill = false),
+                )
+            }
+        }
+        StickyTopBarActions(
+            finishButtonEnabled = finishButtonEnabled,
+            onOpenTailor = onOpenTailor,
+            onFinish = onFinish,
+        )
+    }
+}
+
+/**
+ * Two-row adaptive sticky top bar used at `> 1.15x` font scale or when both Live HR and the
+ * collapsed focus badge are shown simultaneously, keeping actions on Row 1 and giving the title
+ * plus wrap-friendly status pills full width on Row 2.
+ *
+ * @param title Active workout title.
+ * @param elapsedSeconds Live elapsed duration in whole seconds.
+ * @param liveHeartRate Strength-only [LiveStrengthHeartRateState] streamed from the watch companion.
+ * @param focusBadge Optional focus badge text displayed once a set is completed.
+ * @param showCollapsedFocusBadge `true` once Set 1 is completed.
+ * @param finishButtonEnabled Whether `"Finish"` accepts taps.
+ * @param onBack Callback popping back to the Strength Hub.
+ * @param onOpenTailor Callback opening [TailorWorkoutSheet].
+ * @param onFinish Callback initiating workout completion.
+ * @param modifier [Modifier] providing width and outer bar padding.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExpandedStickyTopBarContent(
+    title: String,
+    elapsedSeconds: Long,
+    liveHeartRate: LiveStrengthHeartRateState,
+    focusBadge: String?,
+    showCollapsedFocusBadge: Boolean,
+    finishButtonEnabled: Boolean,
+    onBack: () -> Unit,
+    onOpenTailor: () -> Unit,
+    onFinish: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(TopBarExpandedRowSpacing),
+    ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = TopBarHorizontalPadding, vertical = TopBarVerticalPadding),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(TopBarGap),
         ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .defaultMinSize(TouchTargetMinSize, TouchTargetMinSize)
-                    .testTag("active_workout_back_button"),
+            StickyTopBarBackButton(onBack = onBack)
+            Spacer(modifier = Modifier.weight(FULL_WEIGHT))
+            StickyTopBarActions(
+                finishButtonEnabled = finishButtonEnabled,
+                onOpenTailor = onOpenTailor,
+                onFinish = onFinish,
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = TopBarGap),
+            verticalArrangement = Arrangement.spacedBy(ElapsedBadgeVerticalPadding),
+        ) {
+            StickyTopBarTitle(title = title, maxLines = EXPANDED_TITLE_MAX_LINES)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(TopBarGap),
+                verticalArrangement = Arrangement.spacedBy(ElapsedBadgeVerticalPadding),
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Minimize workout",
+                StickyTopBarBadgeItems(
+                    elapsedSeconds = elapsedSeconds,
+                    liveHeartRate = liveHeartRate,
+                    focusBadge = focusBadge,
+                    showCollapsedFocusBadge = showCollapsedFocusBadge,
+                    itemModifier = Modifier.align(Alignment.CenterVertically),
                 )
-            }
-            Column(modifier = Modifier.weight(FULL_WEIGHT), verticalArrangement = Arrangement.spacedBy(ElapsedBadgeVerticalPadding)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = SINGLE_LINE,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(TopBarGap),
-                ) {
-                    ElapsedTimeBadge(elapsedSeconds = elapsedSeconds)
-                    if (liveHeartRate.shouldShowBadge && liveHeartRate.bpm != null) {
-                        LiveHeartRateBadge(
-                            bpm = liveHeartRate.bpm,
-                            isStale = liveHeartRate.status == LiveHeartRateStatus.STALE,
-                        )
-                    }
-                    if (showCollapsedFocusBadge && focusBadge != null) {
-                        CollapsedFocusChip(
-                            focusBadge = focusBadge,
-                            modifier = Modifier.weight(FULL_WEIGHT, fill = false),
-                        )
-                    }
-                }
-            }
-            OutlinedButton(
-                onClick = onOpenTailor,
-                contentPadding = PaddingValues(horizontal = TailorButtonHorizontalPadding, vertical = TailorButtonVerticalPadding),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = TouchTargetMinSize)
-                    .testTag("active_tailor_button"),
-            ) {
-                Text(text = "✨ Tailor", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE)
-            }
-            Spacer(modifier = Modifier.width(TailorFinishExtraSpacing))
-            Button(
-                onClick = onFinish,
-                enabled = finishButtonEnabled,
-                modifier = Modifier
-                    .defaultMinSize(minHeight = TouchTargetMinSize)
-                    .testTag("top_finish_workout_button"),
-            ) {
-                Text(text = "Finish", maxLines = SINGLE_LINE)
             }
         }
+    }
+}
+
+/**
+ * Minimize/back button preserving a `>= 48.dp` touch target in the sticky top bar.
+ *
+ * @param onBack Callback minimizing the workout back to the Strength Hub.
+ */
+@Composable
+private fun StickyTopBarBackButton(onBack: () -> Unit) {
+    IconButton(
+        onClick = onBack,
+        modifier = Modifier
+            .defaultMinSize(TouchTargetMinSize, TouchTargetMinSize)
+            .testTag("active_workout_back_button"),
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = "Minimize workout",
+        )
+    }
+}
+
+/**
+ * Workout title text shared across compact and expanded sticky top bar layouts.
+ *
+ * @param title Active workout title.
+ * @param maxLines Maximum line count allowed before ellipsis truncation.
+ */
+@Composable
+private fun StickyTopBarTitle(
+    title: String,
+    maxLines: Int,
+) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/**
+ * Shared `"✨ Tailor"` and `"Finish"` action cluster maintaining `>= 48.dp` touch height and
+ * [TopBarActionSpacing] separation to prevent accidental mis-taps.
+ *
+ * @param finishButtonEnabled Whether `"Finish"` accepts taps.
+ * @param onOpenTailor Callback opening [TailorWorkoutSheet].
+ * @param onFinish Callback initiating workout completion.
+ */
+@Composable
+private fun StickyTopBarActions(
+    finishButtonEnabled: Boolean,
+    onOpenTailor: () -> Unit,
+    onFinish: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(TopBarActionSpacing),
+    ) {
+        OutlinedButton(
+            onClick = onOpenTailor,
+            contentPadding = PaddingValues(horizontal = TailorButtonHorizontalPadding, vertical = TailorButtonVerticalPadding),
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinSize)
+                .testTag("active_tailor_button"),
+        ) {
+            Text(text = "✨ Tailor", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE)
+        }
+        Button(
+            onClick = onFinish,
+            enabled = finishButtonEnabled,
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinSize)
+                .testTag("top_finish_workout_button"),
+        ) {
+            Text(text = "Finish", maxLines = SINGLE_LINE)
+        }
+    }
+}
+
+/**
+ * Shared status pill cluster emitting [ElapsedTimeBadge], optional [LiveHeartRateBadge], and
+ * optional [CollapsedFocusChip].
+ *
+ * @param elapsedSeconds Live elapsed duration in whole seconds.
+ * @param liveHeartRate Strength-only [LiveStrengthHeartRateState] streamed from the watch companion.
+ * @param focusBadge Optional focus badge text displayed once a set is completed.
+ * @param showCollapsedFocusBadge `true` once Set 1 is completed.
+ * @param itemModifier Optional [Modifier] applied to each status pill (e.g. vertical centering in `FlowRow`).
+ * @param focusChipModifier Optional additional [Modifier] applied to [CollapsedFocusChip] (e.g. `weight`).
+ */
+@Composable
+private fun StickyTopBarBadgeItems(
+    elapsedSeconds: Long,
+    liveHeartRate: LiveStrengthHeartRateState,
+    focusBadge: String?,
+    showCollapsedFocusBadge: Boolean,
+    itemModifier: Modifier = Modifier,
+    focusChipModifier: Modifier = Modifier,
+) {
+    ElapsedTimeBadge(
+        elapsedSeconds = elapsedSeconds,
+        modifier = itemModifier,
+    )
+    if (liveHeartRate.shouldShowBadge && liveHeartRate.bpm != null) {
+        LiveHeartRateBadge(
+            bpm = liveHeartRate.bpm,
+            isStale = liveHeartRate.status == LiveHeartRateStatus.STALE,
+            modifier = itemModifier,
+        )
+    }
+    if (showCollapsedFocusBadge && focusBadge != null) {
+        CollapsedFocusChip(
+            focusBadge = focusBadge,
+            modifier = itemModifier.then(focusChipModifier),
+        )
     }
 }
 
@@ -391,11 +619,13 @@ private fun ActiveWorkoutStickyTopBar(
  *
  * @param bpm Latest valid heart rate in beats per minute from the Pixel Watch companion.
  * @param isStale `true` when the reading is older than `15s` and rendered with muted emphasis.
+ * @param modifier Optional [Modifier] applied to the badge container.
  */
 @Composable
 private fun LiveHeartRateBadge(
     bpm: Int,
     isStale: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     val semantics = FitThemeTokens.semanticColors
     val containerColor = if (isStale) {
@@ -412,7 +642,7 @@ private fun LiveHeartRateBadge(
         shape = RoundedCornerShape(ElapsedBadgeCornerRadius),
         color = containerColor,
         contentColor = contentColor,
-        modifier = Modifier.testTag("active_live_heart_rate_badge"),
+        modifier = modifier.testTag("active_live_heart_rate_badge"),
     ) {
         Text(
             text = "♥ $bpm",
@@ -466,13 +696,18 @@ private fun CollapsedFocusChip(
  * Compact `mm:ss` elapsed time pill displayed beneath the active workout title in the sticky bar.
  *
  * @param elapsedSeconds Elapsed workout seconds.
+ * @param modifier Optional [Modifier] applied to the badge container.
  */
 @Composable
-private fun ElapsedTimeBadge(elapsedSeconds: Long) {
+private fun ElapsedTimeBadge(
+    elapsedSeconds: Long,
+    modifier: Modifier = Modifier,
+) {
     Surface(
         shape = RoundedCornerShape(ElapsedBadgeCornerRadius),
         color = MaterialTheme.colorScheme.secondaryContainer,
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = modifier.testTag("active_elapsed_time_badge"),
     ) {
         Text(
             text = formatElapsedMmSs(elapsedSeconds),

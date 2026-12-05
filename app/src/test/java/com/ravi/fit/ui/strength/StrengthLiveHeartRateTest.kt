@@ -7,12 +7,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
@@ -78,6 +83,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Unit and Robolectric Compose UI test suite for Issue #24: strength-only live Pixel Watch Heart
@@ -85,7 +91,8 @@ import org.robolectric.annotation.Config
  * `HeartRateRecord` construction, and `ActiveWorkoutStickyTopBar` layout at `1.0x` and `1.3x` font scale.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class StrengthLiveHeartRateTest {
 
     /** Compose UI test rule verifying top-bar HR badge rendering and `1.3x` touch-target bounds. */
@@ -498,12 +505,38 @@ class StrengthLiveHeartRateTest {
     }
 
     /**
-     * Verifies `LiveHeartRateBadge` hides when `DISCONNECTED`, renders `"♥ 132"` when `LIVE`,
-     * and preserves `>= 48.dp` touch targets with zero overlap on `"✨ Tailor"` and `"Finish"` at
-     * both `1.0x` and `1.3x` font scale on a `411dp` Pixel viewport.
+     * Verifies `ElapsedTimeBadge`, `LiveHeartRateBadge` (`"♥ 132"`), `CollapsedFocusChip`
+     * (`"🎯 Express 30m"`), workout title, `"✨ Tailor"`, and `"Finish"` render at `1.3x` font
+     * scale on a `411dp` Pixel viewport with non-overlapping bounds, `>= 64.dp` focus chip width,
+     * zero text clipping/ellipsization, and `>= 48.dp` interactive touch heights.
      */
     @Test
     fun activeStrengthTopBar_rendersLiveHeartRateBadgeCleanlyAt130FontScale() {
+        mountTopBarWithLiveHrAndCollapsedFocus(fontScale = FONT_SCALE_130, darkTheme = true)
+        assertTopBarLiveHrAndFocusChipIntegrity()
+    }
+
+    /**
+     * Verifies `ElapsedTimeBadge`, `LiveHeartRateBadge`, and `CollapsedFocusChip` also adapt
+     * cleanly at `1.0x` font scale when both Watch HR and the collapsed focus pill are active.
+     */
+    @Test
+    fun activeStrengthTopBar_rendersLiveHeartRateAndFocusChipWithoutCrushingAt100FontScale() {
+        mountTopBarWithLiveHrAndCollapsedFocus(fontScale = FONT_SCALE_100, darkTheme = false)
+        assertTopBarLiveHrAndFocusChipIntegrity()
+    }
+
+    /**
+     * Mounts [ActiveStrengthScreen] on a `411dp x 891dp` viewport with `LiveHeartRateStatus.LIVE`
+     * (`132` BPM) and Set 1 completed (`showCollapsedFocusBadge = true`).
+     *
+     * @param fontScale Accessibility font scale applied via [LocalDensity].
+     * @param darkTheme Whether dark theme tokens are active.
+     */
+    private fun mountTopBarWithLiveHrAndCollapsedFocus(
+        fontScale: Float,
+        darkTheme: Boolean,
+    ) {
         val session = buildSampleSession()
         val viewState = StrengthHubViewState(
             activeSession = session,
@@ -516,9 +549,9 @@ class StrengthLiveHeartRateTest {
         composeRule.setContent {
             val baseDensity = LocalDensity.current
             CompositionLocalProvider(
-                LocalDensity provides Density(density = baseDensity.density, fontScale = FONT_SCALE_130),
+                LocalDensity provides Density(density = baseDensity.density, fontScale = fontScale),
             ) {
-                FitTheme(darkTheme = true) {
+                FitTheme(darkTheme = darkTheme) {
                     Box(modifier = Modifier.size(width = PIXEL_WIDTH_DP.dp, height = PIXEL_HEIGHT_DP.dp)) {
                         ActiveStrengthScreen(
                             session = session,
@@ -530,18 +563,84 @@ class StrengthLiveHeartRateTest {
                 }
             }
         }
+    }
 
+    /**
+     * Asserts title, elapsed badge, Live HR pill, collapsed focus chip, and action buttons render
+     * without overlap, text clipping, or sub-`48.dp` touch targets.
+     */
+    private fun assertTopBarLiveHrAndFocusChipIntegrity() {
+        composeRule.onNodeWithText("Heavy Benchpress Based").assertIsDisplayed()
+        composeRule.onNodeWithTag("active_elapsed_time_badge").assertIsDisplayed()
         composeRule.onNodeWithTag("active_live_heart_rate_badge").assertIsDisplayed()
         composeRule.onNodeWithText("♥ 132").assertIsDisplayed()
+        composeRule.onNodeWithTag("active_collapsed_focus_chip").assertIsDisplayed()
+        composeRule.onNodeWithText("🎯 Express 30m").assertIsDisplayed()
 
-        val hrBounds = composeRule.onNodeWithTag("active_live_heart_rate_badge").getUnclippedBoundsInRoot()
-        val tailorBounds = composeRule.onNodeWithTag("active_tailor_button").getUnclippedBoundsInRoot()
-        val finishBounds = composeRule.onNodeWithTag("top_finish_workout_button").getUnclippedBoundsInRoot()
+        val boundsByLabel = linkedMapOf(
+            "back" to composeRule.onNodeWithTag("active_workout_back_button").getUnclippedBoundsInRoot(),
+            "elapsed" to composeRule.onNodeWithTag("active_elapsed_time_badge").getUnclippedBoundsInRoot(),
+            "hr" to composeRule.onNodeWithTag("active_live_heart_rate_badge").getUnclippedBoundsInRoot(),
+            "focusChip" to composeRule.onNodeWithTag("active_collapsed_focus_chip").getUnclippedBoundsInRoot(),
+            "tailor" to composeRule.onNodeWithTag("active_tailor_button").getUnclippedBoundsInRoot(),
+            "finish" to composeRule.onNodeWithTag("top_finish_workout_button").getUnclippedBoundsInRoot(),
+        )
+        assertBoundsDoNotOverlap(boundsByLabel)
 
-        assertTrue("Expected HR badge strictly left of Tailor button", hrBounds.right <= tailorBounds.left + 1.dp)
+        val focusChipBounds = boundsByLabel.getValue("focusChip")
+        val focusChipWidth = focusChipBounds.right - focusChipBounds.left
+        assertTrue("Expected CollapsedFocusChip width >= 64.dp, got $focusChipWidth", focusChipWidth >= MIN_FOCUS_CHIP_WIDTH_DP.dp)
+        assertTextNotClippedOrEllipsized(composeRule.onNodeWithText("Heavy Benchpress Based").fetchSemanticsNode())
+        assertTextNotClippedOrEllipsized(composeRule.onNodeWithText("🎯 Express 30m", useUnmergedTree = true).fetchSemanticsNode())
+
+        val backBounds = boundsByLabel.getValue("back")
+        val tailorBounds = boundsByLabel.getValue("tailor")
+        val finishBounds = boundsByLabel.getValue("finish")
         assertTrue("Expected Tailor strictly left of Finish button", tailorBounds.right <= finishBounds.left + 1.dp)
-        assertTrue("Expected >= 48.dp Tailor touch height", (tailorBounds.bottom - tailorBounds.top) >= 47.9.dp)
-        assertTrue("Expected >= 48.dp Finish touch height", (finishBounds.bottom - finishBounds.top) >= 47.9.dp)
+        assertTrue("Expected >= 48.dp Back touch height", (backBounds.bottom - backBounds.top) >= MIN_TOUCH_TARGET_DP.dp)
+        assertTrue("Expected >= 48.dp Tailor touch height", (tailorBounds.bottom - tailorBounds.top) >= MIN_TOUCH_TARGET_DP.dp)
+        assertTrue("Expected >= 48.dp Finish touch height", (finishBounds.bottom - finishBounds.top) >= MIN_TOUCH_TARGET_DP.dp)
+    }
+
+    /**
+     * Verifies every pair of top-bar element bounds in [boundsByLabel] has zero 2D overlap.
+     *
+     * @param boundsByLabel Ordered map of semantic element labels to root [DpRect] bounds.
+     */
+    private fun assertBoundsDoNotOverlap(boundsByLabel: Map<String, DpRect>) {
+        val entries = boundsByLabel.entries.toList()
+        for (i in entries.indices) {
+            for (j in i + 1 until entries.size) {
+                val first = entries[i]
+                val second = entries[j]
+                val overlapX = minOf(first.value.right, second.value.right) - maxOf(first.value.left, second.value.left)
+                val overlapY = minOf(first.value.bottom, second.value.bottom) - maxOf(first.value.top, second.value.top)
+                assertFalse(
+                    "Unexpected overlap between '${first.key}' (${first.value}) and '${second.key}' (${second.value})",
+                    overlapX > OVERLAP_EPSILON_DP.dp && overlapY > OVERLAP_EPSILON_DP.dp,
+                )
+            }
+        }
+    }
+
+    /**
+     * Verifies [node] text renders without ellipsization or horizontal glyph clipping.
+     *
+     * @param node Target text [SemanticsNode] inspected via `GetTextLayoutResult`.
+     */
+    private fun assertTextNotClippedOrEllipsized(node: SemanticsNode) {
+        val layoutResults = mutableListOf<TextLayoutResult>()
+        val action = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)
+        assertTrue("Expected GetTextLayoutResult action on text node", action?.action?.invoke(layoutResults) == true)
+        assertTrue("Expected non-empty TextLayoutResult", layoutResults.isNotEmpty())
+        layoutResults.forEach { result ->
+            assertFalse("Expected zero ellipsized lines", (0 until result.lineCount).any(result::isLineEllipsized))
+            val lineClipped = (0 until result.lineCount).any { line ->
+                val renderedLineWidth = result.getLineRight(line) - result.getLineLeft(line)
+                renderedLineWidth - result.size.width > TEXT_CLIP_EPSILON_PX
+            }
+            assertFalse("Expected zero clipped line glyphs", lineClipped)
+        }
     }
 
     /**
@@ -850,9 +949,14 @@ class StrengthLiveHeartRateTest {
         private const val TEN_SECONDS_MILLIS: Long = 10_000L
         private const val TWENTY_SECONDS_MILLIS: Long = 20_000L
         private const val MANUAL_TICK_DISABLED: Long = 0L
+        private const val FONT_SCALE_100: Float = 1.0f
         private const val FONT_SCALE_130: Float = 1.3f
         private const val PIXEL_WIDTH_DP: Int = 411
         private const val PIXEL_HEIGHT_DP: Int = 891
+        private const val MIN_FOCUS_CHIP_WIDTH_DP: Float = 64f
+        private const val MIN_TOUCH_TARGET_DP: Float = 47.9f
+        private const val OVERLAP_EPSILON_DP: Float = 1f
+        private const val TEXT_CLIP_EPSILON_PX: Float = 2f
         private const val AWAIT_TIMEOUT_NANOS: Long = 5_000_000_000L
         private const val POLL_SLEEP_MILLIS: Long = 10L
         private const val TEARDOWN_SETTLE_MILLIS: Long = 50L
