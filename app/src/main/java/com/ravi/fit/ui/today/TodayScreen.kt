@@ -1,6 +1,7 @@
 package com.ravi.fit.ui.today
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -45,8 +47,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -64,6 +70,7 @@ import com.ravi.fit.domain.coach.NextRunFocusEngine
 import com.ravi.fit.domain.coach.PreRunBriefing
 import com.ravi.fit.domain.hybrid.HybridTodaySummary
 import com.ravi.fit.domain.hybrid.LowerBodyFatigueWarning
+import com.ravi.fit.domain.strength.CompletedStrengthWorkoutSummary
 import com.ravi.fit.domain.strength.LayoffTier
 import com.ravi.fit.domain.strength.TemplateContinuityStatus
 import com.ravi.fit.domain.strength.WorkoutTemplate
@@ -127,14 +134,35 @@ private val AdherenceRingSize = 44.dp
 /** Stroke thickness of the circular Weekly Hybrid Adherence Ring. */
 private val AdherenceRingStrokeWidth = 5.dp
 
+/** Icon size inside the inline `"Wrapped"` share pill on [WeeklyHybridTargetCard]. */
+private val WrappedShareIconSize = 12.dp
+
+/** Gap between the share icon and `"Wrapped"` text inside [WeeklyWrappedPill]. */
+private val WrappedPillSpacing = 4.dp
+
 /** Minimum accessible touch target height (`48.dp`) for primary CTA buttons. */
 private val TouchTargetMinHeight = 48.dp
+
+/** Compact horizontal padding (`16.dp`) inside Next Lift action buttons. */
+private val NextLiftButtonHorizontalPadding = 16.dp
+
+/** Compact vertical padding (`10.dp`) inside Next Lift action buttons preserving `48.dp` height. */
+private val NextLiftButtonVerticalPadding = 10.dp
+
+/** Compact gap (`6.dp`) between the dumbbell icon and primary Next Lift CTA label. */
+private val NextLiftIconSpacing = 6.dp
 
 /** Default zero workout count when no sessions are logged in the current week. */
 private const val DEFAULT_COMPLETED_WORKOUTS = 0
 
 /** Singular item count used for single-line text truncation and pluralization. */
 private const val SINGLE_LINE_LIMIT = 1
+
+/** Two-line cap for focus cues so coaching instructions remain readable without crowding the fold. */
+private const val FOCUS_LINE_MAX_LINES = 2
+
+/** Font-scale threshold above which Next Lift CTAs stack vertically to prevent label truncation. */
+private const val LARGE_FONT_SCALE_THRESHOLD = 1.15f
 
 /** Minimum adherence progress threshold above which the active ring arc is drawn. */
 private const val MIN_ADHERENCE_PROGRESS = 0f
@@ -247,6 +275,10 @@ private const val PREVIEW_RUN_DRIFT_PERCENT = 3.7
  * @param onDismissRunCue Callback invoked with `sourceSessionId` when `"Dismiss cue"` is chosen.
  * @param activeWorkoutTitle Optional title of an in-progress strength session to resume directly from Today.
  * @param onResumeActiveWorkout Callback invoked when `"Resume Workout"` is tapped while a session is active.
+ * @param analyzedRuns Deduplicated Health Connect runs powering the Weekly Wrapped snapshot sheet.
+ * @param completedStrengthSessions Completed Room strength sessions powering the Weekly Wrapped snapshot sheet.
+ * @param clockMillis Clock provider returning current UTC epoch milliseconds.
+ * @param onShareWeeklySnapshot Optional callback override for Weekly Wrapped share payloads.
  * @param modifier Optional [Modifier] applied to the pull-to-refresh root container.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -271,8 +303,13 @@ fun TodayScreen(
     onDismissRunCue: (String) -> Unit = {},
     activeWorkoutTitle: String? = null,
     onResumeActiveWorkout: () -> Unit = {},
+    analyzedRuns: List<AnalyzedRun> = emptyList(),
+    completedStrengthSessions: List<CompletedStrengthWorkoutSummary> = emptyList(),
+    clockMillis: () -> Long = System::currentTimeMillis,
+    onShareWeeklySnapshot: ((WeeklySnapshotSharePayload) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    var isWeeklySnapshotOpen by rememberSaveable { mutableStateOf(false) }
     val effectiveSummary = resolveEffectiveSummary(
         hybridSummary = hybridSummary,
         completedWorkoutsThisWeek = completedWorkoutsThisWeek,
@@ -306,6 +343,17 @@ fun TodayScreen(
             onOpenRunDetail = onOpenRunDetail,
             activeWorkoutTitle = activeWorkoutTitle,
             onResumeActiveWorkout = onResumeActiveWorkout,
+            onOpenWeeklySnapshot = { isWeeklySnapshotOpen = true },
+        )
+    }
+    if (isWeeklySnapshotOpen) {
+        WeeklySnapshotSheet(
+            runs = analyzedRuns.ifEmpty { listOfNotNull(latestRun) },
+            completedStrengthSessions = completedStrengthSessions,
+            settings = settings,
+            clockMillis = clockMillis,
+            onDismiss = { isWeeklySnapshotOpen = false },
+            onSharePayload = onShareWeeklySnapshot,
         )
     }
 }
@@ -327,6 +375,7 @@ fun TodayScreen(
  * @param onOpenRunDetail Callback invoked with `sessionId` when [latestRun] is tapped.
  * @param activeWorkoutTitle Optional title of an active in-progress strength session.
  * @param onResumeActiveWorkout Callback invoked when `"Resume Workout"` is tapped.
+ * @param onOpenWeeklySnapshot Callback opening [WeeklySnapshotSheet] from the adherence card.
  */
 @Composable
 private fun TodayContentColumn(
@@ -344,6 +393,7 @@ private fun TodayContentColumn(
     onOpenRunDetail: (String) -> Unit,
     activeWorkoutTitle: String?,
     onResumeActiveWorkout: () -> Unit,
+    onOpenWeeklySnapshot: () -> Unit,
 ) {
     var liftHeroFirst by rememberSaveable { mutableStateOf(false) }
     Column(
@@ -360,6 +410,7 @@ private fun TodayContentColumn(
         WeeklyHybridTargetCard(
             settings = settings,
             summary = effectiveSummary,
+            onOpenWeeklySnapshot = onOpenWeeklySnapshot,
         )
         TodayHeroPairSection(
             liftHeroFirst = liftHeroFirst,
@@ -523,19 +574,34 @@ private fun ActiveZoneBandPill(
 
 /**
  * Compact weekly adherence card displaying a `44.dp` Emerald `Canvas` ring, exact
- * `M / N Workouts This Week` title, Fitbit + Strength breakdown, and Emerald streak badge.
+ * `M / N Workouts This Week` title, Fitbit + Strength breakdown, Emerald streak badge, and an
+ * inline `"Wrapped"` indicator opening the shareable trainer snapshot cards.
  *
  * @param settings Current [UserSettings] supplying [UserSettings.weeklyGoalSessions].
  * @param summary Unified [HybridTodaySummary] supplying adherence, breakdown, and streak state.
+ * @param onOpenWeeklySnapshot Callback invoked when tapping the card to open [WeeklySnapshotSheet].
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WeeklyHybridTargetCard(
     settings: UserSettings,
     summary: HybridTodaySummary,
+    onOpenWeeklySnapshot: () -> Unit,
 ) {
     val safeCompleted = summary.completedWorkoutsThisWeek.coerceAtLeast(DEFAULT_COMPLETED_WORKOUTS)
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("today_share_weekly_snapshot_card")
+            .semantics {
+                onClick(label = "Share Weekly Trainer Snapshot") {
+                    onOpenWeeklySnapshot()
+                    true
+                }
+            }
+            .pointerInput(onOpenWeeklySnapshot) {
+                detectTapGestures { onOpenWeeklySnapshot() }
+            },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Row(
@@ -566,11 +632,54 @@ private fun WeeklyHybridTargetCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                WeeklyStreakBadge(
-                    consecutiveGoalWeeks = summary.consecutiveGoalWeeks,
-                    gateTargetWeeks = summary.gateTargetWeeks,
-                )
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = TextPairSpacing),
+                    horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+                    verticalArrangement = Arrangement.spacedBy(ChipSpacing),
+                ) {
+                    WeeklyStreakBadge(
+                        consecutiveGoalWeeks = summary.consecutiveGoalWeeks,
+                        gateTargetWeeks = summary.gateTargetWeeks,
+                    )
+                    WeeklyWrappedPill()
+                }
             }
+        }
+    }
+}
+
+/**
+ * Compact non-clickable Cobalt `"Wrapped"` pill paired beside [WeeklyStreakBadge] inside
+ * [WeeklyHybridTargetCard] to signal tap-to-share trainer cards without adding vertical height.
+ */
+@Composable
+private fun WeeklyWrappedPill() {
+    val semantic = FitThemeTokens.semanticColors
+    Surface(
+        shape = RoundedCornerShape(PillCornerRadius),
+        color = semantic.coachContainer,
+        contentColor = semantic.onCoachContainer,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(WrappedPillSpacing),
+            modifier = Modifier.padding(
+                horizontal = TagPillHorizontalPadding,
+                vertical = TagPillVerticalPadding,
+            ),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = null,
+                modifier = Modifier.size(WrappedShareIconSize),
+            )
+            Text(
+                text = "Wrapped",
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = SINGLE_LINE_LIMIT,
+            )
         }
     }
 }
@@ -652,9 +761,7 @@ private fun WeeklyStreakBadge(
         shape = RoundedCornerShape(PillCornerRadius),
         color = containerColor,
         contentColor = contentColor,
-        modifier = Modifier
-            .padding(top = TextPairSpacing)
-            .testTag("today_streak_badge"),
+        modifier = Modifier.testTag("today_streak_badge"),
     ) {
         Text(
             text = "Streak: $consecutiveGoalWeeks wks • Gate $consecutiveGoalWeeks/$gateTargetWeeks",
@@ -719,7 +826,7 @@ private fun TodayBeforeYouRunCard(
                     text = "Focus: ${briefing.summaryLine}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = SINGLE_LINE_LIMIT,
+                    maxLines = FOCUS_LINE_MAX_LINES,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag("today_run_coach_focus_line"),
                 )
@@ -1171,37 +1278,143 @@ private fun NextLiftTemplateBody(
             modifier = Modifier.testTag("today_next_lift_focus_line"),
         )
     }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-        verticalAlignment = Alignment.CenterVertically,
+    NextLiftActionRow(
+        templateId = template.templateId,
+        layoffTier = layoffTier,
+        onStartNextLift = onStartNextLift,
+        onCustomizeNextLift = onCustomizeNextLift,
+    )
+}
+
+/**
+ * Responsive action bar pairing the primary Next Lift start CTA with `"✨ Customize"`.
+ *
+ * Keeps both buttons side-by-side at default font scales and stacks them vertically when
+ * `LocalDensity.current.fontScale > LARGE_FONT_SCALE_THRESHOLD` so CTA labels never clip.
+ *
+ * @param templateId Identifier of the recommended [WorkoutTemplate].
+ * @param layoffTier Optional [LayoffTier] adapting the primary CTA label.
+ * @param onStartNextLift Callback invoked with [templateId] when the primary CTA is tapped.
+ * @param onCustomizeNextLift Callback invoked with [templateId] when `"✨ Customize"` is tapped.
+ */
+@Composable
+private fun NextLiftActionRow(
+    templateId: String,
+    layoffTier: LayoffTier?,
+    onStartNextLift: (String) -> Unit,
+    onCustomizeNextLift: (String) -> Unit,
+) {
+    val shouldStack = LocalDensity.current.fontScale > LARGE_FONT_SCALE_THRESHOLD
+    val maxLabelLines = if (shouldStack) FOCUS_LINE_MAX_LINES else SINGLE_LINE_LIMIT
+    val buttonContentPadding = PaddingValues(
+        horizontal = NextLiftButtonHorizontalPadding,
+        vertical = NextLiftButtonVerticalPadding,
+    )
+    if (shouldStack) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(InlineSpacing),
+        ) {
+            StartNextLiftButton(
+                label = resolveNextLiftButtonLabel(layoffTier),
+                maxLabelLines = maxLabelLines,
+                contentPadding = buttonContentPadding,
+                onClick = { onStartNextLift(templateId) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            CustomizeNextLiftButton(
+                maxLabelLines = maxLabelLines,
+                contentPadding = buttonContentPadding,
+                onClick = { onCustomizeNextLift(templateId) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StartNextLiftButton(
+                label = resolveNextLiftButtonLabel(layoffTier),
+                maxLabelLines = maxLabelLines,
+                contentPadding = buttonContentPadding,
+                onClick = { onStartNextLift(templateId) },
+                modifier = Modifier.weight(TITLE_FILL_WEIGHT),
+            )
+            CustomizeNextLiftButton(
+                maxLabelLines = maxLabelLines,
+                contentPadding = buttonContentPadding,
+                onClick = { onCustomizeNextLift(templateId) },
+            )
+        }
+    }
+}
+
+/**
+ * Primary filled CTA button launching the recommended strength routine from Today.
+ *
+ * @param label Resolved action text (`"Start Next Lift"`, `"Start Re-Entry"`, or `"Start Ramp-Back"`).
+ * @param maxLabelLines Maximum text lines permitted before ellipsizing.
+ * @param contentPadding Padding applied inside the button surface.
+ * @param onClick Callback invoked when tapped.
+ * @param modifier Layout [Modifier] controlling width or row weight.
+ */
+@Composable
+private fun StartNextLiftButton(
+    label: String,
+    maxLabelLines: Int,
+    contentPadding: PaddingValues,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Button(
+        onClick = onClick,
+        contentPadding = contentPadding,
+        modifier = modifier
+            .defaultMinSize(minHeight = TouchTargetMinHeight)
+            .testTag("today_start_next_lift_button"),
     ) {
-        Button(
-            onClick = { onStartNextLift(template.templateId) },
-            modifier = Modifier
-                .weight(TITLE_FILL_WEIGHT)
-                .defaultMinSize(minHeight = TouchTargetMinHeight)
-                .testTag("today_start_next_lift_button"),
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_dumbbell_24),
-                contentDescription = null,
-            )
-            Spacer(modifier = Modifier.width(InlineSpacing))
-            Text(
-                text = resolveNextLiftButtonLabel(layoffTier),
-                maxLines = SINGLE_LINE_LIMIT,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        OutlinedButton(
-            onClick = { onCustomizeNextLift(template.templateId) },
-            modifier = Modifier
-                .defaultMinSize(minHeight = TouchTargetMinHeight)
-                .testTag("today_customize_next_lift_button"),
-        ) {
-            Text(text = "✨ Customize")
-        }
+        Icon(
+            painter = painterResource(R.drawable.ic_dumbbell_24),
+            contentDescription = null,
+        )
+        Spacer(modifier = Modifier.width(NextLiftIconSpacing))
+        Text(
+            text = label,
+            maxLines = maxLabelLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Secondary outlined CTA button opening the Workout Tailor sheet for the queued template.
+ *
+ * @param maxLabelLines Maximum text lines permitted before ellipsizing.
+ * @param contentPadding Padding applied inside the button surface.
+ * @param onClick Callback invoked when tapped.
+ * @param modifier Layout [Modifier] controlling width at large font scales.
+ */
+@Composable
+private fun CustomizeNextLiftButton(
+    maxLabelLines: Int,
+    contentPadding: PaddingValues,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        contentPadding = contentPadding,
+        modifier = modifier
+            .defaultMinSize(minHeight = TouchTargetMinHeight)
+            .testTag("today_customize_next_lift_button"),
+    ) {
+        Text(
+            text = "✨ Customize",
+            maxLines = maxLabelLines,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

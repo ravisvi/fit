@@ -263,7 +263,7 @@ class WearCompanionDomainAndRepositoryTest {
         )
         val leaseManager = StrengthHeartRateLeaseManager(
             sensorGateway = object : WearHeartRateSensorGateway {
-                override fun registerHeartRateCallback(onHeartRateSample: (Int, Long) -> Unit) = Unit
+                override fun registerHeartRateCallback(onHeartRateSample: (Int, Long) -> Unit): Boolean = true
                 override fun unregisterHeartRateCallback() = Unit
             },
             phoneSender = object : PhoneHeartRateSender {

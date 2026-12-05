@@ -103,7 +103,7 @@ object CoachPromptBuilder {
             appendLine("Baseline Circuit: rounds=${spec.prescribedRounds}, workSeconds=${spec.prescribedWorkSeconds}, transition=${spec.prescribedTransitionSeconds}, rest=${spec.prescribedRestSeconds}")
         }
         appendLine()
-        appendLine("Return ONLY valid JSON with no markdown symbols using this exact schema:")
+        appendLine("Return ONLY a single root JSON object {...} (never a JSON array [...], and no markdown symbols) using this exact schema:")
         appendLine("""{"rationale":"1-2 sentences","variants":{"fresh":{"focusBadge":"Fresh","exercises":[{"exerciseId":"...","topWeightLbs":170.0,"targetRir":2}],"circuit":{"rounds":3,"workSeconds":45}},"normal":{...},"sore":{...},"express30":{...}}}""")
     }.trim()
 
@@ -123,9 +123,9 @@ object CoachPromptBuilder {
         1. Ground every observation in the exact per-km splits, Zone 2 adherence, Pa:HR cardiac drift, cadence, and Run-vs-Walk durability numbers provided.
         2. Primary Goal: Help the athlete transition from walking late in runs (to cap HR in Zone 2) to running the ENTIRE distance continuously in Zone 2 with < 5% cardiac drift, progressing safely toward 60 continuous Zone 2 minutes.
         3. Explain WHY HR drifted or walking was needed (e.g., opening Km 1–2 pace slightly too fast, cadence drop, heat/elevation, or cumulative fatigue) and prescribe a concrete, quantified next-run target (opening pace ceiling, BPM cap, or extending continuous run before first walk by +3–5 minutes).
-        4. Output STRICTLY valid JSON (no raw ** or ### markdown inside strings):
-           - Initial workout analysis schema: {"headline":"...","whatWentWell":["..."],"diagnosis":["..."],"nextRunFocus":{"wholeRunCapBpm":140,"openingPaceChip":"Open Km 1–2 ~7:55/km","durabilityGoalChip":"Goal: 22m continuous","summaryLine":"..."}}
-           - Follow-up conversation schema: {"replyMarkdown":"clean plain answer","proposedRunFocus":{...optional...},"proposedStrengthSwap":{...optional...},"bodyNote":{"note":"...","suggestedRunCapDeltaBpm":-4}}
+        4. Output STRICTLY a single root JSON object {...} (never a JSON array [...], and no raw ** or ### markdown inside strings):
+           - Use the debrief schema ONLY when the athlete asks for a full workout analysis (e.g., "Analyze this workout"): {"headline":"...","whatWentWell":["..."],"diagnosis":["..."],"nextRunFocus":{"wholeRunCapBpm":140,"openingPaceChip":"Open Km 1–2 ~7:55/km","durabilityGoalChip":"Goal: 22m continuous","summaryLine":"..."}}
+           - Use the conversational schema for greetings, casual messages, targeted questions (even on the first turn), and all follow-up turns: {"replyMarkdown":"clean plain answer","proposedRunFocus":{...optional...},"proposedStrengthSwap":{...optional...},"bodyNote":{"note":"...","suggestedRunCapDeltaBpm":-4}}
         """.trimIndent()
 
     /**
@@ -143,9 +143,9 @@ object CoachPromptBuilder {
         1. Ground every observation in the logged exercises, Weight × Reps @ RIR, Epley estimated 1RM, and previous-session comparisons.
         2. Evaluate RIR autoregulation (ideal working sets at RIR 1–3; flag early RIR 0 grinder sets that spike CNS/joint fatigue).
         3. Account for hybrid interference: if Heavy Squat or Heavy Deadlift volume was high, advise how to pace Zone 2 runs over the next 24–36 hours (-5 BPM recovery ceiling, or 48h after a 11d+ layoff).
-        4. Output STRICTLY valid JSON (no raw ** or ### markdown inside strings):
-           - Initial workout analysis schema: {"headline":"...","whatWentWell":["..."],"diagnosis":["..."],"nextStrengthFocus":{"headline":"...","loadAdjustmentHint":"..."}}
-           - Follow-up conversation schema: {"replyMarkdown":"clean plain answer","proposedRunFocus":{...optional...},"proposedStrengthSwap":{"templateId":"...","fromExerciseId":"...","toExerciseId":"...","reason":"..."},"bodyNote":{"note":"...","suggestedRunCapDeltaBpm":-4}}
+        4. Output STRICTLY a single root JSON object {...} (never a JSON array [...], and no raw ** or ### markdown inside strings):
+           - Use the debrief schema ONLY when the athlete asks for a full workout analysis (e.g., "Analyze this workout"): {"headline":"...","whatWentWell":["..."],"diagnosis":["..."],"nextStrengthFocus":{"headline":"...","loadAdjustmentHint":"..."}}
+           - Use the conversational schema for greetings, casual messages, targeted questions (even on the first turn), and all follow-up turns: {"replyMarkdown":"clean plain answer","proposedRunFocus":{...optional...},"proposedStrengthSwap":{"templateId":"...","fromExerciseId":"...","toExerciseId":"...","reason":"..."},"bodyNote":{"note":"...","suggestedRunCapDeltaBpm":-4}}
         """.trimIndent()
 
     /**
