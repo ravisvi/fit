@@ -519,6 +519,7 @@ class Phase5StrengthUiAndScreenshotTest {
             repository = strengthRepository,
             hapticCueEmitter = hapticEmitter,
             tickDelayMillis = MANUAL_TIMER_TICK_DISABLED,
+            clockMillis = clockProvider,
         )
     }
 
