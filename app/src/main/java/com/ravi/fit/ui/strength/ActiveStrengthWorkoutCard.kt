@@ -211,6 +211,7 @@ private const val PREVIEW_BACKOFF_ONE_RM_LBS = 209.0
  * @property onSwapExercise Replaces the exercise at `exerciseOrder` with an equivalent [ExerciseDefinition].
  * @property onCreateAndSwapCustomExercise Creates a custom exercise and immediately swaps `exerciseOrder` to it.
  * @property onAddExercise Appends a new [ExerciseDefinition] group to the bottom of the live session.
+ * @property onCreateAndAddCustomExercise Creates a custom exercise and immediately appends it to the live session.
  * @property onUpdateNotes Updates qualitative session notes for the active workout.
  * @property onStartQuickTimer Starts a haptics-only countdown with `(label, durationSeconds)`.
  * @property onAddTimerSeconds Adds extra seconds (`+15s`) to the running countdown timer.
@@ -251,6 +252,7 @@ data class StrengthLoggerCallbacks(
     val onSwapExercise: (Int, ExerciseDefinition) -> Unit = { _, _ -> },
     val onCreateAndSwapCustomExercise: (Int, String, MovementPattern, Boolean) -> Unit = { _, _, _, _ -> },
     val onAddExercise: (ExerciseDefinition) -> Unit = {},
+    val onCreateAndAddCustomExercise: (String, MovementPattern, Boolean) -> Unit = { _, _, _ -> },
     val onUpdateNotes: (String) -> Unit = {},
     val onStartQuickTimer: (String, Int) -> Unit = { _, _ -> },
     val onAddTimerSeconds: (Int) -> Unit = {},
@@ -853,16 +855,19 @@ private fun EquivalentSwapPicker(
                 AdvancedSwapExtensionsSection(
                     group = group,
                     extendedCandidates = swapOptions.extendedSubstitutes,
-                    showInlineCustomCreator = showInlineCustomCreator,
-                    onToggleInlineCustom = { showInlineCustomCreator = !showInlineCustomCreator },
                     onOpenFullLibrary = { showFullLibrarySheet = true },
                     onSelectSwap = onSelectSwap,
-                    onCreateAndSwapCustomExercise = { name, pattern, isTimed ->
-                        showInlineCustomCreator = false
-                        onCreateAndSwapCustomExercise(name, pattern, isTimed)
-                    },
                 )
             }
+            InlineCustomSwapSection(
+                group = group,
+                showInlineCustomCreator = showInlineCustomCreator,
+                onToggleInlineCustom = { showInlineCustomCreator = !showInlineCustomCreator },
+                onCreateAndSwapCustomExercise = { name, pattern, isTimed ->
+                    showInlineCustomCreator = false
+                    onCreateAndSwapCustomExercise(name, pattern, isTimed)
+                },
+            )
         }
     }
     if (showFullLibrarySheet) {
@@ -933,7 +938,7 @@ private fun SwapPickerHeader(
             text = if (mode == GymExperienceMode.ADVANCED) {
                 "Advanced mode · Curated, cross-pattern, full search & custom"
             } else {
-                "Beginner mode · Curated safe equivalents"
+                "Beginner mode · Curated equivalents & custom"
             },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -996,26 +1001,20 @@ private fun SwapCandidateButtonList(
 }
 
 /**
- * Advanced-mode extension section inside [EquivalentSwapPicker] rendering cross-pattern substitutes,
- * `"Browse & Search Full Library"`, and inline `"+ Create Custom & Swap"`.
+ * Advanced-mode extension section inside [EquivalentSwapPicker] rendering cross-pattern substitutes
+ * and `"Browse & Search Full Library"`.
  *
  * @param group Active [ActiveExerciseGroup] being replaced.
  * @param extendedCandidates Broader cross-pattern [ExerciseDefinition] options.
- * @param showInlineCustomCreator Whether the inline custom-exercise form is expanded.
- * @param onToggleInlineCustom Callback toggling [showInlineCustomCreator].
  * @param onOpenFullLibrary Callback opening [ExercisePickerSheet].
  * @param onSelectSwap Callback selecting an existing substitute [ExerciseDefinition].
- * @param onCreateAndSwapCustomExercise Callback creating and swapping to a custom exercise.
  */
 @Composable
 private fun AdvancedSwapExtensionsSection(
     group: ActiveExerciseGroup,
     extendedCandidates: List<ExerciseDefinition>,
-    showInlineCustomCreator: Boolean,
-    onToggleInlineCustom: () -> Unit,
     onOpenFullLibrary: () -> Unit,
     onSelectSwap: (ExerciseDefinition) -> Unit,
-    onCreateAndSwapCustomExercise: (String, MovementPattern, Boolean) -> Unit,
 ) {
     if (extendedCandidates.isNotEmpty()) {
         HorizontalDivider()
@@ -1036,6 +1035,25 @@ private fun AdvancedSwapExtensionsSection(
             .defaultMinSize(minHeight = TouchTargetMinSize)
             .testTag("swap_browse_library_${group.exerciseOrder}"),
     ) { Text(text = "Browse & Search Full Library", style = MaterialTheme.typography.labelLarge) }
+}
+
+/**
+ * Always-available inline custom exercise toggle and creation form inside [EquivalentSwapPicker]
+ * so both Beginner and Advanced athletes can add an unlisted movement with category during a swap.
+ *
+ * @param group Active [ActiveExerciseGroup] being replaced.
+ * @param showInlineCustomCreator Whether the inline custom-exercise form is expanded.
+ * @param onToggleInlineCustom Callback toggling [showInlineCustomCreator].
+ * @param onCreateAndSwapCustomExercise Callback creating and swapping to a custom exercise.
+ */
+@Composable
+private fun InlineCustomSwapSection(
+    group: ActiveExerciseGroup,
+    showInlineCustomCreator: Boolean,
+    onToggleInlineCustom: () -> Unit,
+    onCreateAndSwapCustomExercise: (String, MovementPattern, Boolean) -> Unit,
+) {
+    HorizontalDivider()
     OutlinedButton(
         onClick = onToggleInlineCustom,
         modifier = Modifier
@@ -1840,6 +1858,11 @@ private fun ActiveSessionBottomControls(
                     onDismissAddPicker()
                 },
                 onDismiss = onDismissAddPicker,
+                onCreateCustomExercise = { name, pattern, isTimed ->
+                    callbacks.onCreateAndAddCustomExercise(name, pattern, isTimed)
+                    onDismissAddPicker()
+                },
+                customSubmitLabel = "Create & Add",
             )
         }
         OutlinedTextField(

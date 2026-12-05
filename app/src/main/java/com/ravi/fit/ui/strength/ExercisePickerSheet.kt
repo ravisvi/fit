@@ -170,12 +170,14 @@ private fun ExercisePickerSheetContent(
         )
         PickerExerciseOptionsList(
             exercises = filteredExercises,
+            hasCustomCreator = onCreateCustomExercise != null,
             onSelectExercise = onSelectExercise,
         )
         if (onCreateCustomExercise != null) {
             HorizontalDivider()
             CustomExerciseExpandableSection(
                 showCreator = showCustomCreator,
+                initialPattern = selectedPattern ?: MovementPattern.HORIZONTAL_PUSH,
                 onToggleCreator = { showCustomCreator = !showCustomCreator },
                 onCreateCustomExercise = onCreateCustomExercise,
                 submitLabel = customSubmitLabel,
@@ -250,16 +252,23 @@ private fun PickerPatternFilterStrip(
  * Renders the filtered [ExerciseDefinition] list or an empty-search guidance message.
  *
  * @param exercises Filtered exercises matching query and movement pattern.
+ * @param hasCustomCreator Whether custom exercise creation is available below the list.
  * @param onSelectExercise Callback invoked when an exercise button is tapped.
  */
 @Composable
 private fun PickerExerciseOptionsList(
     exercises: List<ExerciseDefinition>,
+    hasCustomCreator: Boolean,
     onSelectExercise: (ExerciseDefinition) -> Unit,
 ) {
     if (exercises.isEmpty()) {
+        val emptyMessage = if (hasCustomCreator) {
+            "No matching exercises found. Try clearing filters or create a custom exercise below."
+        } else {
+            "No matching exercises found. Try clearing filters."
+        }
         Text(
-            text = "No matching exercises found. Try clearing filters or create a custom exercise below.",
+            text = emptyMessage,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -321,6 +330,7 @@ private fun PickerExerciseOptionButton(
  * Expandable `"Create Custom Exercise"` toggle and inline creation form inside [ExercisePickerSheetContent].
  *
  * @param showCreator Whether the custom exercise creator panel is currently expanded.
+ * @param initialPattern Default [MovementPattern] category pre-selected from the active filter.
  * @param onToggleCreator Callback toggling [showCreator].
  * @param onCreateCustomExercise Callback invoked with `(name, pattern, isTimed)` on submit.
  * @param submitLabel Label displayed on the custom exercise creation submit button.
@@ -328,6 +338,7 @@ private fun PickerExerciseOptionButton(
 @Composable
 private fun CustomExerciseExpandableSection(
     showCreator: Boolean,
+    initialPattern: MovementPattern,
     onToggleCreator: () -> Unit,
     onCreateCustomExercise: (String, MovementPattern, Boolean) -> Unit,
     submitLabel: String,
@@ -344,6 +355,7 @@ private fun CustomExerciseExpandableSection(
         }
         if (showCreator) {
             CustomExerciseCreatorPanel(
+                initialPattern = initialPattern,
                 submitLabel = submitLabel,
                 onCreate = { name, pattern, isTimed ->
                     onCreateCustomExercise(name, pattern, isTimed)
@@ -357,16 +369,18 @@ private fun CustomExerciseExpandableSection(
 /**
  * Inline form creating a brand-new [ExerciseDefinition] tagged with a [MovementPattern].
  *
+ * @param initialPattern Default [MovementPattern] category pre-selected when opened.
  * @param submitLabel Text shown on the submit button (e.g., `"Create & Add"` or `"Create & Swap"`).
  * @param onCreate Callback invoked with `(name, pattern, isTimedDefault)` on submit.
  */
 @Composable
 private fun CustomExerciseCreatorPanel(
+    initialPattern: MovementPattern,
     submitLabel: String,
     onCreate: (String, MovementPattern, Boolean) -> Unit,
 ) {
     var customName by rememberSaveable { mutableStateOf("") }
-    var customPattern by rememberSaveable { mutableStateOf(MovementPattern.HORIZONTAL_PUSH) }
+    var customPattern by rememberSaveable(initialPattern) { mutableStateOf(initialPattern) }
     var isTimed by rememberSaveable { mutableStateOf(false) }
 
     Surface(
