@@ -267,6 +267,11 @@ object StrengthSeedCatalog {
         name = "Hanging Leg Raises",
         movementPattern = MovementPattern.CORE,
     )
+    private val LYING_LEG_RAISES = ExerciseDefinition(
+        exerciseId = "lying_leg_raises",
+        name = "Lying Leg Raises",
+        movementPattern = MovementPattern.CORE,
+    )
     private val HOLLOW_BODY_HOLD = ExerciseDefinition(
         exerciseId = "hollow_body_hold",
         name = "Hollow Body Hold",
@@ -588,6 +593,7 @@ object StrengthSeedCatalog {
      */
     private fun coreAndCarryExercises(): List<ExerciseDefinition> = listOf(
         HANGING_LEG_RAISES,
+        LYING_LEG_RAISES,
         HOLLOW_BODY_HOLD,
         HANGING_KNEE_RAISES,
         WEIGHTED_RUSSIAN_TWISTS,
