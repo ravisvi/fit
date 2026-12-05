@@ -90,7 +90,7 @@ class Phase2UiRegressionAndScreenshotTest {
         openLatestRunDetailFromTodayAndVerifyScorecard()
         saveScreenInspection("02_phase2_run_detail_top_light")
 
-        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_back_button").performClick()
         composeRule.onNodeWithTag("nav_today").assertIsDisplayed()
         composeRule.onNodeWithTag("nav_today").assertIsSelected()
     }
@@ -136,7 +136,7 @@ class Phase2UiRegressionAndScreenshotTest {
         annotateRunAsNrcSpeedWithNotes(notes = NRC_FARTLEK_NOTES)
         saveScreenInspection("08_phase2_run_detail_notes_dark")
 
-        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_back_button").performClick()
         assertUpdatedNrcSpeedPolarizationOnRunsScreen(fixture = fixture, expectedNotes = NRC_FARTLEK_NOTES)
     }
 
@@ -158,7 +158,7 @@ class Phase2UiRegressionAndScreenshotTest {
             "Pa:HR cardiac drift requires at least 20 minutes of running",
             substring = true,
         ).performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("run_detail_back_button").assertIsDisplayed()
         saveScreenInspection("09_phase2_run_detail_short_empty_light")
     }
 
@@ -170,7 +170,7 @@ class Phase2UiRegressionAndScreenshotTest {
         composeRule.onNodeWithTag("nav_today").assertDoesNotExist()
         composeRule.onNodeWithText("Zone 2 Breakdown (126–144 BPM)").assertIsDisplayed()
         composeRule.onNodeWithText("Pa:HR Drift = 3.2%").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("run_detail_back_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("run_detail_back_button").assertIsDisplayed()
     }
 
     /**

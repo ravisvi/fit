@@ -366,7 +366,8 @@ private const val PREVIEW_CLOSING_CADENCE_SPM = 164
  * @param settings Active [UserSettings] providing the configured Zone 2 BPM bounds.
  * @param onBackClick Callback invoked when the user taps the top-bar back button.
  * @param onSaveAnnotation Callback invoked to persist an updated [RunTag] and notes string.
- * @param modifier Optional [Modifier] applied to the scrollable root container.
+ * @param modifier Optional [Modifier] applied to the root container.
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param coachContent Optional composable slot rendered below per-kilometer splits for AI coaching.
  */
 @Composable
@@ -387,54 +388,71 @@ fun RunDetailScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .imePadding()
-            .verticalScroll(scrollState)
-            .padding(ScreenPadding)
-            .testTag("run_detail_scroll_column"),
-        verticalArrangement = Arrangement.spacedBy(SectionSpacing),
+            .imePadding(),
     ) {
-        RunDetailHeader(run = run, onBackClick = onBackClick, onOpenFeedback = onOpenFeedback)
-        RunScorecardOverviewCard(run = run)
-        RunDetailQuickActionsRow(
-            selectedTag = selectedTag,
-            showJumpToCoach = coachContent != null,
-            onSelectTag = { tag ->
-                selectedTag = tag
-                onSaveAnnotation(tag, run.notes)
-            },
-            onJumpToCoach = {
-                coroutineScope.launch {
-                    scrollState.animateScrollTo(coachSectionOffsetY)
-                }
-            },
-        )
-        Zone2BreakdownCard(run = run, settings = settings)
-        AerobicDecouplingCard(run = run)
-        if (run.runWalkDurability != null) {
-            RunWalkDurabilityCard(durability = run.runWalkDurability)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = ScreenPadding,
+                    top = ScreenPadding,
+                    end = ScreenPadding,
+                    bottom = SectionSpacing,
+                ),
+        ) {
+            RunDetailHeader(run = run, onBackClick = onBackClick, onOpenFeedback = onOpenFeedback)
         }
-        if (run.splits.isNotEmpty()) {
-            PerKilometerSplitsCard(splits = run.splits)
-        }
-        if (coachContent != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { coords ->
-                        coachSectionOffsetY = coords.positionInParent().y.roundToInt()
-                    },
-            ) {
-                coachContent()
+        Column(
+            modifier = Modifier
+                .weight(EQUAL_COLUMN_WEIGHT)
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
+                .padding(start = ScreenPadding, end = ScreenPadding, bottom = ScreenPadding)
+                .testTag("run_detail_scroll_column"),
+            verticalArrangement = Arrangement.spacedBy(SectionSpacing),
+        ) {
+            RunScorecardOverviewCard(run = run)
+            RunDetailQuickActionsRow(
+                selectedTag = selectedTag,
+                showJumpToCoach = coachContent != null,
+                onSelectTag = { tag ->
+                    selectedTag = tag
+                    onSaveAnnotation(tag, run.notes)
+                },
+                onJumpToCoach = {
+                    coroutineScope.launch {
+                        scrollState.animateScrollTo(coachSectionOffsetY)
+                    }
+                },
+            )
+            Zone2BreakdownCard(run = run, settings = settings)
+            AerobicDecouplingCard(run = run)
+            if (run.runWalkDurability != null) {
+                RunWalkDurabilityCard(durability = run.runWalkDurability)
             }
+            if (run.splits.isNotEmpty()) {
+                PerKilometerSplitsCard(splits = run.splits)
+            }
+            if (coachContent != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            coachSectionOffsetY = coords.positionInParent().y.roundToInt()
+                        },
+                ) {
+                    coachContent()
+                }
+            }
+            RunClassificationAndNotesCard(
+                run = run,
+                onSaveAnnotation = onSaveAnnotation,
+                selectedTag = selectedTag,
+                onSelectedTagChange = { updatedTag -> selectedTag = updatedTag },
+                notesDraft = notesDraft,
+                onNotesDraftChange = { updatedNotes -> notesDraft = updatedNotes },
+            )
         }
-        RunClassificationAndNotesCard(
-            run = run,
-            onSaveAnnotation = onSaveAnnotation,
-            selectedTag = selectedTag,
-            onSelectedTagChange = { updatedTag -> selectedTag = updatedTag },
-            notesDraft = notesDraft,
-            onNotesDraftChange = { updatedNotes -> notesDraft = updatedNotes },
-        )
     }
 }
 
@@ -492,10 +510,11 @@ private fun RunDetailQuickActionsRow(
 }
 
 /**
- * Top bar pairing the back action button with the run's display title and formatted date.
+ * Sticky top bar pairing the back action button, run title/date, and optional feedback trigger.
  *
  * @param run [AnalyzedRun] supplying the session title and start timestamp.
  * @param onBackClick Callback invoked when `"run_detail_back_button"` is tapped.
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  */
 @Composable
 private fun RunDetailHeader(

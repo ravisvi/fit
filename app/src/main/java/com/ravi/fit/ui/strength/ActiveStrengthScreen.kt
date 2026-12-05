@@ -39,10 +39,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.ravi.fit.R
 import com.ravi.fit.data.settings.GymExperienceMode
 import com.ravi.fit.domain.aerobic.RunFormatters
 import com.ravi.fit.domain.strength.ActiveExerciseGroup
@@ -148,39 +150,42 @@ fun ActiveStrengthScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .testTag("active_workout_screen"),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            ActiveWorkoutStickyTopBar(
-                title = session.title,
-                elapsedSeconds = elapsedSeconds,
-                liveHeartRate = viewState.liveHeartRate,
-                focusBadge = session.sessionFocusBadge,
-                showCollapsedFocusBadge = anySetCompleted,
-                finishButtonEnabled = !viewState.showFinishTemplatePrompt,
-                onBack = onBack,
-                onOpenTailor = { callbacks.onOpenTailorSheet(session.sourceTemplateId, true) },
-                onFinish = callbacks.onRequestFinish,
+        ActiveWorkoutStickyTopBar(
+            title = session.title,
+            elapsedSeconds = elapsedSeconds,
+            liveHeartRate = viewState.liveHeartRate,
+            focusBadge = session.sessionFocusBadge,
+            showCollapsedFocusBadge = anySetCompleted,
+            finishButtonEnabled = !viewState.showFinishTemplatePrompt,
+            onBack = onBack,
+            onOpenTailor = { callbacks.onOpenTailorSheet(session.sourceTemplateId, true) },
+            onFinish = callbacks.onRequestFinish,
+        )
+        HorizontalDivider()
+        if (viewState.restTimer.isRunning) {
+            ActiveRestTimerBanner(
+                restTimer = viewState.restTimer,
+                onAddTimerSeconds = callbacks.onAddTimerSeconds,
+                onSkipTimer = callbacks.onSkipTimer,
+                modifier = Modifier.padding(horizontal = ScreenPadding, vertical = StickyTimerVerticalPadding),
             )
             HorizontalDivider()
-            if (viewState.restTimer.isRunning) {
-                ActiveRestTimerBanner(
-                    restTimer = viewState.restTimer,
-                    onAddTimerSeconds = callbacks.onAddTimerSeconds,
-                    onSkipTimer = callbacks.onSkipTimer,
-                    modifier = Modifier.padding(horizontal = ScreenPadding, vertical = StickyTimerVerticalPadding),
-                )
-                HorizontalDivider()
-            }
+        }
+        Box(
+            modifier = Modifier
+                .weight(FULL_WEIGHT)
+                .fillMaxWidth(),
+        ) {
             Column(
                 modifier = Modifier
-                    .weight(FULL_WEIGHT)
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .imePadding()
                     .padding(ScreenPadding),
             ) {
                 ActiveStrengthWorkoutCard(
@@ -192,16 +197,18 @@ fun ActiveStrengthScreen(
                     circuitPlayer = viewState.circuitPlayer,
                     showInlineRestBanner = false,
                     gymExperienceMode = gymExperienceMode,
-                    onOpenFeedback = onOpenFeedback,
                 )
             }
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(ScreenPadding),
+            )
         }
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(ScreenPadding),
-        )
+        if (onOpenFeedback != null) {
+            StickyFeedbackFooterBar(onOpenFeedback = onOpenFeedback)
+        }
     }
 
     if (viewState.tailorSheet.isOpen && viewState.tailorSheet.isApplyToActiveSession) {
@@ -223,6 +230,49 @@ fun ActiveStrengthScreen(
 
     if (viewState.showFinishTemplatePrompt) {
         FinishTemplateChoiceDialog(callbacks = callbacks)
+    }
+}
+
+/**
+ * Slim sticky bottom bar pinned outside scroll containers on full-screen strength routes so
+ * `"global_feedback_trigger"` stays reachable at any scroll offset without crowding sticky top
+ * actions or overlapping interactive workout rows.
+ *
+ * @param onOpenFeedback Callback opening the global in-app Feedback & Bug Reporter sheet.
+ * @param modifier Optional [Modifier] applied to the outer footer container.
+ */
+@Composable
+internal fun StickyFeedbackFooterBar(
+    onOpenFeedback: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        tonalElevation = TopBarElevation,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider()
+            TextButton(
+                onClick = onOpenFeedback,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = TouchTargetMinSize)
+                    .testTag("global_feedback_trigger"),
+            ) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_sf_feedback),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.width(TopBarGap))
+                Text(
+                    text = "Report Bug / Send Feedback",
+                    maxLines = SINGLE_LINE,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
