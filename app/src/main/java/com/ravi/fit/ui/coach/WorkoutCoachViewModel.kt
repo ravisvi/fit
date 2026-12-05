@@ -139,6 +139,7 @@ class CoachViewModel(
 
     private val loadingKeysFlow = MutableStateFlow<Set<String>>(emptySet())
     private val errorsMapFlow = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val lastPromptsByWorkoutKey = MutableStateFlow<Map<String, String>>(emptyMap())
     private val requestStateFlow = combine(loadingKeysFlow, errorsMapFlow, ::Pair)
 
     /** Reactive [CoachUiState] stream observed by `WorkoutCoachCard`, `TodayScreen`, and `RunsScreen`. */
@@ -167,6 +168,7 @@ class CoachViewModel(
     ) {
         val key = context.workoutKey
         if (key in loadingKeysFlow.value) return
+        lastPromptsByWorkoutKey.update { current -> current + (key to prompt) }
         loadingKeysFlow.update { current -> current + key }
         errorsMapFlow.update { current -> current - key }
         viewModelScope.launch {
@@ -180,10 +182,37 @@ class CoachViewModel(
                 )
                 if (outcome is GeminiCoachResult.Failure) {
                     errorsMapFlow.update { current -> current + (key to outcome.userMessage) }
+                } else {
+                    lastPromptsByWorkoutKey.update { current -> current - key }
                 }
             } finally {
                 loadingKeysFlow.update { current -> current - key }
             }
+        }
+    }
+
+    /**
+     * Re-sends the last attempted prompt for [context], falling back to the default initial
+     * analysis prompt when no failed prompt was recorded.
+     *
+     * @param context Active [WorkoutCoachContext] whose failed request should be retried.
+     */
+    fun retryLastPrompt(context: WorkoutCoachContext) {
+        val prompt = lastPromptsByWorkoutKey.value[context.workoutKey]
+            ?: CoachPromptBuilder.DEFAULT_INITIAL_ANALYSIS_PROMPT
+        askCoach(context = context, prompt = prompt)
+    }
+
+    /**
+     * Clears any transient error banner and pending retry prompt for [context].
+     *
+     * @param context Workout whose active error banner is being dismissed or disposed.
+     */
+    fun dismissError(context: WorkoutCoachContext) {
+        val key = context.workoutKey
+        errorsMapFlow.update { current -> current - key }
+        if (key !in loadingKeysFlow.value) {
+            lastPromptsByWorkoutKey.update { current -> current - key }
         }
     }
 
@@ -193,7 +222,7 @@ class CoachViewModel(
      * @param context Workout whose coach conversation should be reset.
      */
     fun clearThread(context: WorkoutCoachContext) {
-        errorsMapFlow.update { current -> current - context.workoutKey }
+        dismissError(context)
         viewModelScope.launch {
             coachRepository.clearWorkoutThread(context)
         }
