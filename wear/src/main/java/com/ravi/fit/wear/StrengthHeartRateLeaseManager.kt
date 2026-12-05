@@ -33,8 +33,9 @@ interface WearHeartRateSensorGateway {
      * Registers a `DataType.HEART_RATE_BPM` measurement callback delivering positive BPM samples.
      *
      * @param onHeartRateSample Callback invoked with `(bpm, recordedAtEpochMillis)` on each reading.
+     * @return `true` if measurement registration succeeded, `false` if permission is missing or registration failed.
      */
-    fun registerHeartRateCallback(onHeartRateSample: (Int, Long) -> Unit)
+    fun registerHeartRateCallback(onHeartRateSample: (Int, Long) -> Unit): Boolean
 
     /**
      * Unregisters any active heart-rate measurement callback immediately to save watch battery.
@@ -93,14 +94,28 @@ class StrengthHeartRateLeaseManager(
         if (phoneNodeId.isBlank()) return
         currentNodeId = phoneNodeId
         if (!isSensorRegistered) {
-            isSensorRegistered = true
-            sensorGateway.registerHeartRateCallback(::onHeartRateSample)
+            isSensorRegistered = sensorGateway.registerHeartRateCallback(::onHeartRateSample)
         }
-        _statusFlow.value = _statusFlow.value.copy(
-            isStreaming = true,
+        val currentStatus = _statusFlow.value
+        _statusFlow.value = currentStatus.copy(
+            isStreaming = isSensorRegistered,
             activeNodeId = phoneNodeId,
+            lastBpm = if (isSensorRegistered) currentStatus.lastBpm else null,
+            lastSampleEpochMillis = if (isSensorRegistered) currentStatus.lastSampleEpochMillis else null,
         )
         scheduleWatchdog()
+    }
+
+    /**
+     * Retries sensor registration immediately for an active phone lease when a prior attempt
+     * failed (for example, right after the athlete grants `BODY_SENSORS` mid-workout).
+     */
+    @Synchronized
+    fun retryActiveLeaseRegistration() {
+        val activePhoneNodeId = currentNodeId ?: return
+        if (!isSensorRegistered) {
+            onStartOrRenewLease(activePhoneNodeId)
+        }
     }
 
     /**

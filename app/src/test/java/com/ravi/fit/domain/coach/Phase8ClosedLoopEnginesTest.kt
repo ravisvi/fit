@@ -289,6 +289,59 @@ class Phase8ClosedLoopEnginesTest {
     }
 
     /**
+     * Verifies [StructuredCoachJsonCodec.parseModelReply] never lets Android's lenient
+     * `org.json.JSONTokener` truncate leading-bracket prose (`[1] ...`, `[Summary] ...`,
+     * `[126, 144] BPM ...`), keeps standalone numeric/bare-tag brackets as plain text, still
+     * formats quoted string arrays as bullets, and falls through to embedded JSON after leading
+     * bracket tags (`[Coach] ...`, `[Zone 2 Tip] ...`).
+     */
+    @Test
+    fun structuredCoachJsonCodec_preservesLeadingBracketProseAndExtractsEmbeddedJsonAfterBracketTags() {
+        val numberedProse = "[1] Open Km 1 at 8:00/km and keep HR below 140 BPM.\n[2] Walk 60s if HR hits 144."
+        val numberedParsed = StructuredCoachJsonCodec.parseModelReply(numberedProse, "run-1", nowEpochMillis = BASE_EPOCH_MILLIS)
+        assertTrue(numberedParsed is ParsedCoachTurn.FollowUp)
+        assertEquals(numberedProse, (numberedParsed as ParsedCoachTurn.FollowUp).envelope.replyMarkdown)
+
+        val summaryProse = "[Summary] Strong Zone 2 control across all 5 kilometers!"
+        val summaryParsed = StructuredCoachJsonCodec.parseModelReply(summaryProse, "run-1", nowEpochMillis = BASE_EPOCH_MILLIS)
+        assertTrue(summaryParsed is ParsedCoachTurn.FollowUp)
+        assertEquals(summaryProse, (summaryParsed as ParsedCoachTurn.FollowUp).envelope.replyMarkdown)
+
+        val standaloneTag = "[Summary]"
+        val standaloneTagParsed = StructuredCoachJsonCodec.parseModelReply(standaloneTag, "run-1", nowEpochMillis = BASE_EPOCH_MILLIS)
+        assertTrue(standaloneTagParsed is ParsedCoachTurn.FollowUp)
+        assertEquals(standaloneTag, (standaloneTagParsed as ParsedCoachTurn.FollowUp).envelope.replyMarkdown)
+
+        val rangeProse = "[126, 144] BPM is your target Zone 2 ceiling."
+        val rangeParsed = StructuredCoachJsonCodec.parseModelReply(rangeProse, "run-1", nowEpochMillis = BASE_EPOCH_MILLIS)
+        assertTrue(rangeParsed is ParsedCoachTurn.FollowUp)
+        assertEquals(rangeProse, (rangeParsed as ParsedCoachTurn.FollowUp).envelope.replyMarkdown)
+
+        val standaloneRange = "[126, 144]"
+        val standaloneRangeParsed = StructuredCoachJsonCodec.parseModelReply(standaloneRange, "run-1", nowEpochMillis = BASE_EPOCH_MILLIS)
+        assertTrue(standaloneRangeParsed is ParsedCoachTurn.FollowUp)
+        assertEquals(standaloneRange, (standaloneRangeParsed as ParsedCoachTurn.FollowUp).envelope.replyMarkdown)
+
+        val quotedArray = """["Ease into Km 1", "Keep cadence smooth"]"""
+        val quotedParsed = StructuredCoachJsonCodec.parseModelReply(quotedArray, "run-1", nowEpochMillis = BASE_EPOCH_MILLIS)
+        assertTrue(quotedParsed is ParsedCoachTurn.FollowUp)
+        assertEquals(
+            "- Ease into Km 1\n- Keep cadence smooth",
+            (quotedParsed as ParsedCoachTurn.FollowUp).envelope.replyMarkdown,
+        )
+
+        val tagBeforeMultilineJson = "[Coach] Here is the JSON:\n{\"replyMarkdown\": \"Clean answer\"}"
+        val multilineParsed = StructuredCoachJsonCodec.parseModelReply(tagBeforeMultilineJson, "run-1", nowEpochMillis = BASE_EPOCH_MILLIS)
+        assertTrue(multilineParsed is ParsedCoachTurn.FollowUp)
+        assertEquals("Clean answer", (multilineParsed as ParsedCoachTurn.FollowUp).envelope.replyMarkdown)
+
+        val tagBeforeInlineJson = "[Zone 2 Tip] {\"replyMarkdown\": \"Hold 138 BPM.\"}"
+        val inlineParsed = StructuredCoachJsonCodec.parseModelReply(tagBeforeInlineJson, "run-1", nowEpochMillis = BASE_EPOCH_MILLIS)
+        assertTrue(inlineParsed is ParsedCoachTurn.FollowUp)
+        assertEquals("Hold 138 BPM.", (inlineParsed as ParsedCoachTurn.FollowUp).envelope.replyMarkdown)
+    }
+
+    /**
      * Verifies [NextRunFocusEngine] generates `Auto cue` for `>= 15m` runs, ignores `< 15m` walks,
      * supersedes stale Coach cues when a newer run syncs, and reconciles `wholeRunCapBpm = min(...)`.
      */

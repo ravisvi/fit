@@ -51,6 +51,9 @@ object StructuredCoachJsonCodec {
     private val CAMEL_CASE_BOUNDARY_REGEX: Regex = Regex("""([a-z0-9])([A-Z])""")
     private val KEY_SEPARATOR_REGEX: Regex = Regex("""[_-]+""")
     private val WHITESPACE_REGEX: Regex = Regex("""\s+""")
+    private val STRICT_JSON_PUNCTUATION: Set<Char> = setOf('{', '}', '[', ']', ':', ',')
+    private val STRICT_JSON_LITERALS: Set<String> = setOf("true", "false", "null")
+    private val STRICT_JSON_NUMBER_REGEX: Regex = Regex("""-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?""")
 
     /**
      * Parses a raw Gemini [rawContent] reply into either [ParsedCoachTurn.Debrief] or
@@ -608,6 +611,7 @@ object StructuredCoachJsonCodec {
         }
         if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
             return tryParseDirectJsonValue(trimmed, allowPrimitiveArray = true)
+                ?: extractEmbeddedJsonValue(trimmed)
         }
         return extractEmbeddedJsonValue(trimmed)
     }
@@ -720,7 +724,8 @@ object StructuredCoachJsonCodec {
     }
 
     /**
-     * Parses [candidate] strictly using `org.json` without fallback transformations.
+     * Parses [candidate] strictly using RFC 8259 token guards before `org.json` so Android's
+     * lenient `JSONTokener` never ignores trailing prose or accepts bare identifiers/single quotes.
      *
      * @param candidate JSON candidate string starting with `{` or `[`.
      * @param allowPrimitiveArray When `false`, rejects [JSONArray]s without any [JSONObject] items.
@@ -729,13 +734,88 @@ object StructuredCoachJsonCodec {
         candidate: String,
         allowPrimitiveArray: Boolean,
     ): Any? {
+        if (candidate.isEmpty()) return null
+        if (extractBalancedJsonSlice(candidate, INITIAL_SEARCH_INDEX)?.length != candidate.length) {
+            return null
+        }
+        if (!hasStrictRfc8259Tokens(candidate)) return null
         if (candidate.startsWith("{")) return tryParseJsonObject(candidate)
         if (candidate.startsWith("[")) {
             val array = tryParseJsonArray(candidate) ?: return null
             if (!allowPrimitiveArray && !containsJsonObject(array)) return null
+            if (allowPrimitiveArray && !containsJsonObjectOrString(array)) return null
             return array
         }
         return null
+    }
+
+    /**
+     * Returns `true` when [candidate] contains only RFC 8259 JSON punctuation, whitespace,
+     * double-quoted strings, `true`/`false`/`null` literals, and JSON numbers outside strings.
+     *
+     * @param candidate Full balanced `{...}` or `[...]` slice to validate.
+     */
+    private fun hasStrictRfc8259Tokens(candidate: String): Boolean {
+        var i = INITIAL_SEARCH_INDEX
+        while (i < candidate.length) {
+            val ch = candidate[i]
+            when {
+                ch == '"' -> i = advancePastJsonString(candidate, i) ?: return false
+                ch.isWhitespace() || ch in STRICT_JSON_PUNCTUATION -> i++
+                else -> i = advancePastJsonLiteralOrNumber(candidate, i) ?: return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * Advances past a double-quoted JSON string starting at [openQuoteIndex], returning the index
+     * immediately after the closing `"`, or `null` if unterminated.
+     *
+     * @param candidate Input string containing a double-quoted literal.
+     * @param openQuoteIndex Index of the opening `"` character.
+     */
+    private fun advancePastJsonString(
+        candidate: String,
+        openQuoteIndex: Int,
+    ): Int? {
+        var i = openQuoteIndex + SINGLE_ITEM_COUNT
+        var escaped = false
+        while (i < candidate.length) {
+            val ch = candidate[i]
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == '"') {
+                return i + SINGLE_ITEM_COUNT
+            }
+            i++
+        }
+        return null
+    }
+
+    /**
+     * Advances past a bare RFC 8259 literal (`true`, `false`, `null`) or JSON number starting at
+     * [startIndex], returning the next index or `null` on non-standard tokens (bare identifiers,
+     * single quotes, `;`, `=`).
+     *
+     * @param candidate Input string containing candidate JSON.
+     * @param startIndex Index of the first non-whitespace, non-punctuation character.
+     */
+    private fun advancePastJsonLiteralOrNumber(
+        candidate: String,
+        startIndex: Int,
+    ): Int? {
+        var end = startIndex
+        while (end < candidate.length) {
+            val ch = candidate[end]
+            if (ch.isWhitespace() || ch in STRICT_JSON_PUNCTUATION) break
+            end++
+        }
+        val token = candidate.substring(startIndex, end)
+        val isValid = token in STRICT_JSON_LITERALS || STRICT_JSON_NUMBER_REGEX.matches(token)
+        return if (isValid) end else null
     }
 
     /**
@@ -774,6 +854,21 @@ object StructuredCoachJsonCodec {
     private fun containsJsonObject(array: JSONArray): Boolean {
         for (i in 0 until array.length()) {
             if (array.optJSONObject(i) != null) return true
+        }
+        return false
+    }
+
+    /**
+     * Returns `true` when [array] contains at least one non-null [JSONObject] or quoted [String]
+     * element so numeric bracket ranges like `[126, 144]` or `[1]` remain plain text.
+     *
+     * @param array Parsed [JSONArray] validated against RFC 8259 tokens.
+     */
+    private fun containsJsonObjectOrString(array: JSONArray): Boolean {
+        for (i in 0 until array.length()) {
+            val element = array.opt(i) ?: continue
+            if (element === JSONObject.NULL) continue
+            if (element is JSONObject || element is String) return true
         }
         return false
     }

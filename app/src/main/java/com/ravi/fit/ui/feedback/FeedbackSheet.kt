@@ -80,6 +80,7 @@ fun FeedbackSheet(
     var showDiagnosticsPreview by rememberSaveable { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     var submitResult by remember { mutableStateOf<FeedbackSubmitResult?>(null) }
+    var lastSubmittedDraft by remember { mutableStateOf<FeedbackDraft?>(null) }
 
     val diagnosticsMarkdown = remember(appContext) {
         FeedbackBundleBuilder.buildDiagnosticsMarkdown(appContext)
@@ -101,7 +102,15 @@ fun FeedbackSheet(
             FeedbackCategorySelector(selected = category, onSelect = { category = it })
             OutlinedTextField(
                 value = notes,
-                onValueChange = { notes = it },
+                onValueChange = { updatedNotes ->
+                    notes = updatedNotes
+                    if (updatedNotes.isNotEmpty()) {
+                        lastSubmittedDraft = null
+                        if (submitResult is FeedbackSubmitResult.GitHubIssueCreated) {
+                            submitResult = null
+                        }
+                    }
+                },
                 label = { Text(text = "What happened or what would help?") },
                 placeholder = { Text(text = "Short summary, steps, or gym-floor friction…") },
                 minLines = NOTES_MIN_LINES,
@@ -113,7 +122,12 @@ fun FeedbackSheet(
             OptInScreenshotToggleCard(
                 includeScreenshot = includeScreenshot,
                 screenshotPngBytes = preCapturedScreenshotPng,
-                onToggle = { includeScreenshot = it },
+                onToggle = { enabled ->
+                    includeScreenshot = enabled
+                    if (enabled) {
+                        lastSubmittedDraft = null
+                    }
+                },
             )
             SanitizedDiagnosticsPreviewCard(
                 diagnosticsMarkdown = diagnosticsMarkdown,
@@ -131,16 +145,30 @@ fun FeedbackSheet(
                     val draft = buildDraft(category, notes, includeScreenshot, preCapturedScreenshotPng, appContext)
                     isSubmitting = true
                     submitResult = null
+                    lastSubmittedDraft = null
                     coroutineScope.launch {
-                        submitResult = onSubmitToGitHub(draft)
+                        val result = onSubmitToGitHub(draft)
+                        submitResult = result
                         isSubmitting = false
+                        if (result is FeedbackSubmitResult.GitHubIssueCreated) {
+                            notes = ""
+                            includeScreenshot = false
+                            showDiagnosticsPreview = false
+                            lastSubmittedDraft = if (result.screenshotFallbackMessage != null) draft else null
+                        }
                     }
                 },
                 onShareBundle = {
-                    val draft = buildDraft(category, notes, includeScreenshot, preCapturedScreenshotPng, appContext)
-                    val bundleText = FeedbackBundleBuilder.buildShareFallbackText(draft)
-                    val pngToShare = if (includeScreenshot) preCapturedScreenshotPng else null
-                    onShareFallback(bundleText, pngToShare)
+                    val shareDraft = resolveShareDraft(
+                        notes = notes,
+                        includeScreenshot = includeScreenshot,
+                        lastSubmittedDraft = lastSubmittedDraft,
+                        category = category,
+                        screenshotPngBytes = preCapturedScreenshotPng,
+                        appContext = appContext,
+                    )
+                    val bundleText = FeedbackBundleBuilder.buildShareFallbackText(shareDraft)
+                    onShareFallback(bundleText, shareDraft.screenshotPngBytes)
                 },
             )
         }
@@ -448,6 +476,36 @@ private fun FeedbackActionButtons(
             Text(text = "Share Diagnostic Bundle")
         }
     }
+}
+
+/**
+ * Resolves the [FeedbackDraft] passed to the Android Share Sheet, preserving [lastSubmittedDraft]
+ * when a created issue still requires manual screenshot sharing before new notes are typed.
+ *
+ * @param notes Current notes input text.
+ * @param includeScreenshot Current opt-in screenshot toggle state.
+ * @param lastSubmittedDraft Most recent submitted draft retained for partial screenshot fallback.
+ * @param category Currently selected [FeedbackCategory].
+ * @param screenshotPngBytes Pre-captured screenshot PNG bytes, if available.
+ * @param appContext Sanitized [FeedbackAppContext] snapshot.
+ */
+private fun resolveShareDraft(
+    notes: String,
+    includeScreenshot: Boolean,
+    lastSubmittedDraft: FeedbackDraft?,
+    category: FeedbackCategory,
+    screenshotPngBytes: ByteArray?,
+    appContext: FeedbackAppContext,
+): FeedbackDraft = if (notes.isBlank() && !includeScreenshot && lastSubmittedDraft != null) {
+    lastSubmittedDraft
+} else {
+    buildDraft(
+        category = category,
+        notes = notes,
+        includeScreenshot = includeScreenshot,
+        screenshotPngBytes = screenshotPngBytes,
+        appContext = appContext,
+    )
 }
 
 /**
