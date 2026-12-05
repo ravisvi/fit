@@ -951,6 +951,82 @@ class Phase8PaletteCoachAndTailorUiTest {
         assertTrue(resumedSets.first { it.setId == secondSet.setId }.isCompleted)
     }
 
+    /**
+     * Test 9 (Issue #50): Verifies `StrengthHubScreen` -> `WorkoutCoachCard` renders an
+     * array-wrapped Strength debrief (`[{"headline": "...", "whatWentWell": [...]}]`) as a
+     * structured debrief (`✓ What Went Well`, `▲ Diagnosis`, `🎯 Next Lift Focus`, persisted
+     * `strengthFocusByTemplateId` cue) and an alternate-key follow-up (`"reply"`) with zero raw
+     * JSON tokens (`[`, `{`, `"headline":`, `"reply":`).
+     */
+    @Test
+    fun workoutCoachCard_onStrengthHub_rendersArrayWrappedDebriefAndAlternateFollowUpWithoutRawJson() {
+        val nowMillis = System.currentTimeMillis()
+        val arrayWrappedStrengthDebrief = """
+            [
+              {
+                "headline": "Strong vertical pull progression offset by premature failure on incline press.",
+                "whatWentWell": ["Assisted Pull-ups moved smoothly with full control."],
+                "diagnosis": ["Incline Dumbbell Press reached RIR 0 early on set 2."],
+                "nextStrengthFocus": {
+                  "headline": "Hold incline press load and aim for RIR 1–2",
+                  "loadAdjustmentHint": "Keep 50 lb DBs on incline; add 1 rep on pull-ups."
+                }
+              }
+            ]
+        """.trimIndent()
+        val alternateKeyFollowUp = """
+            {"reply": "Doing great! Keep tomorrow's run easy under 138 BPM."}
+        """.trimIndent()
+        val fixture = createPhase8Fixture(
+            rawRuns = emptyList(),
+            initialClockMillis = nowMillis,
+            coachReplies = ArrayDeque(listOf(arrayWrappedStrengthDebrief, alternateKeyFollowUp)),
+        )
+        seedCompletedHeavySquat(fixture = fixture, completedAtMillis = nowMillis - TWO_HOURS_MILLIS)
+
+        mountPhase8FitApp(fixture = fixture, darkTheme = true)
+        composeRule.onNodeWithTag("nav_strength").performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.completedSessions.size == SINGLE_STEP }
+        val strengthSessionId = fixture.strengthViewModel.uiState.value.completedSessions.single().sessionId
+        val strengthWorkoutKey = "strength:$strengthSessionId"
+
+        composeRule.onNodeWithTag("workout_coach_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("coach_question_input")
+            .performScrollTo()
+            .performTextInput("hey how's it going right now")
+        composeRule.onNodeWithTag("coach_send_button").performClick()
+        awaitCondition {
+            val msgs = fixture.coachViewModel.uiState.value.threadsByWorkoutKey[strengthWorkoutKey].orEmpty()
+            msgs.size >= TWO_MESSAGES && fixture.coachViewModel.uiState.value.loadingWorkoutKeys.isEmpty()
+        }
+
+        composeRule.onNodeWithTag("coach_structured_debrief_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("✓ What Went Well").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("▲ Diagnosis").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("🎯 Next Lift Focus").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Hold incline press load and aim for RIR 1–2").performScrollTo().assertIsDisplayed()
+        awaitCondition {
+            fixture.coachViewModel.uiState.value.strengthFocusByTemplateId.containsKey(
+                StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT,
+            )
+        }
+        composeRule.onAllNodes(hasText("\"headline\":", substring = true)).assertCountEquals(ZERO_INT)
+        composeRule.onAllNodes(hasText("[{", substring = true)).assertCountEquals(ZERO_INT)
+
+        composeRule.onNodeWithTag("coach_question_input")
+            .performScrollTo()
+            .performTextInput("What about tomorrow's run?")
+        composeRule.onNodeWithTag("coach_send_button").performClick()
+        awaitCondition {
+            val msgs = fixture.coachViewModel.uiState.value.threadsByWorkoutKey[strengthWorkoutKey].orEmpty()
+            msgs.size >= FOUR_MESSAGES && fixture.coachViewModel.uiState.value.loadingWorkoutKeys.isEmpty()
+        }
+        composeRule.onNodeWithText("Doing great! Keep tomorrow's run easy under 138 BPM.")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onAllNodes(hasText("\"reply\":", substring = true)).assertCountEquals(ZERO_INT)
+    }
+
     private fun seedCompletedHeavySquat(
         fixture: Phase8UiFixture,
         completedAtMillis: Long,
@@ -1094,6 +1170,7 @@ class Phase8PaletteCoachAndTailorUiTest {
                         hapticCueEmitter = HapticCueEmitter {},
                         tickDelayMillis = MANUAL_TICK_DISABLED,
                         coachRepository = coachRepo,
+                        clockMillis = { clockHolder.nowMillis },
                     )
                 }
             },

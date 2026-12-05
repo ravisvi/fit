@@ -6,7 +6,15 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Looper
 import android.view.View
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -16,6 +24,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -45,13 +55,22 @@ import com.ravi.fit.domain.aerobic.HeartRateSamplePoint
 import com.ravi.fit.domain.aerobic.RawRunRecord
 import com.ravi.fit.domain.aerobic.SpeedSamplePoint
 import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.PreRunBriefing
 import com.ravi.fit.domain.coach.RunCoachContext
+import com.ravi.fit.domain.hybrid.HybridTodaySummary
+import com.ravi.fit.domain.hybrid.LowerBodyFatigueWarning
+import com.ravi.fit.domain.strength.LayoffTier
+import com.ravi.fit.domain.strength.LegsReadiness
+import com.ravi.fit.domain.strength.TailoredWorkoutPlan
+import com.ravi.fit.domain.strength.TemplateContinuityStatus
+import com.ravi.fit.domain.strength.TimeBudget
 import com.ravi.fit.ui.navigation.FitApp
 import com.ravi.fit.ui.runs.RunsViewModel
 import com.ravi.fit.ui.settings.SettingsViewModel
 import com.ravi.fit.ui.strength.HapticCueEmitter
 import com.ravi.fit.ui.strength.StrengthViewModel
 import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.today.TodayScreen
 import java.io.File
 import java.io.FileOutputStream
 import java.time.DayOfWeek
@@ -66,6 +85,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -170,6 +190,93 @@ class Phase6StudioAndHybridGuardrailUiTest {
         composeRule.onNodeWithTag("active_workout_screen").assertIsDisplayed()
         composeRule.onNodeWithTag("nav_strength").assertDoesNotExist()
         composeRule.onNodeWithText(TITLE_HEAVY_DEADLIFT).assertIsDisplayed()
+    }
+
+    /**
+     * Regression test for Issue #42: verifies at `1.3x` font scale on `411dp x 891dp` that
+     * `today_run_coach_focus_line` and Next Lift CTAs (`Start Next Lift`, `Start Re-Entry`,
+     * `Start Ramp-Back`, and `✨ Customize`) render with zero visual text overflow, maintain
+     * `>= 48.dp` touch targets, and keep `today_open_nrc_button` and `today_start_next_lift_button`
+     * above the `891.dp` fold without scrolling.
+     */
+    @Test
+    fun todayScreen_largeFontScale_rendersUnclippedFocusAndNextLiftCtasAcrossLayoffTiers() {
+        val template = StrengthSeedCatalog.defaultTemplates()[NEXT_LIFT_TEMPLATE_INDEX]
+        var activeTier by mutableStateOf(LayoffTier.NORMAL_1_10D)
+        val briefing = PreRunBriefing(
+            wholeRunCapBpm = RECOVERY_CAP_BPM,
+            capReasonLine = "Why: Heavy Squat Based 25h ago",
+            sourceBadge = "Auto cue · Sat, Nov 28",
+            openingPaceChip = "Open Km 1–2 ~8:05/km",
+            durabilityGoalChip = "Goal: 46m continuous",
+            summaryLine = "Strong aerobic control last run; nudge continuous Zone 2 time toward 46m.",
+            isPeakSoreness = true,
+        )
+        val summary = HybridTodaySummary(
+            currentWeekRuns = TWO_SLOTS,
+            currentWeekStrengthSessions = SINGLE_STEP,
+            weeklyGoalSessions = WEEKLY_GOAL_THREE,
+            consecutiveGoalWeeks = SINGLE_STEP,
+            fatigueWarning = LowerBodyFatigueWarning(
+                triggerWorkoutTitle = "Heavy Squat Based",
+                hoursSinceLift = TWENTY_FIVE_HOURS_INT,
+                isPeakSorenessWindow = true,
+                suggestedRecoveryCeilingBpm = RECOVERY_CAP_BPM,
+                guidanceMessage = "Cap easy run near $RECOVERY_CAP_BPM BPM.",
+            ),
+        )
+
+        composeRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = LARGE_FONT_SCALE),
+            ) {
+                FitTheme(darkTheme = false) {
+                    Surface {
+                        TodayScreen(
+                            settings = UserSettings(),
+                            onNavigateToRuns = {},
+                            onNavigateToStrength = {},
+                            hybridSummary = summary,
+                            preRunBriefing = briefing,
+                            nextRecommendedTemplate = template,
+                            nextLiftStatus = buildTestContinuityStatus(template.templateId, template.title, activeTier),
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("today_run_coach_focus_line").assertIsDisplayed()
+        assertNoTextVisualOverflow("today_run_coach_focus_line")
+
+        val tierExpectations = listOf(
+            LayoffTier.NORMAL_1_10D to "Start Next Lift",
+            LayoffTier.RE_ENTRY_11_20D to "Start Re-Entry",
+            LayoffTier.RAMP_BACK_21D_PLUS to "Start Ramp-Back",
+        )
+        tierExpectations.forEach { (tier, expectedLabel) ->
+            activeTier = tier
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText(expectedLabel).assertIsDisplayed()
+            assertNoTextVisualOverflow("today_start_next_lift_button", expectedMaxLines = SINGLE_STEP)
+            assertNoTextVisualOverflow("today_customize_next_lift_button", expectedMaxLines = SINGLE_STEP)
+
+            val nrcBounds = composeRule.onNodeWithTag("today_open_nrc_button").getUnclippedBoundsInRoot()
+            val startBounds = composeRule.onNodeWithTag("today_start_next_lift_button").getUnclippedBoundsInRoot()
+            val customizeBounds = composeRule.onNodeWithTag("today_customize_next_lift_button").getUnclippedBoundsInRoot()
+
+            assertTrue(
+                "Expected >= 48.dp height on start CTA for $tier, was ${startBounds.bottom - startBounds.top}",
+                (startBounds.bottom - startBounds.top) >= MIN_TOUCH_TARGET_DP,
+            )
+            assertTrue(
+                "Expected >= 48.dp height on customize CTA for $tier, was ${customizeBounds.bottom - customizeBounds.top}",
+                (customizeBounds.bottom - customizeBounds.top) >= MIN_TOUCH_TARGET_DP,
+            )
+            assertTrue("Expected NRC CTA above 891.dp fold, bottom=${nrcBounds.bottom}", nrcBounds.bottom <= VIEWPORT_HEIGHT_DP.dp)
+            assertTrue("Expected Lift CTA above 891.dp fold for $tier, bottom=${startBounds.bottom}", startBounds.bottom <= VIEWPORT_HEIGHT_DP.dp)
+        }
     }
 
     /**
@@ -680,6 +787,73 @@ class Phase6StudioAndHybridGuardrailUiTest {
     }
 
     /**
+     * Asserts that every [TextLayoutResult] exposed by the node tagged [testTag] renders without
+     * ellipsization, vertical overflow, or horizontal glyph clipping.
+     *
+     * @param testTag Semantics `testTag` of the target text or button node.
+     * @param expectedMaxLines Optional upper bound on rendered line count.
+     */
+    private fun assertNoTextVisualOverflow(
+        testTag: String,
+        expectedMaxLines: Int? = null,
+    ) {
+        val node = composeRule.onNodeWithTag(testTag).fetchSemanticsNode()
+        val layoutResults = mutableListOf<TextLayoutResult>()
+        val action = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)
+        assertTrue("Expected GetTextLayoutResult action on $testTag", action != null)
+        assertTrue("Expected TextLayoutResult populated for $testTag", action?.action?.invoke(layoutResults) == true)
+        assertTrue("Expected non-empty TextLayoutResult list for $testTag", layoutResults.isNotEmpty())
+        layoutResults.forEach { result ->
+            val labelText = result.layoutInput.text.text
+            val isEllipsized = (ZERO_INT until result.lineCount).any(result::isLineEllipsized)
+            val isHorizontallyClipped = (ZERO_INT until result.lineCount).any { line ->
+                (result.getLineRight(line) - result.getLineLeft(line)) - result.size.width > TEXT_CLIP_EPSILON_PX
+            }
+            assertFalse("Expected zero ellipsization on '$testTag' ('$labelText')", isEllipsized)
+            assertFalse("Expected zero vertical overflow on '$testTag' ('$labelText')", result.didOverflowHeight)
+            assertFalse("Expected zero horizontal clipping on '$testTag' ('$labelText')", isHorizontallyClipped)
+            if (expectedMaxLines != null) {
+                assertTrue(
+                    "Expected <= $expectedMaxLines lines on '$testTag' ('$labelText'), was ${result.lineCount}",
+                    result.lineCount <= expectedMaxLines,
+                )
+            }
+        }
+    }
+
+    /**
+     * Builds a deterministic [TemplateContinuityStatus] for [layoffTier] UI CTA verification.
+     *
+     * @param templateId Target template identifier.
+     * @param templateTitle Display title of the template.
+     * @param layoffTier Continuity [LayoffTier] controlling the primary CTA label.
+     */
+    private fun buildTestContinuityStatus(
+        templateId: String,
+        templateTitle: String,
+        layoffTier: LayoffTier,
+    ): TemplateContinuityStatus = TemplateContinuityStatus(
+        templateId = templateId,
+        layoffTier = layoffTier,
+        daysSinceSameTemplate = FIVE_DAYS_INT,
+        badgeLabel = "Last: 5d ago",
+        lastSummaryLine = "Posterior Hinge + Overhead Press",
+        defaultSafePlan = TailoredWorkoutPlan(
+            templateId = templateId,
+            templateTitle = templateTitle,
+            isTimedCircuit = false,
+            layoffTier = layoffTier,
+            daysSinceSameTemplate = FIVE_DAYS_INT,
+            contextPillText = "Last: 5d ago",
+            rationale = "Continuity check",
+            focusBadge = "Steady",
+            legsReadiness = LegsReadiness.NORMAL,
+            timeBudget = TimeBudget.FULL,
+            exerciseDiffs = emptyList(),
+        ),
+    )
+
+    /**
      * In-memory [SettingsRepository] supporting Phase 6 Today, Runs, and Settings UI tests.
      *
      * @property initialSettings Starting [UserSettings] snapshot.
@@ -801,5 +975,12 @@ class Phase6StudioAndHybridGuardrailUiTest {
         private const val SINGLE_STEP: Int = 1
         private const val ZERO_INT: Int = 0
         private const val ZERO_LONG: Long = 0L
+        private const val NEXT_LIFT_TEMPLATE_INDEX: Int = 1
+        private const val RECOVERY_CAP_BPM: Int = 139
+        private const val TWENTY_FIVE_HOURS_INT: Int = 25
+        private const val FIVE_DAYS_INT: Int = 5
+        private const val LARGE_FONT_SCALE: Float = 1.3f
+        private const val TEXT_CLIP_EPSILON_PX: Float = 2f
+        private val MIN_TOUCH_TARGET_DP = 48.dp
     }
 }

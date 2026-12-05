@@ -83,6 +83,7 @@ class WearStrengthViewModel(
             foregroundSensorJob = null
             return
         }
+        leaseManager.retryActiveLeaseRegistration()
         if (foregroundSensorJob?.isActive == true) return
         foregroundSensorJob = viewModelScope.launch {
             foregroundHeartRateFlow.collect { bpm ->

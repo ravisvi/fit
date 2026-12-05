@@ -266,10 +266,32 @@ class ExtendedExerciseSubstitutionAndGymModeTest {
         assertTrue(allIds.contains(CABLE_TRICEPS_ID))
         assertTrue(allIds.contains(ROPE_PUSHDOWN_ID))
         assertTrue(allIds.contains(DUMBBELL_LATERAL_RAISE_ID))
+        assertTrue(allIds.contains(LYING_LEG_RAISES_ID))
         assertTrue(allIds.contains(CUSTOM_EXISTING_ID))
 
         val templates = fixture.strengthRepository.templatesFlow.first()
         assertEquals(listOf(CUSTOM_TEMPLATE_ID), templates.map { it.templateId })
+    }
+
+    /**
+     * Verifies `Lying Leg Raises` is seeded as a reps-based [MovementPattern.CORE] exercise and
+     * surfaced automatically as a curated Beginner-mode swap candidate for `Hanging Leg Raises`.
+     */
+    @Test
+    fun resolveSwapCandidates_lyingLegRaisesSurfacedForHangingLegRaisesInBeginnerMode() {
+        val catalog = StrengthSeedCatalog.defaultExercises()
+        val lyingLegRaises = catalog.first { it.exerciseId == LYING_LEG_RAISES_ID }
+        assertEquals("Lying Leg Raises", lyingLegRaises.name)
+        assertEquals(MovementPattern.CORE, lyingLegRaises.movementPattern)
+        assertFalse(lyingLegRaises.isTimedDefault)
+
+        val curatedCoreSwapIds = resolveIds(
+            exerciseId = HANGING_LEG_RAISES_ID,
+            pattern = MovementPattern.CORE,
+            mode = GymExperienceMode.BEGINNER,
+            curated = true,
+        )
+        assertTrue(curatedCoreSwapIds.contains(LYING_LEG_RAISES_ID))
     }
 
     /**
@@ -360,7 +382,7 @@ class ExtendedExerciseSubstitutionAndGymModeTest {
         composeRule.onNodeWithTag("swap_option_${DIPS_GROUP_ORDER}_$CABLE_TRICEPS_ID").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("swap_option_${DIPS_GROUP_ORDER}_$DUMBBELL_LATERAL_RAISE_ID").assertDoesNotExist()
         composeRule.onNodeWithTag("swap_browse_library_$DIPS_GROUP_ORDER").assertDoesNotExist()
-        composeRule.onNodeWithTag("swap_toggle_custom_$DIPS_GROUP_ORDER").assertDoesNotExist()
+        composeRule.onNodeWithTag("swap_toggle_custom_$DIPS_GROUP_ORDER").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("swap_exercise_$DIPS_GROUP_ORDER").performScrollTo().performClick()
     }
 
@@ -419,6 +441,64 @@ class ExtendedExerciseSubstitutionAndGymModeTest {
                 ?.exerciseName == "Overhead Cable Rope Extension"
         }
         composeRule.onNodeWithText("Overhead Cable Rope Extension").performScrollTo().assertIsDisplayed()
+    }
+
+    /**
+     * Verifies Issue #46 in default [GymExperienceMode.BEGINNER] mode:
+     * 1. Active workout `+ Add Exercise` exposes `+ Create Custom Exercise` with category chips and
+     *    appends the created movement to the live session (`hasStructuralChanges = true`).
+     * 2. Active workout `⇄ Swap` exposes `+ Create Custom & Swap` in Beginner mode so athletes can
+     *    create and swap to a custom movement with a chosen [MovementPattern] category.
+     */
+    @Test
+    fun uiFlow_beginnerModeMidWorkoutAddAndSwapSupportCustomExerciseWithCategory() {
+        val fixture = createAppFixture()
+        mountFitApp(fixture)
+
+        composeRule.onNodeWithTag("nav_strength").performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.templates.isNotEmpty() }
+        composeRule.onNodeWithTag("start_template_${StrengthSeedCatalog.TEMPLATE_HEAVY_BENCH}")
+            .performScrollTo()
+            .performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.activeSession != null }
+
+        composeRule.onNodeWithTag("add_exercise_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("exercise_picker_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("exercise_picker_filter_CORE").performScrollTo().performClick()
+        composeRule.onNodeWithTag("studio_toggle_custom_exercise_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("custom_exercise_creator_panel").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("custom_exercise_name_input").performTextReplacement(CUSTOM_ADD_EXERCISE_NAME)
+        composeRule.onNodeWithTag("create_custom_exercise_submit_button").performScrollTo().performClick()
+
+        awaitCondition {
+            val active = fixture.strengthViewModel.uiState.value.activeSession
+            active?.hasStructuralChanges == true &&
+                active.exerciseGroups.any {
+                    it.exerciseName == CUSTOM_ADD_EXERCISE_NAME && it.movementPattern == MovementPattern.CORE
+                }
+        }
+        composeRule.onNodeWithText(CUSTOM_ADD_EXERCISE_NAME).performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("swap_exercise_$HANGING_LEG_RAISE_GROUP_ORDER").performScrollTo().performClick()
+        composeRule.onNodeWithTag("swap_option_${HANGING_LEG_RAISE_GROUP_ORDER}_$LYING_LEG_RAISES_ID")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("swap_toggle_custom_$HANGING_LEG_RAISE_GROUP_ORDER").performScrollTo().performClick()
+        composeRule.onNodeWithTag("swap_custom_name_input_$HANGING_LEG_RAISE_GROUP_ORDER")
+            .performScrollTo()
+            .performTextReplacement(CUSTOM_SWAP_EXERCISE_NAME)
+        composeRule.onNodeWithTag("swap_custom_pattern_${HANGING_LEG_RAISE_GROUP_ORDER}_HINGE")
+            .performScrollTo()
+            .performClick()
+        composeRule.onNodeWithTag("swap_custom_submit_$HANGING_LEG_RAISE_GROUP_ORDER").performScrollTo().performClick()
+
+        awaitCondition {
+            val swapped = fixture.strengthViewModel.uiState.value.activeSession
+                ?.exerciseGroups
+                ?.getOrNull(HANGING_LEG_RAISE_GROUP_ORDER)
+            swapped?.exerciseName == CUSTOM_SWAP_EXERCISE_NAME && swapped.movementPattern == MovementPattern.HINGE
+        }
+        composeRule.onNodeWithText(CUSTOM_SWAP_EXERCISE_NAME).performScrollTo().assertIsDisplayed()
     }
 
     /**
@@ -573,9 +653,14 @@ class ExtendedExerciseSubstitutionAndGymModeTest {
         private const val HAMMER_CURL_ID = "hammer_curl"
         private const val PULL_UPS_ID = "pull_ups_negatives"
         private const val DB_BICEPS_CURL_ID = "dumbbell_biceps_curl"
+        private const val HANGING_LEG_RAISES_ID = "hanging_leg_raises"
+        private const val LYING_LEG_RAISES_ID = "lying_leg_raises"
         private const val CUSTOM_EXISTING_ID = "custom_belt_squat"
         private const val CUSTOM_TEMPLATE_ID = "custom_template_1"
+        private const val CUSTOM_ADD_EXERCISE_NAME = "Decline Reverse Crunch"
+        private const val CUSTOM_SWAP_EXERCISE_NAME = "Garhammer Raise"
         private const val DIPS_GROUP_ORDER = 3
+        private const val HANGING_LEG_RAISE_GROUP_ORDER = 4
         private const val EXPECTED_DIPS_SETS = 3
         private const val FIXED_CLOCK_MILLIS = 1_795_640_000_000L
         private const val AWAIT_TIMEOUT_NANOS = 10_000_000_000L
