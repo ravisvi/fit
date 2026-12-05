@@ -26,6 +26,8 @@ import com.ravi.fit.data.strength.OfflineFirstStrengthRepository
 import com.ravi.fit.data.strength.StrengthHeartRateSource
 import com.ravi.fit.data.strength.StrengthRepository
 import com.ravi.fit.data.strength.WearableStrengthHeartRateSource
+import com.ravi.fit.data.wear.PlayServicesWearCompanionGateway
+import com.ravi.fit.data.wear.StrengthCompanionGateway
 import com.ravi.fit.ui.strength.AndroidVibrationCueEmitter
 import com.ravi.fit.ui.strength.HapticCueEmitter
 
@@ -44,6 +46,7 @@ import com.ravi.fit.ui.strength.HapticCueEmitter
  * @property strengthRepository Offline-first [StrengthRepository] managing templates, live sessions, and sets.
  * @property healthConnectStrengthGateway [HealthConnectStrengthGateway] writing completed strength sessions and optional HR.
  * @property strengthHeartRateSource Strength-only [StrengthHeartRateSource] receiving live watch BPM over Wearable Data Layer.
+ * @property strengthCompanionGateway Wear Data Layer [StrengthCompanionGateway] for wrist rest timers.
  * @property hapticCueEmitter Haptics-only [HapticCueEmitter] for rest and circuit interval buzzes.
  * @property diagnosticLogBuffer Bounded in-memory [DiagnosticLogBuffer] recording sanitized app events.
  * @property gitHubTokenVault Hardware-backed `AndroidKeyStore` [GitHubTokenVault] for feedback PATs.
@@ -83,6 +86,9 @@ class AppContainer(context: Context) {
 
     /** Strength-only [StrengthHeartRateSource] streaming live Pixel Watch HR during active lifts. */
     val strengthHeartRateSource: StrengthHeartRateSource = obtainStrengthHeartRateSource(appContext)
+
+    /** Wear Data Layer [StrengthCompanionGateway] syncing Strength timers and watch commands. */
+    val strengthCompanionGateway: StrengthCompanionGateway = obtainStrengthCompanionGateway(appContext)
 
     /** Haptics-only [HapticCueEmitter] for rest and circuit interval buzzes (zero audio focus). */
     val hapticCueEmitter: HapticCueEmitter = obtainHapticCueEmitter(appContext)
@@ -130,6 +136,9 @@ class AppContainer(context: Context) {
 
         @Volatile
         private var cachedStrengthHeartRateSource: StrengthHeartRateSource? = null
+
+        @Volatile
+        private var cachedStrengthCompanionGateway: StrengthCompanionGateway? = null
 
         @Volatile
         private var cachedHapticCueEmitter: HapticCueEmitter? = null
@@ -298,6 +307,19 @@ class AppContainer(context: Context) {
             return cachedStrengthHeartRateSource ?: synchronized(this) {
                 cachedStrengthHeartRateSource ?: WearableStrengthHeartRateSource(appContext).also { created ->
                     cachedStrengthHeartRateSource = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared [StrengthCompanionGateway] syncing rest-timer snapshots to `:wear`.
+         *
+         * @param appContext Application-scoped [Context] resolving Wearable Play Services clients.
+         */
+        private fun obtainStrengthCompanionGateway(appContext: Context): StrengthCompanionGateway {
+            return cachedStrengthCompanionGateway ?: synchronized(this) {
+                cachedStrengthCompanionGateway ?: PlayServicesWearCompanionGateway(appContext).also { created ->
+                    cachedStrengthCompanionGateway = created
                 }
             }
         }
