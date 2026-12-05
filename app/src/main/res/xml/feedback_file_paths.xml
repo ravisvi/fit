@@ -4,4 +4,8 @@
     <cache-path
         name="feedback_screenshots"
         path="feedback_screenshots/" />
+    <!-- Strictly scoped to ephemeral weekly trainer snapshot cards inside app cacheDir. -->
+    <cache-path
+        name="weekly_snapshots"
+        path="weekly_snapshots/" />
 </paths>

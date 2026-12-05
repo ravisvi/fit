@@ -2,6 +2,8 @@ package com.ravi.fit.ui.runs
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -915,16 +917,12 @@ private fun RunsTopNextFocusCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
             ) {
-                Column(
+                RunsPreRunBriefingStrip(
+                    preRunBriefing = briefing,
+                    zone2CeilingBpm = zone2CeilingBpm,
+                    stripTestTag = "runs_pre_run_briefing_strip",
                     modifier = Modifier.weight(TITLE_FILL_WEIGHT),
-                    verticalArrangement = Arrangement.spacedBy(CompactSpacing),
-                ) {
-                    RunsPreRunBriefingStrip(
-                        preRunBriefing = briefing,
-                        zone2CeilingBpm = zone2CeilingBpm,
-                        stripTestTag = "runs_pre_run_briefing_strip",
-                    )
-                }
+                )
                 Button(
                     onClick = onLaunchNrc,
                     modifier = Modifier
@@ -957,18 +955,21 @@ private fun formatRunsLastRecap(latestRun: AnalyzedRun?): String {
 }
 
 /**
- * Compact 1-line pre-run briefing strip pairing a semantically colored HR cap pill with the
- * opening Km 1–2 pace guidance inside [NrcLaunchpadCard].
+ * Wrap-friendly pre-run briefing strip pairing a semantically colored HR cap pill with the
+ * opening Km 1–2 pace guidance inside [RunsTopNextFocusCard].
  *
  * @param preRunBriefing Reconciled [PreRunBriefing] supplying cap BPM and opening pace chip.
  * @param zone2CeilingBpm Configured Zone 2 ceiling BPM for semantic caution coloring.
- * @param stripTestTag Deterministic Compose test tag applied to the strip row.
+ * @param stripTestTag Deterministic Compose test tag applied to the strip container.
+ * @param modifier Layout [Modifier] applied to the wrapping strip container.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RunsPreRunBriefingStrip(
     preRunBriefing: PreRunBriefing,
     zone2CeilingBpm: Int,
     stripTestTag: String = "runs_pre_run_briefing_strip",
+    modifier: Modifier = Modifier,
 ) {
     val semantic = FitThemeTokens.semanticColors
     val (capContainer, capContent) = when {
@@ -976,15 +977,16 @@ private fun RunsPreRunBriefingStrip(
         preRunBriefing.wholeRunCapBpm < zone2CeilingBpm -> semantic.cautionContainer to semantic.onCautionContainer
         else -> semantic.zoneContainer to semantic.onZoneContainer
     }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    FlowRow(
         horizontalArrangement = Arrangement.spacedBy(CompactSpacing),
-        modifier = Modifier.testTag(stripTestTag),
+        verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+        modifier = modifier.testTag(stripTestTag),
     ) {
         Surface(
             shape = RoundedCornerShape(PillCornerRadius),
             color = capContainer,
             contentColor = capContent,
+            modifier = Modifier.align(Alignment.CenterVertically),
         ) {
             Text(
                 text = "Cap ≤ ${preRunBriefing.wholeRunCapBpm} BPM",
@@ -1000,8 +1002,9 @@ private fun RunsPreRunBriefingStrip(
             text = preRunBriefing.openingPaceChip,
             style = MaterialTheme.typography.labelSmall,
             color = semantic.coachAccent,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.CenterVertically)
+                .testTag("runs_opening_pace_chip"),
         )
     }
 }

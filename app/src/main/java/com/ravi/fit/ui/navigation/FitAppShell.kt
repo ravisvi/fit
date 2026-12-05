@@ -182,6 +182,8 @@ private const val NEXT_TEMPLATE_STEP = 1
  * @property coachUiState Reactive [CoachUiState] containing threads, loading flags, and key status.
  * @property onAskCoach Callback invoked with `(context, prompt)` when asking the AI Coach.
  * @property onClearCoachThread Callback invoked to clear a workout's persisted coach thread.
+ * @property onRetryCoachPrompt Callback invoked to retry the last failed prompt for a workout.
+ * @property onDismissCoachError Callback invoked to dismiss a transient coach error banner.
  * @property onShareText Callback invoked to launch `ACTION_SEND` for personal Gemini app handoff.
  * @property onSelectCoachModel Callback invoked when switching [GeminiCoachModel] in Settings.
  * @property onSaveGeminiApiKey Callback invoked to encrypt and save a Gemini API key in Settings.
@@ -205,6 +207,8 @@ data class ShellCoachCallbacks(
     val coachUiState: CoachUiState = CoachUiState(),
     val onAskCoach: (WorkoutCoachContext, String) -> Unit = { _, _ -> },
     val onClearCoachThread: (WorkoutCoachContext) -> Unit = {},
+    val onRetryCoachPrompt: (WorkoutCoachContext) -> Unit = {},
+    val onDismissCoachError: (WorkoutCoachContext) -> Unit = {},
     val onShareText: (String) -> Unit = {},
     val onSelectCoachModel: (GeminiCoachModel) -> Unit = {},
     val onSaveGeminiApiKey: (String) -> Unit = {},
@@ -311,6 +315,8 @@ private fun buildShellCoachCallbacks(
     coachUiState = coachUiState,
     onAskCoach = { context, prompt -> coachViewModel?.askCoach(context, prompt) },
     onClearCoachThread = { context -> coachViewModel?.clearThread(context) },
+    onRetryCoachPrompt = { context -> coachViewModel?.retryLastPrompt(context) },
+    onDismissCoachError = { context -> coachViewModel?.dismissError(context) },
     onShareText = onShareText,
     onSelectCoachModel = viewModel::selectCoachModel,
     onSaveGeminiApiKey = viewModel::saveGeminiApiKey,
@@ -344,9 +350,12 @@ private fun buildStrengthLoggerCallbacks(vm: StrengthViewModel?): StrengthLogger
         onSetExactWeight = vm::setExactWeight,
         onSetExactRepsOrSeconds = vm::setExactRepsOrSeconds,
         onSelectRir = vm::selectRir,
+        onSelectRirWithDraft = vm::selectRir,
         onCycleSetType = vm::cycleSetType,
         onToggleSetCompleted = vm::toggleSetCompleted,
+        onToggleSetCompletedWithDraft = vm::toggleSetCompleted,
         onAddSet = vm::addSet,
+        onAddSetWithDraft = vm::addSet,
         onRemoveSet = vm::removeSet,
         onMoveExercise = vm::moveExercise,
         onSwapExercise = vm::swapExercise,
@@ -1093,6 +1102,8 @@ private fun StrengthDestination(
                 onShareToGeminiApp = coachCallbacks.onShareText,
                 onOpenSettings = { navigateToTopLevelTab(navController, TopLevelTab.SETTINGS) },
                 onClearThread = { coachCallbacks.onClearCoachThread(strengthContext) },
+                onRetryLastPrompt = { coachCallbacks.onRetryCoachPrompt(strengthContext) },
+                onDismissError = { coachCallbacks.onDismissCoachError(strengthContext) },
                 onAcceptProposedRunFocus = coachCallbacks.onAcceptProposedRunFocus,
                 onAcceptProposedStrengthSwap = coachCallbacks.onAcceptProposedStrengthSwap,
                 onSaveBodyNote = coachCallbacks.onSaveBodyNote,
@@ -1417,6 +1428,9 @@ private fun TodayDestination(
         onDismissRunCue = coachCallbacks.onDismissRunCue,
         activeWorkoutTitle = strengthState.activeSession?.title,
         onResumeActiveWorkout = { navigateToActiveWorkout(navController) },
+        analyzedRuns = runsUiState.analyzedRuns,
+        completedStrengthSessions = strengthState.completedSessions,
+        clockMillis = clockMillis,
     )
 }
 
@@ -1635,6 +1649,8 @@ private fun RunDetailDestination(
                 onShareToGeminiApp = coachCallbacks.onShareText,
                 onOpenSettings = { navigateToTopLevelTab(navController, TopLevelTab.SETTINGS) },
                 onClearThread = { coachCallbacks.onClearCoachThread(runCoachContext) },
+                onRetryLastPrompt = { coachCallbacks.onRetryCoachPrompt(runCoachContext) },
+                onDismissError = { coachCallbacks.onDismissCoachError(runCoachContext) },
                 onAcceptProposedRunFocus = coachCallbacks.onAcceptProposedRunFocus,
                 onAcceptProposedStrengthSwap = coachCallbacks.onAcceptProposedStrengthSwap,
                 onSaveBodyNote = coachCallbacks.onSaveBodyNote,
