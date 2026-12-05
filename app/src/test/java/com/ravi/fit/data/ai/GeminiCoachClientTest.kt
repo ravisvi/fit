@@ -36,7 +36,10 @@ import com.ravi.fit.domain.strength.WorkoutTemplate
 import com.ravi.fit.ui.coach.CoachMarkdownFormatter
 import java.io.File
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
 import kotlinx.coroutines.flow.Flow
@@ -213,6 +216,102 @@ class GeminiCoachClientTest {
         val failoverOutcome = failoverClient.generateCoachReply(sampleRunContext(), emptyList(), "Help", "gemini-4-hydrogen")
         assertTrue(failoverOutcome is GeminiCoachResult.Failure)
         assertTrue((failoverOutcome as GeminiCoachResult.Failure).userMessage.contains("429"))
+    }
+
+    /**
+     * Verifies issue #51: a transient [UnknownHostException] during DNS handoff retries once on
+     * the primary model and succeeds without burning fallback models.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun generateCoachReply_retriesOnceOnTransientUnknownHostException_andSucceedsOnPrimaryModel() = runTest {
+        val vault = FakeApiKeyVault(activeKey = "test_key_dns_retry_1234")
+        val transport = SequencedCoachHttpTransport(
+            outcomes = ArrayDeque(
+                listOf(
+                    Result.failure(
+                        UnknownHostException(
+                            "Unable to resolve host \"generativelanguage.googleapis.com\": No address associated with hostname",
+                        ),
+                    ),
+                    Result.success(HTTP_OK to buildGeminiJsonReply("Recovered after DNS handoff.")),
+                ),
+            ),
+        )
+        val client = GeminiCoachClient(apiKeyVault = vault, transport = transport)
+
+        val outcome = client.generateCoachReply(sampleRunContext(), emptyList(), "Analyze splits", "gemini-2.5-pro")
+
+        assertTrue(outcome is GeminiCoachResult.Success)
+        assertEquals("Recovered after DNS handoff.", (outcome as GeminiCoachResult.Success).replyText)
+        assertEquals(2, transport.callCount)
+        assertEquals(2_000L, testScheduler.currentTime)
+        assertTrue(transport.lastEndpointUrl.endsWith("/gemini-2.5-pro:generateContent"))
+    }
+
+    /**
+     * Verifies issue #51: persistent [UnknownHostException], [ConnectException],
+     * [NoRouteToHostException], and [SocketTimeoutException] return athlete-friendly copy without
+     * raw hostnames or libc jargon, and do not loop transient DNS retries across fallback models.
+     */
+    @Test
+    fun generateCoachReply_mapsPersistentDnsAndSocketErrorsToFriendlyCopyWithoutRawHostname() = runTest {
+        val vault = FakeApiKeyVault(activeKey = "test_key_dns_friendly_5678")
+        val unknownHostTransport = SequencedCoachHttpTransport(
+            outcomes = ArrayDeque(
+                listOf(
+                    Result.failure(
+                        UnknownHostException(
+                            "Unable to resolve host \"generativelanguage.googleapis.com\": No address associated with hostname",
+                        ),
+                    ),
+                    Result.failure(
+                        UnknownHostException(
+                            "Unable to resolve host \"generativelanguage.googleapis.com\": No address associated with hostname",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val client = GeminiCoachClient(apiKeyVault = vault, transport = unknownHostTransport)
+        val dnsFailure = client.generateCoachReply(sampleRunContext(), emptyList(), "Analyze", "gemini-2.5-pro")
+        assertTrue(dnsFailure is GeminiCoachResult.Failure)
+        val dnsMsg = (dnsFailure as GeminiCoachResult.Failure).userMessage
+        assertEquals(2, unknownHostTransport.callCount)
+        assertFalse(dnsMsg.contains("generativelanguage.googleapis.com"))
+        assertFalse(dnsMsg.contains("No address associated with hostname"))
+        assertTrue(dnsMsg.contains("Check your internet connection"))
+
+        listOf(
+            ConnectException("Failed to connect to generativelanguage.googleapis.com/142.250.0.1:443"),
+            NoRouteToHostException("No route to host generativelanguage.googleapis.com"),
+        ).forEach { networkException ->
+            val transport = SequencedCoachHttpTransport(
+                outcomes = ArrayDeque(listOf(Result.failure(networkException), Result.failure(networkException))),
+            )
+            val result = GeminiCoachClient(apiKeyVault = vault, transport = transport)
+                .generateCoachReply(sampleRunContext(), emptyList(), "Analyze", "gemini-2.5-pro")
+            assertTrue(result is GeminiCoachResult.Failure)
+            val msg = (result as GeminiCoachResult.Failure).userMessage
+            assertFalse(msg.contains("generativelanguage.googleapis.com"))
+            assertTrue(msg.contains("Check your internet connection"))
+        }
+
+        val timeoutTransport = SequencedCoachHttpTransport(
+            outcomes = ArrayDeque(
+                listOf(
+                    Result.failure(SocketTimeoutException("failed to connect to generativelanguage.googleapis.com")),
+                    Result.failure(SocketTimeoutException("failed to connect to generativelanguage.googleapis.com")),
+                    Result.failure(SocketTimeoutException("failed to connect to generativelanguage.googleapis.com")),
+                ),
+            ),
+        )
+        val timeoutResult = GeminiCoachClient(apiKeyVault = vault, transport = timeoutTransport)
+            .generateCoachReply(sampleRunContext(), emptyList(), "Analyze", "gemini-2.5-pro")
+        assertTrue(timeoutResult is GeminiCoachResult.Failure)
+        val timeoutMsg = (timeoutResult as GeminiCoachResult.Failure).userMessage
+        assertFalse(timeoutMsg.contains("generativelanguage.googleapis.com"))
+        assertTrue(timeoutMsg.contains("timed out"))
     }
 
     /**
@@ -723,6 +822,8 @@ private class SequencedCoachHttpTransport(
 ) : CoachHttpTransport {
     /** Total requests received. */
     var callCount: Int = 0
+    /** Most recent endpoint URL passed to [postGenerateContent]. */
+    var lastEndpointUrl: String = ""
 
     override suspend fun postGenerateContent(
         endpointUrl: String,
@@ -730,6 +831,7 @@ private class SequencedCoachHttpTransport(
         requestJsonBody: String,
     ): Pair<Int, String> {
         callCount += 1
+        lastEndpointUrl = endpointUrl
         val next = outcomes.removeFirst()
         return next.getOrThrow()
     }

@@ -6,13 +6,18 @@ import com.ravi.fit.domain.coach.CoachRole
 import com.ravi.fit.domain.coach.WorkoutCoachContext
 import java.io.BufferedReader
 import java.io.InputStream
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -82,6 +87,7 @@ class HttpsUrlConnectionCoachTransport(
             requestMethod = HTTP_METHOD_POST
             connectTimeout = CONNECT_TIMEOUT_MILLIS
             readTimeout = READ_TIMEOUT_MILLIS
+            useCaches = false
             doInput = true
             doOutput = true
             setRequestProperty(HEADER_CONTENT_TYPE, CONTENT_TYPE_JSON)
@@ -134,10 +140,12 @@ class HttpsUrlConnectionCoachTransport(
  *
  * @property apiKeyVault Secure vault supplying the active Gemini API key.
  * @property transport HTTPS transport executing `generateContent` requests.
+ * @property transientRetryDelayMillis Delay in milliseconds before retrying once on transient DNS/socket errors.
  */
 class GeminiCoachClient(
     private val apiKeyVault: ApiKeyVault,
     private val transport: CoachHttpTransport = HttpsUrlConnectionCoachTransport(),
+    private val transientRetryDelayMillis: Long = TRANSIENT_RETRY_DELAY_MILLIS,
 ) {
 
     /**
@@ -233,7 +241,9 @@ class GeminiCoachClient(
     }
 
     /**
-     * Executes one HTTPS POST attempt against [endpointUrl] and flags whether failover applies.
+     * Executes one HTTPS POST attempt against [endpointUrl], performing one bounded retry after
+     * [TRANSIENT_RETRY_DELAY_MILLIS] on transient DNS/socket setup errors, and flags whether
+     * model failover applies.
      *
      * @param endpointUrl Full HTTPS Gemini `generateContent` URL.
      * @param apiKey Active Gemini API key.
@@ -245,10 +255,10 @@ class GeminiCoachClient(
         requestBody: String,
     ): ModelAttemptOutcome {
         return try {
-            val (statusCode, rawBody) = transport.postGenerateContent(
+            val (statusCode, rawBody) = executeTransportWithTransientRetry(
                 endpointUrl = endpointUrl,
                 apiKey = apiKey,
-                requestJsonBody = requestBody,
+                requestBody = requestBody,
             )
             val outcome = parseHttpOutcome(statusCode = statusCode, rawBody = rawBody, apiKey = apiKey)
             val retryNextModel = statusCode in FAILOVER_HTTP_STATUS_CODES
@@ -260,16 +270,81 @@ class GeminiCoachClient(
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (exception: Exception) {
-            val scrubbed = scrubSecret(exception.message, apiKey)
-            val message = if (scrubbed.isBlank()) {
-                DEFAULT_NETWORK_ERROR
-            } else {
-                "Network error calling Gemini Coach: $scrubbed"
-            }
             ModelAttemptOutcome(
-                result = GeminiCoachResult.Failure(message),
+                result = GeminiCoachResult.Failure(mapNetworkExceptionMessage(exception, apiKey)),
                 shouldFailover = exception is SocketTimeoutException,
             )
+        }
+    }
+
+    /**
+     * Executes [CoachHttpTransport.postGenerateContent] and retries once after
+     * [TRANSIENT_RETRY_DELAY_MILLIS] when a transient DNS or connection-setup error occurs.
+     *
+     * @param endpointUrl Full HTTPS Gemini `generateContent` URL.
+     * @param apiKey Active Gemini API key.
+     * @param requestBody Serialized JSON request payload.
+     */
+    private suspend fun executeTransportWithTransientRetry(
+        endpointUrl: String,
+        apiKey: String,
+        requestBody: String,
+    ): Pair<Int, String> {
+        return try {
+            transport.postGenerateContent(
+                endpointUrl = endpointUrl,
+                apiKey = apiKey,
+                requestJsonBody = requestBody,
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (exception: Exception) {
+            if (!isTransientConnectionException(exception)) {
+                throw exception
+            }
+            // Wait past Android's 2s negative InetAddress DNS cache during Wi-Fi/cellular handoff.
+            delay(transientRetryDelayMillis)
+            transport.postGenerateContent(
+                endpointUrl = endpointUrl,
+                apiKey = apiKey,
+                requestJsonBody = requestBody,
+            )
+        }
+    }
+
+    /**
+     * Returns `true` when [exception] represents a transient DNS resolution or socket-setup failure.
+     *
+     * @param exception Network exception thrown by [CoachHttpTransport].
+     */
+    private fun isTransientConnectionException(exception: Exception): Boolean =
+        exception is UnknownHostException ||
+            exception is ConnectException ||
+            exception is NoRouteToHostException ||
+            exception is SocketException
+
+    /**
+     * Maps [exception] to athlete-friendly guidance without leaking raw hostnames, libc strings, or
+     * [apiKey] secrets.
+     *
+     * @param exception Network exception thrown during a Gemini request.
+     * @param apiKey Active Gemini API key scrubbed defensively from generic messages.
+     */
+    private fun mapNetworkExceptionMessage(
+        exception: Exception,
+        apiKey: String,
+    ): String {
+        if (isTransientConnectionException(exception)) {
+            return DEFAULT_NETWORK_ERROR
+        }
+        if (exception is SocketTimeoutException) {
+            return TIMEOUT_NETWORK_ERROR
+        }
+        val scrubbed = scrubSecret(exception.message, apiKey)
+        return if (scrubbed.isBlank()) {
+            DEFAULT_NETWORK_ERROR
+        } else {
+            "Network error calling Gemini Coach: $scrubbed"
         }
     }
 
@@ -571,8 +646,11 @@ class GeminiCoachClient(
         private const val PRIORITY_TRANSIENT_SERVER: Int = 2
         private const val PRIORITY_OTHER_HTTP: Int = 1
         private const val PRIORITY_NETWORK_FAILURE: Int = 0
+        private const val TRANSIENT_RETRY_DELAY_MILLIS: Long = 2_000L
         private const val DEFAULT_NETWORK_ERROR: String =
-            "Unable to reach Gemini API. Check your internet connection and try again."
+            "Unable to reach Gemini Coach right now. Check your internet connection and try again."
+        private const val TIMEOUT_NETWORK_ERROR: String =
+            "Gemini Coach timed out before finishing. Check your connection and tap Retry."
         private const val EMPTY_CANDIDATE_MESSAGE: String =
             "Gemini returned an empty response. Try asking again or switching models in Settings."
     }
