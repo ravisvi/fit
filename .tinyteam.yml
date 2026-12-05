@@ -20,14 +20,20 @@ scopes:
   backlog_label: scope:backlog
 
 security:
-  max_handoffs_per_thread: 4
+  # Raised from 4 -> 12 so multi-round developer <-> pm/ux_qa/triager -> merge loops do not silently stall.
+  max_handoffs_per_thread: 12
   owner_only_comment_triggers: true
   require_owner_approval_for_tuner_and_external: true
-  max_pr_files: 6
+  # Interim ceiling until ravisvi/tinyteam#3 excludes test files & Roborazzi golden PNGs from file counts
+  # (local developer.md enforces <= 6 production source files separately).
+  max_pr_files: 16
   max_pr_net_loc: 1000
   protected_paths:
     - app/src/main/java/com/ravi/fit/data/local/FitDatabase.kt
+    - app/src/main/java/com/ravi/fit/data/ai/SecureApiKeyStore.kt
+    - app/src/main/java/com/ravi/fit/data/feedback/SecureGitHubTokenStore.kt
     - app/src/main/AndroidManifest.xml
+    - wear/src/main/AndroidManifest.xml
     - gradle/libs.versions.toml
 
 models:

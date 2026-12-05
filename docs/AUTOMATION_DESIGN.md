@@ -25,9 +25,9 @@ Build **`tinyteam`**—an open-source autonomous product & engineering team pack
 6. **`team_tuner`** *(Optional, opt-in via `.tinyteam.yml`)* — Analyzes human pushbacks, PR review comments, and harness failures in a consumer repo and files sanitized improvement issues (or Draft PRs) back onto `ravisvi/tinyteam`, where `tinyteam`'s own agents triage and fix them.
 
 ### Hard Guardrails (Enforced Globally + Per-Repo)
-- **No Unapproved Auto-Merge:** `developer` opens PRs only; humans merge PRs with green CI.
+- **Risk-Gated Merge Ownership (`v0.5` Evolution — `ravisvi/tinyteam#3`):** Never push directly to `main`. In `supervised` mode (default for new repos), humans merge every PR. On **SimplyFit** (local `.tinyteam/agents/*.md` overrides now, native `autonomy.mode: autonomous` once `ravisvi/tinyteam#3` ships), `developer` may squash-merge low-risk PRs (`gh pr merge --squash --delete-branch`) **only after** required reviews (`pm`, conditional `ux_qa`, and Staff-bar `LGTM`) + green CI checks—while all risky, protected-path, `scope:backlog`, `team_tuner`, and external PRs still halt at `state:needs-human-approval`.
 - **Zero-Git Secret Policy:** Never commit, log, or leak API keys/tokens in code, tests, screenshots, telemetry, or PR bodies.
-- **Target-Repo Rules Respected:** Every agent loads the consumer repo's `AGENTS.md` and PRD path from `.tinyteam.yml` (for SimplyFit: **Zero Audio Focus**, single-module `:app` `v0` boundaries, and Room migration safety).
+- **Target-Repo Rules Respected:** Every agent loads the consumer repo's `AGENTS.md` and PRD path from `.tinyteam.yml` (for SimplyFit: **Zero Audio Focus**, watch-native running / Strength-only `:wear` boundaries, and Room migration safety).
 
 ---
 
