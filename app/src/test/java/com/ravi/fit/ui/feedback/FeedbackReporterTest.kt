@@ -1,8 +1,14 @@
 package com.ravi.fit.ui.feedback
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Looper
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -11,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -44,6 +51,7 @@ import com.ravi.fit.ui.navigation.FitApp
 import com.ravi.fit.ui.settings.SettingsViewModel
 import com.ravi.fit.ui.strength.StrengthViewModel
 import com.ravi.fit.ui.theme.FitTheme
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -379,6 +387,184 @@ class FeedbackReporterTest {
     }
 
     /**
+     * Verifies successful GitHub issue creation clears notes, resets opt-in screenshot toggle and
+     * preview, collapses diagnostics preview, disables duplicate submission, keeps the created
+     * banner visible until new notes are typed, and enables consecutive reporting.
+     */
+    @Test
+    fun feedbackSheet_gitHubIssueCreatedClearsFormAndKeepsBannerUntilNewInput() {
+        val pngBytes = buildValidPngBytes()
+        val submittedDrafts = mutableListOf<FeedbackDraft>()
+        composeRule.setContent {
+            FitTheme(darkTheme = true) {
+                FeedbackSheet(
+                    appContext = sampleAppContext(),
+                    tokenVaultStatus = ApiKeyVaultStatus(ApiKeySource.ENCRYPTED_ON_DEVICE, "••••1234"),
+                    preCapturedScreenshotPng = pngBytes,
+                    onSubmitToGitHub = { draft ->
+                        submittedDrafts.add(draft)
+                        FeedbackSubmitResult.GitHubIssueCreated(
+                            issueNumber = 48,
+                            issueUrl = "https://github.com/ravisvi/fit/issues/48",
+                            screenshotUploaded = true,
+                        )
+                    },
+                    onShareFallback = { _, _ -> },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("feedback_submit_github_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("feedback_notes_input").performTextInput("Timer flickered during rest")
+        composeRule.onNodeWithTag("feedback_include_screenshot_switch").performScrollTo().performClick()
+        composeRule.onNodeWithTag("feedback_include_screenshot_switch").assertIsOn()
+        composeRule.onNodeWithTag("feedback_screenshot_preview").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("feedback_toggle_diagnostics_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("feedback_diagnostics_preview").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("feedback_submit_github_button").performScrollTo().assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, submittedDrafts.size)
+        assertEquals("Timer flickered during rest", submittedDrafts.single().notes)
+        assertEditableTextEquals("feedback_notes_input", "")
+        composeRule.onNodeWithTag("feedback_include_screenshot_switch").assertIsOff()
+        composeRule.onNodeWithTag("feedback_screenshot_preview").assertDoesNotExist()
+        composeRule.onNodeWithTag("feedback_diagnostics_preview").assertDoesNotExist()
+        composeRule.onNodeWithTag("feedback_submit_github_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("feedback_submit_result_banner").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Filed GitHub Issue #48").assertIsDisplayed()
+
+        // Starting a second consecutive report clears the stale banner and re-enables Submit.
+        composeRule.onNodeWithTag("feedback_notes_input").performScrollTo().performTextInput("Second issue")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("feedback_submit_result_banner").assertDoesNotExist()
+        composeRule.onNodeWithTag("feedback_submit_github_button").assertIsEnabled()
+    }
+
+    /**
+     * Verifies failed submission (`FallbackRequired`) preserves typed notes, opt-in screenshot
+     * selection, and diagnostics preview so the athlete never loses their draft.
+     */
+    @Test
+    fun feedbackSheet_fallbackRequiredPreservesUserDraftAndControls() {
+        val pngBytes = buildValidPngBytes()
+        composeRule.setContent {
+            FitTheme(darkTheme = true) {
+                FeedbackSheet(
+                    appContext = sampleAppContext(),
+                    tokenVaultStatus = ApiKeyVaultStatus(ApiKeySource.ENCRYPTED_ON_DEVICE, "••••1234"),
+                    preCapturedScreenshotPng = pngBytes,
+                    onSubmitToGitHub = {
+                        FeedbackSubmitResult.FallbackRequired(
+                            reason = "Network unavailable — tap Share Bundle to send your notes and diagnostics offline.",
+                        )
+                    },
+                    onShareFallback = { _, _ -> },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("feedback_notes_input").performTextInput("Offline crash on runs tab")
+        composeRule.onNodeWithTag("feedback_include_screenshot_switch").performScrollTo().performClick()
+        composeRule.onNodeWithTag("feedback_toggle_diagnostics_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("feedback_submit_github_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("feedback_submit_result_banner").performScrollTo().assertIsDisplayed()
+        assertEditableTextEquals("feedback_notes_input", "Offline crash on runs tab")
+        composeRule.onNodeWithTag("feedback_include_screenshot_switch").assertIsOn()
+        composeRule.onNodeWithTag("feedback_screenshot_preview").assertIsDisplayed()
+        composeRule.onNodeWithTag("feedback_diagnostics_preview").assertIsDisplayed()
+        composeRule.onNodeWithTag("feedback_submit_github_button").assertIsEnabled()
+    }
+
+    /**
+     * Verifies partial screenshot fallback (`GitHubIssueCreated` with non-null
+     * `screenshotFallbackMessage`) clears visible form controls while retaining the submitted draft
+     * for 1-tap PNG sharing via `feedback_share_fallback_button` until new notes are entered.
+     */
+    @Test
+    fun feedbackSheet_partialScreenshotFallbackRetainsShareBundleUntilNewNotes() {
+        val pngBytes = buildValidPngBytes()
+        val sharedCalls = mutableListOf<Pair<String, ByteArray?>>()
+        composeRule.setContent {
+            FitTheme(darkTheme = true) {
+                FeedbackSheet(
+                    appContext = sampleAppContext(),
+                    tokenVaultStatus = ApiKeyVaultStatus(ApiKeySource.ENCRYPTED_ON_DEVICE, "••••1234"),
+                    preCapturedScreenshotPng = pngBytes,
+                    onSubmitToGitHub = {
+                        FeedbackSubmitResult.GitHubIssueCreated(
+                            issueNumber = 100,
+                            issueUrl = "https://github.com/ravisvi/fit/issues/100",
+                            screenshotUploaded = false,
+                            screenshotFallbackMessage = "Issue submitted without screenshot (token lacks Contents write access) — tap Share Bundle to attach the PNG.",
+                        )
+                    },
+                    onShareFallback = { text, bytes -> sharedCalls.add(text to bytes) },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("feedback_notes_input").performTextInput("Contents 403 partial fallback")
+        composeRule.onNodeWithTag("feedback_include_screenshot_switch").performScrollTo().performClick()
+        composeRule.onNodeWithTag("feedback_submit_github_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertEditableTextEquals("feedback_notes_input", "")
+        composeRule.onNodeWithTag("feedback_include_screenshot_switch").assertIsOff()
+        composeRule.onNodeWithTag("feedback_submit_github_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("feedback_submit_result_banner").performScrollTo().assertIsDisplayed()
+
+        // Tapping Share Diagnostic Bundle while blank shares the retained draft and PNG bytes.
+        composeRule.onNodeWithTag("feedback_share_fallback_button").performScrollTo().performClick()
+        assertEquals(1, sharedCalls.size)
+        assertTrue(sharedCalls[0].first.contains("Contents 403 partial fallback"))
+        assertTrue(sharedCalls[0].second?.contentEquals(pngBytes) == true)
+
+        // Typing a fresh report clears the retained fallback draft and shares only the new report.
+        composeRule.onNodeWithTag("feedback_notes_input").performScrollTo().performTextInput("Fresh follow-up")
+        composeRule.onNodeWithTag("feedback_share_fallback_button").performScrollTo().performClick()
+        assertEquals(2, sharedCalls.size)
+        assertTrue(sharedCalls[1].first.contains("Fresh follow-up"))
+        assertNull(sharedCalls[1].second)
+    }
+
+    /**
+     * Asserts the `EditableText` semantics property of node [testTag] equals [expectedText].
+     *
+     * @param testTag Compose test tag identifying the `OutlinedTextField`.
+     * @param expectedText Expected editable text contents.
+     */
+    private fun assertEditableTextEquals(
+        testTag: String,
+        expectedText: String,
+    ) {
+        composeRule.onNodeWithTag(testTag).assert(
+            SemanticsMatcher.expectValue(
+                SemanticsProperties.EditableText,
+                AnnotatedString(expectedText),
+            ),
+        )
+    }
+
+    /**
+     * Encodes a valid 1x1 PNG bitmap so [android.graphics.BitmapFactory] decodes the opt-in
+     * screenshot preview inside Robolectric tests.
+     */
+    private fun buildValidPngBytes(): ByteArray {
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        return ByteArrayOutputStream().use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, PNG_QUALITY, out)
+            out.toByteArray()
+        }
+    }
+
+    /**
      * Builds a deterministic [FeedbackAppContext] for payload and redaction unit tests.
      */
     private fun sampleAppContext(): FeedbackAppContext = FeedbackAppContext(
@@ -454,6 +640,7 @@ class FeedbackReporterTest {
         private const val AWAIT_TIMEOUT_NANOS: Long = 5_000_000_000L
         private const val POLL_SLEEP_MILLIS: Long = 10L
         private const val TEARDOWN_SETTLE_MILLIS: Long = 50L
+        private const val PNG_QUALITY: Int = 100
         private val SAMPLE_PNG_BYTES: ByteArray = byteArrayOf(
             0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
         )
