@@ -1,0 +1,196 @@
+name: Play Internal Testing Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+  workflow_dispatch:
+    inputs:
+      release_status:
+        description: "Google Play release status (completed after exiting Draft state, or draft before)"
+        required: false
+        default: "completed"
+        type: choice
+        options:
+          - completed
+          - draft
+      version_name:
+        description: "Optional versionName override (defaults to 0.2.<run_number>)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: play-internal-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Publish Internal Testing AABs
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compute disjoint phone and Wear OS version metadata
+        id: version
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name || '' }}
+          INPUT_RELEASE_STATUS: ${{ inputs.release_status || 'completed' }}
+        run: |
+          APP_VERSION_CODE=$((10 + GITHUB_RUN_NUMBER * 2))
+          WEAR_VERSION_CODE=$((11 + GITHUB_RUN_NUMBER * 2))
+          VERSION_NAME="${INPUT_VERSION_NAME}"
+          if [ -z "$VERSION_NAME" ]; then
+            VERSION_NAME="0.2.${GITHUB_RUN_NUMBER}"
+          fi
+          {
+            echo "app_version_code=${APP_VERSION_CODE}"
+            echo "wear_version_code=${WEAR_VERSION_CODE}"
+            echo "version_name=${VERSION_NAME}"
+            echo "release_status=${INPUT_RELEASE_STATUS}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Prepare temporary signing and Play credentials
+        id: creds
+        env:
+          SIMPLYFIT_UPLOAD_KEYSTORE_BASE64: ${{ secrets.SIMPLYFIT_UPLOAD_KEYSTORE_BASE64 }}
+          SIMPLYFIT_UPLOAD_STORE_PASSWORD: ${{ secrets.SIMPLYFIT_UPLOAD_STORE_PASSWORD }}
+          SIMPLYFIT_UPLOAD_KEY_ALIAS: ${{ secrets.SIMPLYFIT_UPLOAD_KEY_ALIAS }}
+          SIMPLYFIT_UPLOAD_KEY_PASSWORD: ${{ secrets.SIMPLYFIT_UPLOAD_KEY_PASSWORD }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/simplyfit-upload.jks"
+          PLAY_JSON_PATH="$RUNNER_TEMP/play-service-account.json"
+
+          MISSING=()
+          PRESENT_COUNT=0
+          for VAR_NAME in \
+            SIMPLYFIT_UPLOAD_KEYSTORE_BASE64 \
+            SIMPLYFIT_UPLOAD_STORE_PASSWORD \
+            SIMPLYFIT_UPLOAD_KEY_ALIAS \
+            SIMPLYFIT_UPLOAD_KEY_PASSWORD; do
+            if [ -n "${!VAR_NAME:-}" ]; then
+              PRESENT_COUNT=$((PRESENT_COUNT + 1))
+            else
+              MISSING+=("$VAR_NAME")
+            fi
+          done
+
+          if [ "$PRESENT_COUNT" -gt 0 ] && [ "$PRESENT_COUNT" -lt 4 ]; then
+            echo "::error::Partial upload signing secrets configured. Missing: ${MISSING[*]}"
+            exit 1
+          fi
+
+          HAS_SIGNING="false"
+          if [ "$PRESENT_COUNT" -eq 4 ]; then
+            printf '%s' "$SIMPLYFIT_UPLOAD_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+            chmod 600 "$KEYSTORE_PATH"
+            if [ ! -s "$KEYSTORE_PATH" ]; then
+              echo "::error::Decoded upload keystore at $KEYSTORE_PATH is empty."
+              exit 1
+            fi
+            HAS_SIGNING="true"
+          fi
+
+          HAS_PLAY_UPLOAD="false"
+          if [ -n "${PLAY_SERVICE_ACCOUNT_JSON:-}" ]; then
+            if [ "$HAS_SIGNING" != "true" ]; then
+              echo "::error::PLAY_SERVICE_ACCOUNT_JSON is set, but upload signing secrets are missing."
+              exit 1
+            fi
+            printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > "$PLAY_JSON_PATH"
+            chmod 600 "$PLAY_JSON_PATH"
+            HAS_PLAY_UPLOAD="true"
+          fi
+
+          {
+            echo "has_signing=${HAS_SIGNING}"
+            echo "has_play_upload=${HAS_PLAY_UPLOAD}"
+            echo "keystore_path=${KEYSTORE_PATH}"
+            echo "play_json_path=${PLAY_JSON_PATH}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build phone and Wear OS release AABs
+        env:
+          SIMPLYFIT_APP_VERSION_CODE: ${{ steps.version.outputs.app_version_code }}
+          SIMPLYFIT_WEAR_VERSION_CODE: ${{ steps.version.outputs.wear_version_code }}
+          SIMPLYFIT_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          SIMPLYFIT_UPLOAD_STORE_FILE: ${{ steps.creds.outputs.has_signing == 'true' && steps.creds.outputs.keystore_path || '' }}
+          SIMPLYFIT_UPLOAD_STORE_PASSWORD: ${{ secrets.SIMPLYFIT_UPLOAD_STORE_PASSWORD }}
+          SIMPLYFIT_UPLOAD_KEY_ALIAS: ${{ secrets.SIMPLYFIT_UPLOAD_KEY_ALIAS }}
+          SIMPLYFIT_UPLOAD_KEY_PASSWORD: ${{ secrets.SIMPLYFIT_UPLOAD_KEY_PASSWORD }}
+        run: ./gradlew :app:bundleRelease :wear:bundleRelease --no-daemon --stacktrace
+
+      - name: Upload release AAB workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: simplyfit-aab-v${{ steps.version.outputs.version_name }}
+          path: |
+            app/build/outputs/bundle/release/*.aab
+            wear/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish phone AAB to Play Internal Testing (internal)
+        if: steps.creds.outputs.has_play_upload == 'true'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJson: ${{ steps.creds.outputs.play_json_path }}
+          packageName: com.ravi.simplyfit
+          releaseFiles: app/build/outputs/bundle/release/app-release.aab
+          track: internal
+          status: ${{ steps.version.outputs.release_status }}
+
+      - name: Publish Wear OS AAB to Play Internal Testing (wear:internal)
+        if: steps.creds.outputs.has_play_upload == 'true'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJson: ${{ steps.creds.outputs.play_json_path }}
+          packageName: com.ravi.simplyfit
+          releaseFiles: wear/build/outputs/bundle/release/wear-release.aab
+          track: wear:internal
+          status: ${{ steps.version.outputs.release_status }}
+
+      - name: Summarize Play release status
+        if: always()
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.app_version_code }}
+          WEAR_VERSION_CODE: ${{ steps.version.outputs.wear_version_code }}
+          HAS_SIGNING: ${{ steps.creds.outputs.has_signing }}
+          HAS_PLAY_UPLOAD: ${{ steps.creds.outputs.has_play_upload }}
+          RELEASE_STATUS: ${{ steps.version.outputs.release_status }}
+        run: |
+          {
+            echo "### SimplyFit Play Internal Release"
+            echo "- Version Name: \`${VERSION_NAME}\`"
+            echo "- Phone (\`:app\`) versionCode: \`${APP_VERSION_CODE}\`"
+            echo "- Watch (\`:wear\`) versionCode: \`${WEAR_VERSION_CODE}\`"
+            echo "- Signed bundles: \`${HAS_SIGNING}\`"
+            if [ "${HAS_PLAY_UPLOAD}" = "true" ]; then
+              echo "- Play tracks: \`internal\` + \`wear:internal\` (status: \`${RELEASE_STATUS}\`)"
+            else
+              echo "- Play upload skipped: \`PLAY_SERVICE_ACCOUNT_JSON\` is not configured yet. Download the \`.aab\` artifact above for initial manual Play Console upload."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up temporary credentials in runner temp
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/simplyfit-upload.jks" "$RUNNER_TEMP/play-service-account.json"

@@ -1,37 +1,130 @@
 package com.ravi.fit.security
 
 import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Automated guardrail test suite verifying Zero-Git API Key Security and Zero Audio Focus policies
+ * Automated guardrail test suite verifying Zero-Git API Key Security, Zero Audio Focus,
+ * release bundle secret zeroing, workflow credential hygiene, and disjoint phone/Wear versioning
  * across the repository source tree.
  */
 class ZeroGitSecretPolicyTest {
 
     /**
-     * Verifies `.gitignore` excludes `local.properties` and `.env*`, and scans tracked source,
-     * Gradle, manifest, and documentation files to ensure zero Google API keys (`AIza...`) exist.
+     * Verifies `.gitignore` excludes `local.properties`, `.env*`, and keystore artifacts, and scans
+     * tracked source, Gradle, workflow, `:wear`, manifest, and documentation files to ensure zero
+     * hardcoded API keys, GitHub tokens, or PEM private keys exist.
      */
     @Test
-    fun repositoryFiles_neverContainHardcodedGoogleApiKeys_andGitignoreProtectsLocalProperties() {
+    fun repositoryFiles_neverContainHardcodedSecrets_andGitignoreProtectsSensitiveFiles() {
         val repoRoot = resolveRepoRoot()
         val gitignoreText = File(repoRoot, ".gitignore").readText()
         assertTrue(".gitignore must exclude local.properties", gitignoreText.contains("local.properties"))
         assertTrue(".gitignore must exclude .env", gitignoreText.contains(".env"))
+        assertTrue(".gitignore must exclude keystore.properties", gitignoreText.contains("keystore.properties"))
+        assertTrue(".gitignore must exclude *.jks", gitignoreText.contains("*.jks"))
 
-        val apiKeyRegex = Regex(
-            "(AIza[0-9A-Za-z_\\-]{20,}|AQ\\.[0-9A-Za-z_\\-]{20,}|ghp_[0-9A-Za-z_]{20,}|github_pat_[0-9A-Za-z_]{20,}|gho_[0-9A-Za-z_]{20,})",
+        val secretRegex = Regex(
+            "(AIza[0-9A-Za-z_\\-]{20,}|AQ\\.[0-9A-Za-z_\\-]{20,}|ghp_[0-9A-Za-z_]{20,}|" +
+                "github_pat_[0-9A-Za-z_]{20,}|gho_[0-9A-Za-z_]{20,}|" +
+                "-----BEGIN " + "(?:RSA |EC |OPENSSH )?" + "PRIVATE KEY-----)",
         )
         val filesToScan = collectSourceAndConfigFiles(repoRoot)
         assertTrue("Expected non-empty source scan", filesToScan.isNotEmpty())
+        assertTrue(
+            "Expected .github/workflows/play-internal.yml in secret scan",
+            filesToScan.any { it.relativeTo(repoRoot).path == ".github/workflows/play-internal.yml" },
+        )
+        assertTrue(
+            "Expected wear/build.gradle.kts in secret scan",
+            filesToScan.any { it.relativeTo(repoRoot).path == "wear/build.gradle.kts" },
+        )
 
         val violations = filesToScan.mapNotNull { file ->
             val content = file.readText()
-            if (apiKeyRegex.containsMatchIn(content)) file.relativeTo(repoRoot).path else null
+            if (secretRegex.containsMatchIn(content)) file.relativeTo(repoRoot).path else null
         }
-        assertTrue("Hardcoded Google API key detected in: $violations", violations.isEmpty())
+        assertTrue("Hardcoded secret or private key detected in: $violations", violations.isEmpty())
+    }
+
+    /**
+     * Verifies `app/build.gradle.kts` zeroes `DEFAULT_GEMINI_API_KEY` and
+     * `DEFAULT_GITHUB_FEEDBACK_TOKEN` inside `buildTypes.release` so developer `local.properties`
+     * secrets never compile into Play Console release `.aab` bundles.
+     */
+    @Test
+    fun appBuildGradle_zeroesDeveloperBuildConfigSecretsInReleaseBuildType() {
+        val repoRoot = resolveRepoRoot()
+        val appGradleText = File(repoRoot, "app/build.gradle.kts").readText()
+        val releaseBlock = extractBraceBlock(appGradleText, "release {")
+        assertTrue(
+            "buildTypes.release must explicitly zero DEFAULT_GEMINI_API_KEY",
+            releaseBlock.contains("buildConfigField(\"String\", \"DEFAULT_GEMINI_API_KEY\", \"\\\"\\\"\")"),
+        )
+        assertTrue(
+            "buildTypes.release must explicitly zero DEFAULT_GITHUB_FEEDBACK_TOKEN",
+            releaseBlock.contains("buildConfigField(\"String\", \"DEFAULT_GITHUB_FEEDBACK_TOKEN\", \"\\\"\\\"\")"),
+        )
+    }
+
+    /**
+     * Verifies `:app` and `:wear` share `applicationId = "com.ravi.simplyfit"`, enforce non-colliding
+     * default `versionCode` values (`2` vs `3`), validate cross-module collisions, and keep Wear OS
+     * `targetSdk = 36`.
+     */
+    @Test
+    fun phoneAndWearBuildGradle_enforceSharedApplicationIdAndDisjointVersionCodes() {
+        val repoRoot = resolveRepoRoot()
+        val appGradleText = File(repoRoot, "app/build.gradle.kts").readText()
+        val wearGradleText = File(repoRoot, "wear/build.gradle.kts").readText()
+
+        assertTrue(appGradleText.contains("applicationId = \"com.ravi.simplyfit\""))
+        assertTrue(wearGradleText.contains("applicationId = \"com.ravi.simplyfit\""))
+        assertTrue("wear/build.gradle.kts must keep targetSdk = 36", wearGradleText.contains("targetSdk = 36"))
+
+        val appDefaultCode = Regex("""resolvePositiveVersionCode\("SIMPLYFIT_APP_VERSION_CODE",\s*(\d+)""")
+            .find(appGradleText)?.groupValues?.get(1)?.toInt()
+        val wearDefaultCode = Regex("""resolveWearPositiveVersionCode\("SIMPLYFIT_WEAR_VERSION_CODE",\s*(\d+)""")
+            .find(wearGradleText)?.groupValues?.get(1)?.toInt()
+        assertEquals(2, appDefaultCode)
+        assertEquals(3, wearDefaultCode)
+        assertNotEquals(appDefaultCode, wearDefaultCode)
+
+        assertTrue(appGradleText.contains("if (appVersionCode == wearVersionCode)"))
+        assertTrue(wearGradleText.contains("if (appVersionCode == wearVersionCode)"))
+    }
+
+    /**
+     * Verifies `.github/workflows/play-internal.yml` isolates decoded credentials to `$RUNNER_TEMP`
+     * with `chmod 600`, cleans them up in an `if: always()` step, builds both `.aab` bundles,
+     * computes disjoint even/odd version codes, and targets `internal` and `wear:internal`.
+     */
+    @Test
+    fun playInternalWorkflow_enforcesRunnerTempCleanupAndDisjointTracks() {
+        val repoRoot = resolveRepoRoot()
+        val workflowText = File(repoRoot, ".github/workflows/play-internal.yml").readText()
+
+        assertTrue(workflowText.contains("APP_VERSION_CODE=$((10 + GITHUB_RUN_NUMBER * 2))"))
+        assertTrue(workflowText.contains("WEAR_VERSION_CODE=$((11 + GITHUB_RUN_NUMBER * 2))"))
+        assertTrue(workflowText.contains("\$RUNNER_TEMP/simplyfit-upload.jks"))
+        assertTrue(workflowText.contains("\$RUNNER_TEMP/play-service-account.json"))
+        assertTrue(workflowText.contains("chmod 600"))
+        assertTrue(workflowText.contains("./gradlew :app:bundleRelease :wear:bundleRelease"))
+        assertTrue(workflowText.contains("track: internal"))
+        assertTrue(workflowText.contains("track: wear:internal"))
+        assertTrue(workflowText.contains("if: always()"))
+        assertTrue(
+            "Workflow must delete decoded RUNNER_TEMP credentials",
+            workflowText.contains("rm -f \"\$RUNNER_TEMP/simplyfit-upload.jks\" \"\$RUNNER_TEMP/play-service-account.json\""),
+        )
+        assertFalse(
+            "Workflow must not store credentials under GITHUB_WORKSPACE",
+            workflowText.contains("GITHUB_WORKSPACE/simplyfit-upload.jks"),
+        )
     }
 
     /**
@@ -144,6 +237,35 @@ class ZeroGitSecretPolicyTest {
     }
 
     /**
+     * Extracts a balanced `{ ... }` block beginning at [marker] from Gradle script text.
+     *
+     * @param sourceText Full script contents to search.
+     * @param marker Opening block token such as `"release {"`.
+     */
+    private fun extractBraceBlock(
+        sourceText: String,
+        marker: String,
+    ): String {
+        val startIndex = sourceText.indexOf(marker)
+        assertTrue("Expected block marker '$marker'", startIndex >= 0)
+        var depth = 0
+        var endIndex = startIndex
+        for (idx in startIndex until sourceText.length) {
+            when (sourceText[idx]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) {
+                        endIndex = idx + 1
+                        break
+                    }
+                }
+            }
+        }
+        return sourceText.substring(startIndex, endIndex)
+    }
+
+    /**
      * Resolves the canonical root repository directory whether Gradle executes tests from `:app` or root.
      */
     private fun resolveRepoRoot(): File {
@@ -154,16 +276,19 @@ class ZeroGitSecretPolicyTest {
     }
 
     /**
-     * Collects tracked-style source, manifest, Gradle, and doc files while skipping build outputs
-     * and gitignored `local.properties`.
+     * Collects tracked-style source, manifest, Gradle, workflow, `:wear`, and doc files while
+     * skipping build outputs and gitignored `local.properties`.
      *
      * @param repoRoot Root project directory.
      */
     private fun collectSourceAndConfigFiles(repoRoot: File): List<File> {
         val scanRoots = listOf(
             File(repoRoot, "app/src"),
+            File(repoRoot, "wear/src"),
+            File(repoRoot, ".github/workflows"),
             File(repoRoot, "docs"),
             File(repoRoot, "app/build.gradle.kts"),
+            File(repoRoot, "wear/build.gradle.kts"),
             File(repoRoot, "build.gradle.kts"),
             File(repoRoot, "settings.gradle.kts"),
             File(repoRoot, "gradle.properties"),
@@ -187,7 +312,7 @@ class ZeroGitSecretPolicyTest {
      * File extensions, PNG signature bytes, and documentation screenshot constants for [ZeroGitSecretPolicyTest].
      */
     companion object {
-        private val SCANNED_EXTENSIONS: Set<String> = setOf("kt", "kts", "xml", "md", "properties", "toml")
+        private val SCANNED_EXTENSIONS: Set<String> = setOf("kt", "kts", "xml", "md", "properties", "toml", "yml", "yaml")
         private val README_SCREENSHOT_REGEX: Regex = Regex("docs/screenshots/[A-Za-z0-9._-]+\\.png")
         private val PNG_SIGNATURE: ByteArray = byteArrayOf(
             0x89.toByte(),
