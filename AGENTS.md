@@ -69,3 +69,11 @@ Core phone development lives in **`:app` (SimplyFit `sf`, `applicationId = "com.
 
 - Execute phases cleanly and faithfully to `docs/PRD.md`, preserving backwards compatibility for existing Room databases on physical devices.
 - Pause and confirm with the user if any request crosses into locked `v1+` cloud/export features.
+
+---
+
+## 6. Readable, Typed Code & Inclusive Docs
+
+- **Prefer Shared Typed Enums / Sealed Types:** Use shared Kotlin `enum class`, `sealed interface`, or `sealed class` types over raw string matching for states, modes, roles, navigation routes, and domain identifiers.
+- **Descriptive Static Constants:** Extract opaque literals (thresholds, timeouts, durations, regexes, keys, and magic numbers) into descriptive `const val` / companion constants that clearly explain what they represent.
+- **Inclusive & Respectful Docs:** Keep code comments, KDoc, PR descriptions, and documentation clear, respectful, and inclusive.
