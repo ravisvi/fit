@@ -19,21 +19,62 @@ scopes:
   active_label: scope:current
   backlog_label: scope:backlog
 
+autonomy:
+  # Risk-gated autonomous loop: owner issues fast-track, conditional Stage 1 + staff LGTM, developer squash-merges on green CI.
+  mode: autonomous
+  owner_issues_skip_pre_triage: true
+  developer_owns_merge: true
+  continue_queue_after_merge: true
+  max_review_cycles: 3
+
+pr_review:
+  # Skip pm/ux_qa automatically on non-user-facing or non-UI PRs.
+  pm_on_user_facing: true
+  pm_paths:
+    - "**/ui/**"
+    - "**/tile/**"
+    - "**/res/**"
+    - docs/PRD.md
+  ux_qa_paths:
+    - "**/ui/**"
+    - "**/tile/**"
+    - "**/res/**"
+    - "**/snapshots/**"
+  code_qa_on_pr_paths: []
+  require_staff_lgtm_before_merge: true
+
 security:
-  max_handoffs_per_thread: 4
+  max_handoffs_per_thread: 12
   owner_only_comment_triggers: true
   require_owner_approval_for_tuner_and_external: true
   max_pr_files: 6
   max_pr_net_loc: 1000
+  pr_limit_exclude_globs:
+    - "**/test/**"
+    - "**/tests/**"
+    - "**/snapshots/**"
+    - "**/*.png"
   protected_paths:
     - app/src/main/java/com/ravi/fit/data/local/FitDatabase.kt
+    - app/src/main/java/com/ravi/fit/data/ai/SecureApiKeyStore.kt
+    - app/src/main/java/com/ravi/fit/data/feedback/SecureGitHubTokenStore.kt
     - app/src/main/AndroidManifest.xml
+    - wear/src/main/AndroidManifest.xml
     - gradle/libs.versions.toml
+    - settings.gradle.kts
+    - app/build.gradle.kts
+    - wear/build.gradle.kts
+    - .tinyteam.yml
+    - .github/workflows/tinyteam.yml
+
+# Optional per-role 5-field cron overrides (defaults follow autonomy.mode: autonomous).
+schedules: {}
 
 models:
   scanner: gemini-4-hydrogen
   planner: gemini-4-neon
   triager: gemini-4-carbon
+  staff: gemini-4-carbon
   coder: gemini-4-hydrogen
   team_tuner: gemini-4-neon
   failover_chain:
