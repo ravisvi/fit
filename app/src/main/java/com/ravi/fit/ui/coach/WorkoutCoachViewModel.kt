@@ -30,7 +30,6 @@ import com.ravi.fit.domain.coach.WorkoutCoachContext
 import com.ravi.fit.domain.strength.TailoredVariantsBundle
 import com.ravi.fit.domain.strength.TailoredWorkoutPlan
 import com.ravi.fit.domain.strength.WorkoutTemplate
-import kotlin.math.abs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -100,8 +99,10 @@ data class CoachUiState(
             .map(RunCoachContext::buildRunWorkoutKey)
         val timestampKeys = runThreadMetadata
             .filter { meta ->
-                abs(meta.startTimeEpochMillis - run.startTimeEpochMillis) <=
-                    CoachingCueKeys.RUN_TIMESTAMP_MATCH_WINDOW_MILLIS
+                meta.matchesRun(
+                    startTimeEpochMillis = run.startTimeEpochMillis,
+                    durationSeconds = run.durationSeconds,
+                )
             }
             .map { meta -> meta.workoutKey }
         val keys = (baseKeys + timestampKeys).distinct()
