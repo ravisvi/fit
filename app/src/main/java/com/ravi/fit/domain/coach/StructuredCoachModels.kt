@@ -73,6 +73,37 @@ data class CrossModalBodyNote(
 )
 
 /**
+ * Persisted historical AI Coach note linked to a specific exercise so athletes see prior
+ * form, load, or autoregulation guidance directly beneath the exercise in future workouts.
+ *
+ * @property exerciseId Canonical exercise identifier (e.g., `"barbell_squat"`).
+ * @property note Concise coach takeaway or form/load note for this exercise.
+ * @property sourceWorkoutKey Origin workout key (`"strength:<sessionId>"`) that produced this note.
+ * @property createdAtEpochMillis UTC epoch timestamp in milliseconds when this note was recorded.
+ */
+data class ExerciseCoachNote(
+    val exerciseId: String,
+    val note: String,
+    val sourceWorkoutKey: String = "",
+    val createdAtEpochMillis: Long,
+)
+
+/**
+ * Lightweight timestamp index linking a persisted run Coach thread (`"run:<sessionId>"`) to the
+ * run's start timestamp and duration so re-synced Health Connect runs resolve prior coaching even
+ * when Health Connect assigns a new `sessionId`.
+ *
+ * @property workoutKey Canonical `"run:<sessionId>"` key where the thread's messages are stored.
+ * @property startTimeEpochMillis Run start UTC epoch timestamp in milliseconds.
+ * @property durationSeconds Run duration in whole seconds.
+ */
+data class RunThreadMetadata(
+    val workoutKey: String,
+    val startTimeEpochMillis: Long,
+    val durationSeconds: Long,
+)
+
+/**
  * Structured initial post-workout analysis returned by the Cloud Gemini Performance Coach.
  *
  * @property headline Crisp one-sentence verdict summarizing the workout.
@@ -80,6 +111,7 @@ data class CrossModalBodyNote(
  * @property diagnosis Bullet takeaways diagnosing cardiac drift, walk breaks, or RIR fatigue.
  * @property nextRunFocus Optional [NextRunFocusCue] extracted from a running debrief.
  * @property nextStrengthFocus Optional [NextStrengthFocusCue] extracted from a strength debrief.
+ * @property exerciseNotes Optional per-exercise [ExerciseCoachNote] items extracted from a strength debrief.
  */
 data class StructuredCoachDebrief(
     val headline: String,
@@ -87,6 +119,7 @@ data class StructuredCoachDebrief(
     val diagnosis: List<String>,
     val nextRunFocus: NextRunFocusCue? = null,
     val nextStrengthFocus: NextStrengthFocusCue? = null,
+    val exerciseNotes: List<ExerciseCoachNote> = emptyList(),
 )
 
 /**
@@ -170,6 +203,12 @@ object CoachingCueKeys {
     /** Category tag for same-day cached multi-variant Gemini tailoring bundles. */
     const val CATEGORY_TAILORED_VARIANTS: String = "TAILORED_VARIANTS"
 
+    /** Category tag for persisted per-exercise historical Coach notes. */
+    const val CATEGORY_EXERCISE_NOTES: String = "EXERCISE_NOTES"
+
+    /** Category tag for run Coach thread timestamp metadata enabling Health Connect re-sync fallback. */
+    const val CATEGORY_RUN_THREAD_META: String = "RUN_THREAD_META"
+
     /** Singleton Room key for the active pre-run focus cue. */
     const val KEY_ACTIVE_RUN_FOCUS: String = "run_focus_active"
 
@@ -178,6 +217,12 @@ object CoachingCueKeys {
 
     /** Default 7-day lifetime in milliseconds for cross-modal body notes. */
     const val BODY_NOTE_TTL_MILLIS: Long = 7L * 24L * 60L * 60L * 1_000L
+
+    /** Timestamp tolerance window (`±5 minutes`) used to match re-synced Health Connect runs to saved threads. */
+    const val RUN_TIMESTAMP_MATCH_WINDOW_MILLIS: Long = 5L * 60L * 1_000L
+
+    /** Maximum number of historical Coach notes retained per exercise in `coaching_cues`. */
+    const val MAX_HISTORICAL_NOTES_PER_EXERCISE: Int = 5
 
     /**
      * Normalizes raw template IDs or human-readable routine titles into canonical template slugs
@@ -225,4 +270,28 @@ object CoachingCueKeys {
         lastSessionId: String,
         dateKey: String,
     ): String = "tailored_variants:${templateId.trim()}:${lastSessionId.trim()}:${dateKey.trim()}"
+
+    /**
+     * Normalizes a raw exercise ID or display name into a stable lowercase underscore slug.
+     *
+     * @param rawIdOrName Raw exercise slug or display name (e.g., `"Barbell Squat"`).
+     */
+    fun normalizeExerciseId(rawIdOrName: String): String = rawIdOrName.trim()
+        .lowercase()
+        .replace(Regex("[^a-z0-9]+"), "_")
+        .trim('_')
+
+    /**
+     * Builds the Room `cueKey` storing historical Coach notes for [exerciseId].
+     *
+     * @param exerciseId Canonical exercise slug.
+     */
+    fun exerciseNotesKey(exerciseId: String): String = "exercise_notes:${normalizeExerciseId(exerciseId)}"
+
+    /**
+     * Builds the Room `cueKey` storing timestamp metadata for a run Coach thread.
+     *
+     * @param sessionId Health Connect run session ID.
+     */
+    fun runThreadMetaKey(sessionId: String): String = "run_thread_meta:${sessionId.trim()}"
 }

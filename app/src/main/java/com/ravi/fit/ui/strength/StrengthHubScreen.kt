@@ -182,6 +182,7 @@ private val DefaultStrengthRoutines: List<StrengthRoutineSummary> = listOf(
  * @param coachContent Optional composable slot rendering the unified Strength AI Coach card.
  * @param onResumeActiveWorkout Callback opening the full-screen active workout route when resuming.
  * @param onReopenCompletedWorkout Callback reopening a recently completed session by `sessionId`.
+ * @param coachNotesBySessionId Optional saved AI Coach takeaway snippets indexed by strength `sessionId`.
  * @param modifier Optional [Modifier] applied to the scrollable root container.
  */
 @Composable
@@ -191,6 +192,7 @@ fun StrengthHubScreen(
     coachContent: (@Composable () -> Unit)? = null,
     onResumeActiveWorkout: () -> Unit = {},
     onReopenCompletedWorkout: (String) -> Unit = {},
+    coachNotesBySessionId: Map<String, String> = emptyMap(),
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -217,6 +219,7 @@ fun StrengthHubScreen(
                 sessions = viewState.completedSessions,
                 selectedCoachSessionId = viewState.selectedCoachSessionId,
                 hasActiveSession = viewState.activeSession != null,
+                coachNotesBySessionId = coachNotesBySessionId,
                 onSelectForCoach = { sessionId ->
                     callbacks.onSelectCompletedSessionForCoach(sessionId)
                     if (coachContent != null) {
@@ -872,6 +875,7 @@ private fun RoutineTitleRow(title: String) {
  * @param sessions Ordered list of [CompletedStrengthWorkoutSummary] entries.
  * @param selectedCoachSessionId Optional `sessionId` currently focused in the Strength AI Coach.
  * @param hasActiveSession `true` when another workout session is currently active (hides `"Resume Workout"`).
+ * @param coachNotesBySessionId Saved AI Coach takeaway snippets indexed by strength `sessionId`.
  * @param onSelectForCoach Callback invoked with `sessionId` when `"Coach Review"` is pressed.
  * @param onReopenCompletedWorkout Callback invoked with `sessionId` when `"Resume Workout"` is pressed.
  */
@@ -880,6 +884,7 @@ private fun CompletedStrengthSessionsSection(
     sessions: List<CompletedStrengthWorkoutSummary>,
     selectedCoachSessionId: String?,
     hasActiveSession: Boolean,
+    coachNotesBySessionId: Map<String, String>,
     onSelectForCoach: (String) -> Unit,
     onReopenCompletedWorkout: (String) -> Unit,
 ) {
@@ -898,6 +903,7 @@ private fun CompletedStrengthSessionsSection(
                 summary = summary,
                 isSelectedForCoach = summary.sessionId == selectedCoachSessionId,
                 canResume = isRecentSessionEligibleForResume(summary, hasActiveSession, nowEpochMillis),
+                coachNoteSnippet = coachNotesBySessionId[summary.sessionId],
                 onSelectForCoach = onSelectForCoach,
                 onReopenCompletedWorkout = onReopenCompletedWorkout,
             )
@@ -926,6 +932,7 @@ private fun isRecentSessionEligibleForResume(
  * @param summary Completed workout snapshot to render.
  * @param isSelectedForCoach `true` when this workout is currently active in the AI Coach card.
  * @param canResume `true` when this recent workout can be reopened as `ACTIVE`.
+ * @param coachNoteSnippet Optional saved Gemini Coach takeaway snippet for this workout.
  * @param onSelectForCoach Callback invoked with `summary.sessionId` when `"Coach Review"` is clicked.
  * @param onReopenCompletedWorkout Callback invoked with `summary.sessionId` when `"Resume Workout"` is clicked.
  */
@@ -934,6 +941,7 @@ private fun CompletedStrengthSessionCard(
     summary: CompletedStrengthWorkoutSummary,
     isSelectedForCoach: Boolean,
     canResume: Boolean,
+    coachNoteSnippet: String? = null,
     onSelectForCoach: (String) -> Unit,
     onReopenCompletedWorkout: (String) -> Unit,
 ) {
@@ -954,6 +962,12 @@ private fun CompletedStrengthSessionCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (!coachNoteSnippet.isNullOrBlank()) {
+                StrengthCoachSnippetBanner(
+                    sessionId = summary.sessionId,
+                    snippet = coachNoteSnippet,
+                )
+            }
             if (canResume) {
                 ResumeCompletedWorkoutButton(
                     sessionId = summary.sessionId,
@@ -961,6 +975,39 @@ private fun CompletedStrengthSessionCard(
                 )
             }
         }
+    }
+}
+
+/**
+ * Compact Cobalt-tinted banner surfacing the saved AI Coach takeaway beneath a completed strength card.
+ *
+ * @param sessionId Completed strength session ID used for deterministic test tagging.
+ * @param snippet Saved Coach headline or takeaway line.
+ */
+@Composable
+private fun StrengthCoachSnippetBanner(
+    sessionId: String,
+    snippet: String,
+) {
+    val semantic = FitThemeTokens.semanticColors
+    Surface(
+        shape = RoundedCornerShape(BadgeCornerRadius),
+        color = semantic.coachContainer,
+        contentColor = semantic.onCoachContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("strength_coach_note_$sessionId"),
+    ) {
+        Text(
+            text = "✨ Coach: $snippet",
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(
+                horizontal = BadgeHorizontalPadding,
+                vertical = ReviewButtonVerticalPadding,
+            ),
+        )
     }
 }
 

@@ -183,6 +183,96 @@ object StructuredCoachJsonCodec {
     }
 
     /**
+     * Serializes a list of [ExerciseCoachNote] entries for Room `coaching_cues` storage.
+     *
+     * @param notes Ordered historical [ExerciseCoachNote] items (newest first).
+     */
+    fun encodeExerciseCoachNotes(notes: List<ExerciseCoachNote>): String {
+        val array = JSONArray()
+        notes.forEach { entry ->
+            array.put(
+                JSONObject()
+                    .put("exerciseId", entry.exerciseId)
+                    .put("note", entry.note)
+                    .put("sourceWorkoutKey", entry.sourceWorkoutKey)
+                    .put("createdAtEpochMillis", entry.createdAtEpochMillis),
+            )
+        }
+        return array.toString()
+    }
+
+    /**
+     * Decodes a persisted JSON array of [ExerciseCoachNote] entries, returning an empty list when malformed.
+     *
+     * @param rawJson JSON array string stored in `coaching_cues.payloadJson`.
+     */
+    fun decodeExerciseCoachNotes(rawJson: String): List<ExerciseCoachNote> {
+        val array = tryParseJsonArray(rawJson.trim()) ?: return emptyList()
+        return decodeExerciseNotesArray(array, fallbackWorkoutKey = "", fallbackTimestampMillis = 0L)
+    }
+
+    /**
+     * Serializes [metadata] for Room `coaching_cues` storage to support timestamp-based run thread recovery.
+     *
+     * @param metadata [RunThreadMetadata] linking a run thread key to its start timestamp and duration.
+     */
+    fun encodeRunThreadMetadata(metadata: RunThreadMetadata): String = JSONObject()
+        .put("workoutKey", metadata.workoutKey)
+        .put("startTimeEpochMillis", metadata.startTimeEpochMillis)
+        .put("durationSeconds", metadata.durationSeconds)
+        .toString()
+
+    /**
+     * Decodes a persisted [RunThreadMetadata] JSON string, returning `null` if malformed or incomplete.
+     *
+     * @param rawJson JSON string stored in `coaching_cues.payloadJson`.
+     */
+    fun decodeRunThreadMetadata(rawJson: String): RunThreadMetadata? {
+        val json = tryParseJsonObject(rawJson.trim()) ?: return null
+        val workoutKey = optNonNullString(json, "workoutKey")
+        val startMillis = json.optLong("startTimeEpochMillis", 0L)
+        if (workoutKey.isEmpty() || startMillis <= 0L) return null
+        val durationSeconds = json.optLong("durationSeconds", 0L).coerceAtLeast(0L)
+        return RunThreadMetadata(
+            workoutKey = workoutKey,
+            startTimeEpochMillis = startMillis,
+            durationSeconds = durationSeconds,
+        )
+    }
+
+    /**
+     * Extracts a compact 1-line Coach takeaway snippet from a workout's persisted [messages] for
+     * display beneath completed run and strength cards. Prefers a structured debrief headline and
+     * falls back to the first clean sentence of the latest assistant reply.
+     *
+     * @param messages Chronological [CoachChatMessage] list for a workout thread.
+     */
+    fun extractCoachSnippet(messages: List<CoachChatMessage>): String? {
+        val modelMessages = messages.filter { msg -> msg.role == CoachRole.MODEL && msg.content.isNotBlank() }
+        if (modelMessages.isEmpty()) return null
+        var fallbackLine: String? = null
+        modelMessages.asReversed().forEach { message ->
+            when (val parsed = parseModelReply(rawContent = message.content)) {
+                is ParsedCoachTurn.Debrief -> {
+                    val headline = parsed.debrief.headline.trim()
+                    if (headline.isNotEmpty() && !headline.equals("Workout Analysis", ignoreCase = true)) {
+                        return headline
+                    }
+                    val firstBullet = parsed.debrief.whatWentWell.firstOrNull()
+                        ?: parsed.debrief.diagnosis.firstOrNull()
+                    if (!firstBullet.isNullOrBlank()) return firstBullet.trim()
+                }
+                is ParsedCoachTurn.FollowUp -> {
+                    if (fallbackLine == null) {
+                        fallbackLine = extractFirstCleanLine(parsed.envelope.replyMarkdown)
+                    }
+                }
+            }
+        }
+        return fallbackLine
+    }
+
+    /**
      * Applies a multi-variant Gemini tailoring JSON reply onto deterministic [baselineVariants],
      * returning a complete [TailoredVariantsBundle] with `isCoachRefined = true` or `null` if invalid.
      *
@@ -944,14 +1034,66 @@ object StructuredCoachJsonCodec {
         val strengthFocus = json.optJSONObject("nextStrengthFocus")?.let { obj ->
             decodeNextStrengthFocusJson(obj, templateId, sourceSessionId, nowEpochMillis)
         }
+        val exerciseNotes = json.optJSONArray("exerciseNotes")?.let { arr ->
+            val workoutKey = if (sourceSessionId.isNotBlank()) {
+                "${StrengthCoachContext.STRENGTH_KEY_PREFIX}${sourceSessionId.trim()}"
+            } else {
+                ""
+            }
+            decodeExerciseNotesArray(arr, fallbackWorkoutKey = workoutKey, fallbackTimestampMillis = nowEpochMillis)
+        }.orEmpty()
         return StructuredCoachDebrief(
             headline = headline.ifEmpty { "Workout Analysis" },
             whatWentWell = whatWentWell,
             diagnosis = diagnosis,
             nextRunFocus = runFocus,
             nextStrengthFocus = strengthFocus,
+            exerciseNotes = exerciseNotes,
         )
     }
+
+    /**
+     * Decodes a JSON array of `{ exerciseId, note, sourceWorkoutKey?, createdAtEpochMillis? }`
+     * objects into normalized [ExerciseCoachNote] entries.
+     *
+     * @param array Source [JSONArray] of exercise note objects.
+     * @param fallbackWorkoutKey Fallback `sourceWorkoutKey` when omitted inside an element.
+     * @param fallbackTimestampMillis Fallback UTC epoch timestamp when omitted inside an element.
+     */
+    private fun decodeExerciseNotesArray(
+        array: JSONArray,
+        fallbackWorkoutKey: String,
+        fallbackTimestampMillis: Long,
+    ): List<ExerciseCoachNote> = buildList {
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val rawId = optNonNullString(item, "exerciseId").ifEmpty { optNonNullString(item, "exerciseName") }
+            val normalizedId = CoachingCueKeys.normalizeExerciseId(rawId)
+            val noteText = optNonNullString(item, "note")
+            if (normalizedId.isEmpty() || noteText.isEmpty()) continue
+            val workoutKey = optNonNullString(item, "sourceWorkoutKey").ifEmpty { fallbackWorkoutKey }
+            val createdAt = item.optLong("createdAtEpochMillis", fallbackTimestampMillis)
+            add(
+                ExerciseCoachNote(
+                    exerciseId = normalizedId,
+                    note = noteText,
+                    sourceWorkoutKey = workoutKey,
+                    createdAtEpochMillis = createdAt,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Extracts the first non-blank line from [markdown], stripping leading markdown heading or
+     * bullet markers for clean single-line workout card snippets.
+     *
+     * @param markdown Plain or markdown-formatted follow-up reply text.
+     */
+    private fun extractFirstCleanLine(markdown: String): String? = markdown
+        .lineSequence()
+        .map { line -> line.trim().trimStart('#', '-', '*', '•', ' ').replace("**", "").trim() }
+        .firstOrNull { line -> line.isNotEmpty() }
 
     /**
      * Decodes a [CoachFollowUpEnvelope] from [json], supporting `replyMarkdown` plus common

@@ -1085,11 +1085,19 @@ private fun StrengthDestination(
             },
         ),
     )
+    val strengthCoachNotes = remember(strengthState.completedSessions, coachState.threadsByWorkoutKey) {
+        strengthState.completedSessions.mapNotNull { summary ->
+            coachState.strengthCoachSnippetFor(summary.sessionId)?.let { snippet ->
+                summary.sessionId to snippet
+            }
+        }.toMap()
+    }
     StrengthHubScreen(
         viewState = strengthState,
         callbacks = navAwareCallbacks,
         onResumeActiveWorkout = { navigateToActiveWorkout(navController) },
         onReopenCompletedWorkout = coachCallbacks.onReopenCompletedWorkout,
+        coachNotesBySessionId = strengthCoachNotes,
         coachContent = {
             WorkoutCoachCard(
                 context = strengthContext,
@@ -1252,6 +1260,7 @@ private fun ActiveWorkoutDestination(
         clockMillis = clockMillis,
         gymExperienceMode = gymExperienceMode,
         onOpenFeedback = coachCallbacks.onOpenFeedback,
+        exerciseCoachNotesByExerciseId = coachCallbacks.coachUiState.exerciseNotesByExerciseId,
     )
     if (showIncompleteFinishDialog) {
         IncompleteSetsFinishDialog(
@@ -1524,6 +1533,17 @@ private fun RunsDestination(
         fatigueWarning = hybridSummary.fatigueWarning,
         clockMillis = clockMillis,
     )
+    val runCoachNotes = remember(
+        runsUiState.analyzedRuns,
+        coachCallbacks.coachUiState.threadsByWorkoutKey,
+        coachCallbacks.coachUiState.runThreadMetadata,
+    ) {
+        runsUiState.analyzedRuns.mapNotNull { run ->
+            coachCallbacks.coachUiState.runCoachSnippetFor(run)?.let { snippet ->
+                run.sessionId to snippet
+            }
+        }.toMap()
+    }
     RunsScreen(
         settings = uiState.settings,
         healthPermissions = uiState.healthPermissions,
@@ -1534,6 +1554,7 @@ private fun RunsDestination(
         onSyncRuns = onSyncRuns,
         onOpenRunDetail = { sessionId -> navigateToRunDetail(navController, sessionId) },
         preRunBriefing = preRunBriefing,
+        coachNotesBySessionId = runCoachNotes,
     )
 }
 

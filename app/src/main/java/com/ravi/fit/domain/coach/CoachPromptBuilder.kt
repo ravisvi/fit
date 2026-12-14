@@ -144,7 +144,7 @@ object CoachPromptBuilder {
         2. Evaluate RIR autoregulation (ideal working sets at RIR 1–3; flag early RIR 0 grinder sets that spike CNS/joint fatigue).
         3. Account for hybrid interference: if Heavy Squat or Heavy Deadlift volume was high, advise how to pace Zone 2 runs over the next 24–36 hours (-5 BPM recovery ceiling, or 48h after a 11d+ layoff).
         4. Output STRICTLY a single root JSON object {...} (never a JSON array [...], and no raw ** or ### markdown inside strings):
-           - Use the debrief schema ONLY when the athlete asks for a full workout analysis (e.g., "Analyze this workout"): {"headline":"...","whatWentWell":["..."],"diagnosis":["..."],"nextStrengthFocus":{"headline":"...","loadAdjustmentHint":"..."}}
+           - Use the debrief schema ONLY when the athlete asks for a full workout analysis (e.g., "Analyze this workout"): {"headline":"...","whatWentWell":["..."],"diagnosis":["..."],"nextStrengthFocus":{"headline":"...","loadAdjustmentHint":"..."},"exerciseNotes":[{"exerciseId":"barbell_squat","note":"concise cue for next session"}]}
            - Use the conversational schema for greetings, casual messages, targeted questions (even on the first turn), and all follow-up turns: {"replyMarkdown":"clean plain answer","proposedRunFocus":{...optional...},"proposedStrengthSwap":{"templateId":"...","fromExerciseId":"...","toExerciseId":"...","reason":"..."},"bodyNote":{"note":"...","suggestedRunCapDeltaBpm":-4}}
         """.trimIndent()
 

@@ -260,6 +260,7 @@ private const val PREVIEW_WEEK_RUN_COUNT = 2
  * @param onSyncRuns Callback invoked when the user pulls to refresh or taps `"Sync"`.
  * @param onOpenRunDetail Callback invoked with a `sessionId` when a synced run card is tapped.
  * @param preRunBriefing Optional reconciled [PreRunBriefing] displayed inside the compact NRC launchpad.
+ * @param coachNotesBySessionId Optional saved AI Coach takeaway snippets indexed by run `sessionId`.
  * @param modifier Optional [Modifier] applied to the pull-to-refresh root container.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -274,6 +275,7 @@ fun RunsScreen(
     onSyncRuns: () -> Unit = {},
     onOpenRunDetail: (String) -> Unit = {},
     preRunBriefing: PreRunBriefing? = null,
+    coachNotesBySessionId: Map<String, String> = emptyMap(),
     modifier: Modifier = Modifier,
 ) {
     PullToRefreshBox(
@@ -318,6 +320,7 @@ fun RunsScreen(
             }
             SyncedFitbitRunsSection(
                 runsUiState = runsUiState,
+                coachNotesBySessionId = coachNotesBySessionId,
                 onSyncRuns = onSyncRuns,
                 onOpenRunDetail = onOpenRunDetail,
             )
@@ -1013,12 +1016,14 @@ private fun RunsPreRunBriefingStrip(
  * Section listing synced Health Connect runs with a manual `"Sync"` trigger, error banner, and empty state.
  *
  * @param runsUiState Current [RunsUiState] containing [AnalyzedRun] items and sync state.
+ * @param coachNotesBySessionId Saved AI Coach takeaway snippets indexed by run `sessionId`.
  * @param onSyncRuns Callback invoked when `"runs_sync_button"` is tapped.
  * @param onOpenRunDetail Callback invoked with a run's `sessionId` when its summary card is tapped.
  */
 @Composable
 private fun SyncedFitbitRunsSection(
     runsUiState: RunsUiState,
+    coachNotesBySessionId: Map<String, String>,
     onSyncRuns: () -> Unit,
     onOpenRunDetail: (String) -> Unit,
 ) {
@@ -1036,6 +1041,7 @@ private fun SyncedFitbitRunsSection(
             runsUiState.analyzedRuns.forEach { run ->
                 SyncedRunSummaryCard(
                     run = run,
+                    coachNoteSnippet = coachNotesBySessionId[run.sessionId],
                     onClick = { onOpenRunDetail(run.sessionId) },
                 )
             }
@@ -1132,14 +1138,17 @@ private fun EmptySyncedRunsCard() {
 }
 
 /**
- * Clickable run summary card displaying title, date, tag pill, duration, distance, Avg HR, Zone 2 %, and drift %.
+ * Clickable run summary card displaying title, date, tag pill, duration, distance, Avg HR, Zone 2 %,
+ * drift %, and an optional compact saved AI Coach takeaway snippet.
  *
  * @param run Analyzed [AnalyzedRun] model to render.
+ * @param coachNoteSnippet Optional saved Gemini Coach takeaway snippet for [run].
  * @param onClick Callback invoked when the card is tapped to open Run Detail.
  */
 @Composable
 private fun SyncedRunSummaryCard(
     run: AnalyzedRun,
+    coachNoteSnippet: String? = null,
     onClick: () -> Unit,
 ) {
     Card(
@@ -1164,7 +1173,46 @@ private fun SyncedRunSummaryCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (!coachNoteSnippet.isNullOrBlank()) {
+                RunCoachSnippetBanner(
+                    sessionId = run.sessionId,
+                    snippet = coachNoteSnippet,
+                )
+            }
         }
+    }
+}
+
+/**
+ * Compact Cobalt-tinted banner showing the saved AI Coach takeaway beneath a synced run card.
+ *
+ * @param sessionId Run session identifier used to construct a deterministic test tag.
+ * @param snippet Concise saved Coach headline or takeaway text.
+ */
+@Composable
+private fun RunCoachSnippetBanner(
+    sessionId: String,
+    snippet: String,
+) {
+    val semantic = FitThemeTokens.semanticColors
+    Surface(
+        shape = RoundedCornerShape(PillCornerRadius),
+        color = semantic.coachContainer,
+        contentColor = semantic.onCoachContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("run_coach_note_$sessionId"),
+    ) {
+        Text(
+            text = "✨ Coach: $snippet",
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(
+                horizontal = PillHorizontalPadding,
+                vertical = ZonePillVerticalPadding,
+            ),
+        )
     }
 }
 
