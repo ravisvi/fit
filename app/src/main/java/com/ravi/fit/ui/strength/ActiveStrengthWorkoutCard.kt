@@ -53,10 +53,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ravi.fit.data.settings.GymExperienceMode
 import com.ravi.fit.data.strength.StrengthSeedCatalog
+import com.ravi.fit.domain.aerobic.RunFormatters
+import com.ravi.fit.domain.coach.CoachingCueKeys
+import com.ravi.fit.domain.coach.ExerciseCoachNote
 import com.ravi.fit.domain.strength.ActiveExerciseGroup
 import com.ravi.fit.domain.strength.ActiveWorkoutSession
 import com.ravi.fit.domain.strength.CircuitPlayerState
@@ -299,6 +303,7 @@ data class StrengthLoggerCallbacks(
  * @param circuitPlayer Current [CircuitPlayerState] driving [GuidedCircuitPlayerCard] on circuits.
  * @param showInlineRestBanner Whether to render [ActiveRestTimerBanner] inline inside this card.
  * @param gymExperienceMode Active [GymExperienceMode] controlling beginner vs. advanced swap scope.
+ * @param exerciseCoachNotesByExerciseId Historical [ExerciseCoachNote] entries keyed by normalized `exerciseId`.
  */
 @Composable
 fun ActiveStrengthWorkoutCard(
@@ -311,6 +316,7 @@ fun ActiveStrengthWorkoutCard(
     circuitPlayer: CircuitPlayerState = CircuitPlayerState(),
     showInlineRestBanner: Boolean = true,
     gymExperienceMode: GymExperienceMode = GymExperienceMode.BEGINNER,
+    exerciseCoachNotesByExerciseId: Map<String, List<ExerciseCoachNote>> = emptyMap(),
 ) {
     var openSwapOrder by rememberSaveable(session.sessionId) { mutableStateOf(NO_SWAP_EXERCISE_OPEN) }
     var showAddPicker by rememberSaveable(session.sessionId) { mutableStateOf(false) }
@@ -332,6 +338,7 @@ fun ActiveStrengthWorkoutCard(
                 session = session,
                 availableExercises = availableExercises,
                 gymExperienceMode = gymExperienceMode,
+                exerciseCoachNotesByExerciseId = exerciseCoachNotesByExerciseId,
                 openSwapOrder = openSwapOrder,
                 onToggleSwap = { order -> openSwapOrder = if (openSwapOrder == order) NO_SWAP_EXERCISE_OPEN else order },
                 callbacks = callbacks,
@@ -626,6 +633,7 @@ fun ActiveRestTimerBanner(
  * @param session Active [ActiveWorkoutSession] containing ordered exercise groups.
  * @param availableExercises Exercise library used to populate movement-pattern swap options.
  * @param gymExperienceMode Active [GymExperienceMode] controlling beginner vs. advanced swap scope.
+ * @param exerciseCoachNotesByExerciseId Historical [ExerciseCoachNote] entries keyed by normalized `exerciseId`.
  * @param openSwapOrder Currently expanded `exerciseOrder` for inline swap selection, or `-1`.
  * @param onToggleSwap Callback toggling the inline swap selector for a given `exerciseOrder`.
  * @param callbacks [StrengthLoggerCallbacks] forwarding set, reorder, and swap actions.
@@ -635,6 +643,7 @@ private fun ActiveExerciseGroupsList(
     session: ActiveWorkoutSession,
     availableExercises: List<ExerciseDefinition>,
     gymExperienceMode: GymExperienceMode,
+    exerciseCoachNotesByExerciseId: Map<String, List<ExerciseCoachNote>>,
     openSwapOrder: Int,
     onToggleSwap: (Int) -> Unit,
     callbacks: StrengthLoggerCallbacks,
@@ -642,12 +651,14 @@ private fun ActiveExerciseGroupsList(
     val lastExerciseIndex = session.exerciseGroups.lastIndex
     Column(verticalArrangement = Arrangement.spacedBy(ExerciseInnerSpacing)) {
         session.exerciseGroups.forEach { group ->
+            val normalizedExerciseId = CoachingCueKeys.normalizeExerciseId(group.exerciseId.ifBlank { group.exerciseName })
             ExerciseGroupCard(
                 group = group,
                 isTimedCircuit = session.isTimedCircuit,
                 lastExerciseIndex = lastExerciseIndex,
                 availableExercises = availableExercises,
                 gymExperienceMode = gymExperienceMode,
+                historicalCoachNotes = exerciseCoachNotesByExerciseId[normalizedExerciseId].orEmpty(),
                 isSwapOpen = openSwapOrder == group.exerciseOrder,
                 onToggleSwap = { onToggleSwap(group.exerciseOrder) },
                 callbacks = callbacks,
@@ -665,6 +676,7 @@ private fun ActiveExerciseGroupsList(
  * @param lastExerciseIndex Last 0-based index in the session used to enable/disable downward reorder.
  * @param availableExercises Exercise library filtered when [isSwapOpen] is `true`.
  * @param gymExperienceMode Active [GymExperienceMode] controlling beginner vs. advanced swap scope.
+ * @param historicalCoachNotes Ordered historical [ExerciseCoachNote] items for this exercise.
  * @param isSwapOpen Whether the equivalent movement-pattern swap picker is currently expanded.
  * @param onToggleSwap Callback toggling the inline swap picker for this exercise.
  * @param callbacks [StrengthLoggerCallbacks] dispatching set and exercise mutations.
@@ -676,6 +688,7 @@ private fun ExerciseGroupCard(
     lastExerciseIndex: Int,
     availableExercises: List<ExerciseDefinition>,
     gymExperienceMode: GymExperienceMode,
+    historicalCoachNotes: List<ExerciseCoachNote>,
     isSwapOpen: Boolean,
     onToggleSwap: () -> Unit,
     callbacks: StrengthLoggerCallbacks,
@@ -707,7 +720,13 @@ private fun ExerciseGroupCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(modifier = Modifier.padding(ExerciseCardPadding), verticalArrangement = Arrangement.spacedBy(ExerciseInnerSpacing)) {
-            ExerciseGroupHeader(group, lastExerciseIndex, onToggleSwap, callbacks.onMoveExercise)
+            ExerciseGroupHeader(
+                group = group,
+                lastExerciseIndex = lastExerciseIndex,
+                historicalCoachNotes = historicalCoachNotes,
+                onToggleSwap = onToggleSwap,
+                onMoveExercise = callbacks.onMoveExercise,
+            )
             if (isSwapOpen) {
                 EquivalentSwapPicker(
                     group = group,
@@ -781,10 +800,12 @@ private fun ExerciseGroupCard(
 
 /**
  * Header block of an [ExerciseGroupCard] showing movement-pattern badge, reorder/swap buttons,
- * exercise name, and ghost reference from the athlete's previous session.
+ * exercise name, ghost reference from the athlete's previous session, and any saved historical
+ * exercise-level AI Coach notes.
  *
  * @param group [ActiveExerciseGroup] metadata to display.
  * @param lastExerciseIndex Last 0-based exercise index in the session.
+ * @param historicalCoachNotes Ordered historical [ExerciseCoachNote] entries for this exercise.
  * @param onToggleSwap Callback invoked when `"⇄ Swap"` is clicked.
  * @param onMoveExercise Callback invoked with `(fromOrder, deltaOrder)` when `"↑"` or `"↓"` is clicked.
  */
@@ -792,6 +813,7 @@ private fun ExerciseGroupCard(
 private fun ExerciseGroupHeader(
     group: ActiveExerciseGroup,
     lastExerciseIndex: Int,
+    historicalCoachNotes: List<ExerciseCoachNote>,
     onToggleSwap: () -> Unit,
     onMoveExercise: (Int, Int) -> Unit,
 ) {
@@ -811,7 +833,91 @@ private fun ExerciseGroupHeader(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (historicalCoachNotes.isNotEmpty()) {
+            ExerciseHistoricalCoachNotesStrip(
+                exerciseId = group.exerciseId,
+                notes = historicalCoachNotes,
+            )
+        }
     }
+}
+
+/**
+ * Compact Cobalt-tinted strip rendered directly beneath the `"Last: ..."` line of an exercise card,
+ * surfacing the latest saved AI Coach note with a 1-tap toggle to expand prior historical notes.
+ *
+ * @param exerciseId Canonical exercise identifier used for deterministic Compose test tags.
+ * @param notes Ordered historical [ExerciseCoachNote] entries (newest first).
+ */
+@Composable
+private fun ExerciseHistoricalCoachNotesStrip(
+    exerciseId: String,
+    notes: List<ExerciseCoachNote>,
+) {
+    val semantics = FitThemeTokens.semanticColors
+    var expanded by rememberSaveable(exerciseId) { mutableStateOf(false) }
+    val visibleNotes = if (expanded) notes else listOf(notes.first())
+    Surface(
+        shape = RoundedCornerShape(NestedCornerRadius),
+        color = semantics.coachContainer,
+        contentColor = semantics.onCoachContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("exercise_coach_note_$exerciseId"),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = BadgeHorizontalPadding, vertical = SetStripVerticalPadding),
+            verticalArrangement = Arrangement.spacedBy(CompactGap),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "✨ Coach Notes",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = semantics.coachAccent,
+                )
+                if (notes.size > MIN_SETS_PER_EXERCISE) {
+                    TextButton(
+                        onClick = { expanded = !expanded },
+                        contentPadding = PaddingValues(
+                            horizontal = CompactButtonHorizontalPadding,
+                            vertical = CompactButtonVerticalPadding,
+                        ),
+                        modifier = Modifier.testTag("exercise_coach_note_toggle_$exerciseId"),
+                    ) {
+                        Text(
+                            text = if (expanded) "Hide" else "History (${notes.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = semantics.coachAccent,
+                        )
+                    }
+                }
+            }
+            visibleNotes.forEach { entry ->
+                Text(
+                    text = formatExerciseCoachNoteLine(entry),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = if (expanded) Int.MAX_VALUE else SESSION_NOTES_MAX_LINES,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Formats a single [ExerciseCoachNote] with its optional short date prefix.
+ *
+ * @param entry Historical [ExerciseCoachNote] to format.
+ */
+private fun formatExerciseCoachNoteLine(entry: ExerciseCoachNote): String {
+    if (entry.createdAtEpochMillis <= ZERO_SECONDS) return entry.note
+    val dateLabel = RunFormatters.formatRunDateLabel(entry.createdAtEpochMillis)
+    return "$dateLabel · ${entry.note}"
 }
 
 /**

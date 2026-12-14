@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.ravi.fit.R
 import com.ravi.fit.data.settings.GymExperienceMode
 import com.ravi.fit.domain.aerobic.RunFormatters
+import com.ravi.fit.domain.coach.ExerciseCoachNote
 import com.ravi.fit.domain.strength.ActiveExerciseGroup
 import com.ravi.fit.domain.strength.ActiveWorkoutSession
 import com.ravi.fit.domain.strength.LiveHeartRateStatus
@@ -135,6 +136,7 @@ private const val PREVIEW_HEIGHT_DP = 891
  * @param clockMillis Clock provider returning current UTC epoch milliseconds for elapsed time display.
  * @param gymExperienceMode Active [GymExperienceMode] controlling `⇄ Swap` breadth.
  * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
+ * @param exerciseCoachNotesByExerciseId Historical [ExerciseCoachNote] entries keyed by normalized `exerciseId`.
  * @param modifier Optional [Modifier] applied to the full-screen root container.
  */
 @Composable
@@ -146,6 +148,7 @@ fun ActiveStrengthScreen(
     clockMillis: () -> Long = System::currentTimeMillis,
     gymExperienceMode: GymExperienceMode = GymExperienceMode.BEGINNER,
     onOpenFeedback: (() -> Unit)? = null,
+    exerciseCoachNotesByExerciseId: Map<String, List<ExerciseCoachNote>> = emptyMap(),
     modifier: Modifier = Modifier,
 ) {
     val elapsedSeconds = rememberElapsedWorkoutSeconds(
@@ -205,6 +208,7 @@ fun ActiveStrengthScreen(
                     circuitPlayer = viewState.circuitPlayer,
                     showInlineRestBanner = false,
                     gymExperienceMode = gymExperienceMode,
+                    exerciseCoachNotesByExerciseId = exerciseCoachNotesByExerciseId,
                 )
             }
             SnackbarHost(

@@ -11,22 +11,26 @@ import com.ravi.fit.data.ai.GeminiCoachResult
 import com.ravi.fit.data.local.CoachingCueEntity
 import com.ravi.fit.data.settings.SettingsRepository
 import com.ravi.fit.data.settings.UserSettings
+import com.ravi.fit.domain.aerobic.AnalyzedRun
 import com.ravi.fit.domain.coach.ApiKeyVaultStatus
 import com.ravi.fit.domain.coach.CoachChatMessage
 import com.ravi.fit.domain.coach.CoachPromptBuilder
 import com.ravi.fit.domain.coach.CoachingCueKeys
 import com.ravi.fit.domain.coach.CrossModalBodyNote
+import com.ravi.fit.domain.coach.ExerciseCoachNote
 import com.ravi.fit.domain.coach.GeminiCoachModel
 import com.ravi.fit.domain.coach.NextRunFocusCue
 import com.ravi.fit.domain.coach.NextStrengthFocusCue
 import com.ravi.fit.domain.coach.ProposedStrengthSwap
 import com.ravi.fit.domain.coach.RunCoachContext
+import com.ravi.fit.domain.coach.RunThreadMetadata
 import com.ravi.fit.domain.coach.StrengthCoachContext
 import com.ravi.fit.domain.coach.StructuredCoachJsonCodec
 import com.ravi.fit.domain.coach.WorkoutCoachContext
 import com.ravi.fit.domain.strength.TailoredVariantsBundle
 import com.ravi.fit.domain.strength.TailoredWorkoutPlan
 import com.ravi.fit.domain.strength.WorkoutTemplate
+import kotlin.math.abs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +57,8 @@ import kotlinx.coroutines.launch
  * @property strengthFocusByTemplateId Active [NextStrengthFocusCue] suggestions keyed by `templateId`.
  * @property acceptedSwapsByTemplateId Athlete-accepted [ProposedStrengthSwap]s keyed by `templateId`.
  * @property activeBodyNote Unexpired 7-day [CrossModalBodyNote] shared across Running and Strength.
+ * @property exerciseNotesByExerciseId Historical [ExerciseCoachNote] entries keyed by normalized `exerciseId`.
+ * @property runThreadMetadata Timestamp metadata for persisted run threads enabling Health Connect re-sync fallback.
  */
 data class CoachUiState(
     val threadsByWorkoutKey: Map<String, List<CoachChatMessage>> = emptyMap(),
@@ -68,21 +74,71 @@ data class CoachUiState(
     val strengthFocusByTemplateId: Map<String, NextStrengthFocusCue> = emptyMap(),
     val acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap> = emptyMap(),
     val activeBodyNote: CrossModalBodyNote? = null,
+    val exerciseNotesByExerciseId: Map<String, List<ExerciseCoachNote>> = emptyMap(),
+    val runThreadMetadata: List<RunThreadMetadata> = emptyList(),
 ) {
     /**
-     * Resolves chronological messages for [context], merging any alias session keys for deduplicated runs.
+     * Resolves chronological messages for [context], merging alias session keys and timestamp-matched
+     * historical threads for re-synced Health Connect runs.
      *
      * @param context Target [WorkoutCoachContext] (`RunCoachContext` or `StrengthCoachContext`).
      */
-    fun messagesFor(context: WorkoutCoachContext): List<CoachChatMessage> {
-        val keys = when (context) {
-            is RunCoachContext -> context.candidateWorkoutKeys
-            else -> listOf(context.workoutKey)
-        }
+    fun messagesFor(context: WorkoutCoachContext): List<CoachChatMessage> = when (context) {
+        is RunCoachContext -> messagesForRun(context.run)
+        else -> threadsByWorkoutKey[context.workoutKey].orEmpty()
+    }
+
+    /**
+     * Resolves chronological coaching messages for [run] across its canonical `sessionId`,
+     * deduplicated `aliasSessionIds`, and any timestamp-matched [runThreadMetadata] keys.
+     *
+     * @param run Target [AnalyzedRun] to look up.
+     */
+    fun messagesForRun(run: AnalyzedRun): List<CoachChatMessage> {
+        val baseKeys = (listOf(run.sessionId) + run.aliasSessionIds)
+            .filter { id -> id.isNotBlank() }
+            .map(RunCoachContext::buildRunWorkoutKey)
+        val timestampKeys = runThreadMetadata
+            .filter { meta ->
+                abs(meta.startTimeEpochMillis - run.startTimeEpochMillis) <=
+                    CoachingCueKeys.RUN_TIMESTAMP_MATCH_WINDOW_MILLIS
+            }
+            .map { meta -> meta.workoutKey }
+        val keys = (baseKeys + timestampKeys).distinct()
         return keys
             .flatMap { key -> threadsByWorkoutKey[key].orEmpty() }
             .distinctBy { msg -> msg.id to msg.createdAtEpochMillis }
             .sortedWith(compareBy<CoachChatMessage> { it.createdAtEpochMillis }.thenBy { it.id })
+    }
+
+    /**
+     * Extracts a compact saved Coach takeaway snippet for [run] (using alias + timestamp fallback),
+     * or `null` when no saved coaching reply exists.
+     *
+     * @param run Target [AnalyzedRun] displayed on `RunsScreen`.
+     */
+    fun runCoachSnippetFor(run: AnalyzedRun): String? =
+        StructuredCoachJsonCodec.extractCoachSnippet(messagesForRun(run))
+
+    /**
+     * Extracts a compact saved Coach takeaway snippet for a completed strength [sessionId],
+     * or `null` when no saved coaching reply exists.
+     *
+     * @param sessionId Completed strength session identifier displayed on `StrengthHubScreen`.
+     */
+    fun strengthCoachSnippetFor(sessionId: String): String? {
+        val workoutKey = "${StrengthCoachContext.STRENGTH_KEY_PREFIX}${sessionId.trim()}"
+        return StructuredCoachJsonCodec.extractCoachSnippet(threadsByWorkoutKey[workoutKey].orEmpty())
+    }
+
+    /**
+     * Returns persisted historical [ExerciseCoachNote] entries for [exerciseId] (newest first).
+     *
+     * @param exerciseId Canonical exercise identifier or name.
+     */
+    fun exerciseNotesFor(exerciseId: String): List<ExerciseCoachNote> {
+        val normalized = CoachingCueKeys.normalizeExerciseId(exerciseId)
+        return exerciseNotesByExerciseId[normalized].orEmpty()
     }
 
     /**
@@ -110,6 +166,8 @@ data class CoachUiState(
  * @property strengthFocusByTemplateId Active strength focus cues indexed by `templateId`.
  * @property acceptedSwapsByTemplateId Accepted strength swap proposals indexed by `templateId`.
  * @property activeBodyNote Active non-expired 7-day [CrossModalBodyNote], if any.
+ * @property exerciseNotesByExerciseId Historical [ExerciseCoachNote] lists indexed by normalized `exerciseId`.
+ * @property runThreadMetadata Persisted [RunThreadMetadata] records for run timestamp fallback lookup.
  */
 private data class DecodedCoachingCues(
     val activeRunFocusCue: NextRunFocusCue? = null,
@@ -119,6 +177,8 @@ private data class DecodedCoachingCues(
     val strengthFocusByTemplateId: Map<String, NextStrengthFocusCue> = emptyMap(),
     val acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap> = emptyMap(),
     val activeBodyNote: CrossModalBodyNote? = null,
+    val exerciseNotesByExerciseId: Map<String, List<ExerciseCoachNote>> = emptyMap(),
+    val runThreadMetadata: List<RunThreadMetadata> = emptyList(),
 )
 
 /**
@@ -262,6 +322,17 @@ class CoachViewModel(
     }
 
     /**
+     * Persists a historical [ExerciseCoachNote] under its canonical `exerciseId`.
+     *
+     * @param note Exercise-scoped coach note to store.
+     */
+    fun saveExerciseCoachNote(note: ExerciseCoachNote) {
+        viewModelScope.launch {
+            coachRepository.saveExerciseCoachNote(note)
+        }
+    }
+
+    /**
      * Dismisses the active pre-run cue associated with [sessionId].
      *
      * @param sessionId Run session identifier backing the cue.
@@ -347,6 +418,8 @@ class CoachViewModel(
             strengthFocusByTemplateId = decodedCues.strengthFocusByTemplateId,
             acceptedSwapsByTemplateId = decodedCues.acceptedSwapsByTemplateId,
             activeBodyNote = decodedCues.activeBodyNote,
+            exerciseNotesByExerciseId = decodedCues.exerciseNotesByExerciseId,
+            runThreadMetadata = decodedCues.runThreadMetadata,
         )
     }
 
@@ -368,6 +441,8 @@ class CoachViewModel(
         val strengthFocus = LinkedHashMap<String, NextStrengthFocusCue>()
         val acceptedSwaps = LinkedHashMap<String, ProposedStrengthSwap>()
         var bodyNote: CrossModalBodyNote? = null
+        val exerciseNotes = LinkedHashMap<String, List<ExerciseCoachNote>>()
+        val runMetaList = ArrayList<RunThreadMetadata>()
 
         entities.forEach { entity ->
             when {
@@ -412,6 +487,19 @@ class CoachViewModel(
                         }
                     }
                 }
+                entity.category == CoachingCueKeys.CATEGORY_EXERCISE_NOTES && !entity.isDismissed -> {
+                    val decodedNotes = StructuredCoachJsonCodec.decodeExerciseCoachNotes(entity.payloadJson)
+                    val normalizedId = CoachingCueKeys.normalizeExerciseId(
+                        decodedNotes.firstOrNull()?.exerciseId
+                            ?: entity.cueKey.removePrefix(EXERCISE_NOTES_KEY_PREFIX),
+                    )
+                    if (normalizedId.isNotEmpty() && decodedNotes.isNotEmpty()) {
+                        exerciseNotes.putIfAbsent(normalizedId, decodedNotes)
+                    }
+                }
+                entity.category == CoachingCueKeys.CATEGORY_RUN_THREAD_META && !entity.isDismissed -> {
+                    StructuredCoachJsonCodec.decodeRunThreadMetadata(entity.payloadJson)?.let(runMetaList::add)
+                }
             }
         }
         return DecodedCoachingCues(
@@ -422,6 +510,8 @@ class CoachViewModel(
             strengthFocusByTemplateId = strengthFocus,
             acceptedSwapsByTemplateId = acceptedSwaps,
             activeBodyNote = bodyNote,
+            exerciseNotesByExerciseId = exerciseNotes,
+            runThreadMetadata = runMetaList,
         )
     }
 
@@ -431,6 +521,7 @@ class CoachViewModel(
     companion object {
         private const val STRENGTH_FOCUS_KEY_PREFIX: String = "strength_focus:"
         private const val STRENGTH_SWAP_KEY_PREFIX: String = "strength_swap:"
+        private const val EXERCISE_NOTES_KEY_PREFIX: String = "exercise_notes:"
 
         /**
          * Creates a [ViewModelProvider.Factory] wired to [coachRepository], [settingsRepository], and [apiKeyVault].

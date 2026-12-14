@@ -9,12 +9,15 @@ import com.ravi.fit.domain.coach.CoachPromptBuilder
 import com.ravi.fit.domain.coach.CoachRole
 import com.ravi.fit.domain.coach.CoachingCueKeys
 import com.ravi.fit.domain.coach.CrossModalBodyNote
+import com.ravi.fit.domain.coach.ExerciseCoachNote
 import com.ravi.fit.domain.coach.NextRunFocusCue
 import com.ravi.fit.domain.coach.NextStrengthFocusCue
 import com.ravi.fit.domain.coach.ParsedCoachTurn
 import com.ravi.fit.domain.coach.ProposedStrengthSwap
 import com.ravi.fit.domain.coach.RunCoachContext
+import com.ravi.fit.domain.coach.RunThreadMetadata
 import com.ravi.fit.domain.coach.StrengthCoachContext
+import com.ravi.fit.domain.coach.StrengthExerciseCoachSummary
 import com.ravi.fit.domain.coach.StructuredCoachDebrief
 import com.ravi.fit.domain.coach.StructuredCoachJsonCodec
 import com.ravi.fit.domain.coach.WorkoutCoachContext
@@ -25,7 +28,9 @@ import com.ravi.fit.domain.strength.WorkoutTemplate
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
@@ -93,6 +98,14 @@ interface CoachRepository {
      * @param note Athlete physical feedback note and optional BPM offset.
      */
     suspend fun saveBodyNote(note: CrossModalBodyNote) {}
+
+    /**
+     * Appends a persistent historical [ExerciseCoachNote] under its canonical `exerciseId`
+     * so future workouts display past Coach guidance right beneath the exercise.
+     *
+     * @param note Exercise-scoped [ExerciseCoachNote] to store.
+     */
+    suspend fun saveExerciseCoachNote(note: ExerciseCoachNote) {}
 
     /**
      * Marks the pre-run focus cue for [sessionId] dismissed so it hides cleanly on `Today` and `Runs`.
@@ -176,7 +189,7 @@ class OfflineFirstCoachRepository(
         val effectivePrompt = userPrompt.trim().ifEmpty {
             CoachPromptBuilder.DEFAULT_INITIAL_ANALYSIS_PROMPT
         }
-        val candidateKeys = resolveCandidateKeys(context)
+        val candidateKeys = resolveCandidateKeysWithTimestampFallback(context)
         val existingHistory = coachMessageDao
             .getMessagesForWorkoutKeys(candidateKeys)
             .map(::toDomainMessage)
@@ -188,18 +201,21 @@ class OfflineFirstCoachRepository(
         )
         if (result is GeminiCoachResult.Success) {
             persistTurnPair(context = context, userPrompt = effectivePrompt, replyText = result.replyText)
+            if (context is RunCoachContext) {
+                persistRunThreadMetadata(context = context, nowMillis = clockMillis())
+            }
             persistDebriefCuesIfPresent(context = context, replyText = result.replyText)
         }
         return result
     }
 
     /**
-     * Deletes all persisted messages matching [context]'s canonical or alias workout keys.
+     * Deletes all persisted messages matching [context]'s canonical, alias, or timestamp-matched workout keys.
      *
      * @param context Workout whose stored coach thread should be cleared.
      */
     override suspend fun clearWorkoutThread(context: WorkoutCoachContext) {
-        val candidateKeys = resolveCandidateKeys(context)
+        val candidateKeys = resolveCandidateKeysWithTimestampFallback(context)
         if (candidateKeys.isNotEmpty()) {
             coachMessageDao.deleteMessagesForWorkoutKeys(candidateKeys)
         }
@@ -286,6 +302,38 @@ class OfflineFirstCoachRepository(
                 sourceWorkoutKey = CoachingCueKeys.KEY_ACTIVE_BODY_NOTE,
                 updatedAtEpochMillis = clockMillis(),
                 expiresAtEpochMillis = note.expiresAtEpochMillis,
+                isDismissed = false,
+            ),
+        )
+    }
+
+    /**
+     * Prepends [note] to the exercise's bounded historical note list in `coaching_cues`,
+     * deduplicating identical notes and preserving up to [CoachingCueKeys.MAX_HISTORICAL_NOTES_PER_EXERCISE].
+     *
+     * @param note Exercise-scoped [ExerciseCoachNote] to persist.
+     */
+    override suspend fun saveExerciseCoachNote(note: ExerciseCoachNote) {
+        val dao = coachingCueDao ?: return
+        val normalizedId = CoachingCueKeys.normalizeExerciseId(note.exerciseId)
+        val cleanText = note.note.trim()
+        if (normalizedId.isEmpty() || cleanText.isEmpty()) return
+        val cueKey = CoachingCueKeys.exerciseNotesKey(normalizedId)
+        val existing = dao.getCue(cueKey)
+            ?.let { entity -> StructuredCoachJsonCodec.decodeExerciseCoachNotes(entity.payloadJson) }
+            .orEmpty()
+        val normalizedNew = note.copy(exerciseId = normalizedId, note = cleanText)
+        val merged = (listOf(normalizedNew) + existing)
+            .distinctBy { entry -> entry.note.trim().lowercase() }
+            .take(CoachingCueKeys.MAX_HISTORICAL_NOTES_PER_EXERCISE)
+        dao.upsertCue(
+            CoachingCueEntity(
+                cueKey = cueKey,
+                category = CoachingCueKeys.CATEGORY_EXERCISE_NOTES,
+                payloadJson = StructuredCoachJsonCodec.encodeExerciseCoachNotes(merged),
+                sourceWorkoutKey = normalizedNew.sourceWorkoutKey,
+                updatedAtEpochMillis = clockMillis(),
+                expiresAtEpochMillis = null,
                 isDismissed = false,
             ),
         )
@@ -423,27 +471,175 @@ class OfflineFirstCoachRepository(
                 ),
             )
         }
-        if (context is StrengthCoachContext && debrief.nextStrengthFocus != null) {
-            val cue = debrief.nextStrengthFocus
-            val targetTemplateId = CoachingCueKeys.normalizeTemplateId(
-                cue.templateId.ifBlank { extractTemplateSlug(context) },
+        if (context is StrengthCoachContext) {
+            persistStrengthFocusCueIfPresent(dao = dao, context = context, debrief = debrief, nowMillis = nowMillis)
+            persistExerciseNotesFromDebrief(context = context, debrief = debrief, nowMillis = nowMillis)
+        }
+    }
+
+    /**
+     * Upserts the template-level [NextStrengthFocusCue] when present in [debrief].
+     *
+     * @param dao Attached [CoachingCueDao].
+     * @param context Origin [StrengthCoachContext].
+     * @param debrief Parsed [StructuredCoachDebrief].
+     * @param nowMillis Current UTC epoch timestamp in milliseconds.
+     */
+    private suspend fun persistStrengthFocusCueIfPresent(
+        dao: CoachingCueDao,
+        context: StrengthCoachContext,
+        debrief: StructuredCoachDebrief,
+        nowMillis: Long,
+    ) {
+        val cue = debrief.nextStrengthFocus ?: return
+        val targetTemplateId = CoachingCueKeys.normalizeTemplateId(
+            cue.templateId.ifBlank { extractTemplateSlug(context) },
+        )
+        val normalizedCue: NextStrengthFocusCue = cue.copy(
+            templateId = targetTemplateId,
+            sourceSessionId = context.sessionId,
+        )
+        dao.upsertCue(
+            CoachingCueEntity(
+                cueKey = CoachingCueKeys.strengthFocusKey(targetTemplateId),
+                category = CoachingCueKeys.CATEGORY_STRENGTH_FOCUS,
+                payloadJson = StructuredCoachJsonCodec.encodeNextStrengthFocus(normalizedCue),
+                sourceWorkoutKey = context.workoutKey,
+                updatedAtEpochMillis = nowMillis,
+                expiresAtEpochMillis = null,
+                isDismissed = false,
+            ),
+        )
+    }
+
+    /**
+     * Persists explicit `exerciseNotes` from [debrief] and infers exercise-level notes from
+     * debrief bullets referencing any performed exercise by name.
+     *
+     * @param context Origin [StrengthCoachContext] listing performed exercises.
+     * @param debrief Parsed [StructuredCoachDebrief] containing optional `exerciseNotes` and bullets.
+     * @param nowMillis Current UTC epoch timestamp in milliseconds.
+     */
+    private suspend fun persistExerciseNotesFromDebrief(
+        context: StrengthCoachContext,
+        debrief: StructuredCoachDebrief,
+        nowMillis: Long,
+    ) {
+        val persistedIds = HashSet<String>()
+        debrief.exerciseNotes.forEach { note ->
+            val resolvedId = resolveExerciseIdFromContext(note.exerciseId, context.exercises)
+            if (resolvedId.isNotEmpty()) {
+                saveExerciseCoachNote(
+                    note.copy(
+                        exerciseId = resolvedId,
+                        sourceWorkoutKey = context.workoutKey,
+                        createdAtEpochMillis = if (note.createdAtEpochMillis > 0L) note.createdAtEpochMillis else nowMillis,
+                    ),
+                )
+                persistedIds.add(resolvedId)
+            }
+        }
+        val candidateBullets = buildList {
+            addAll(debrief.diagnosis)
+            addAll(debrief.whatWentWell)
+            debrief.nextStrengthFocus?.loadAdjustmentHint?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+        context.exercises.forEach { exercise ->
+            val canonicalId = CoachingCueKeys.normalizeExerciseId(
+                exercise.exerciseId.ifBlank { exercise.exerciseName },
             )
-            val normalizedCue: NextStrengthFocusCue = cue.copy(
-                templateId = targetTemplateId,
-                sourceSessionId = context.sessionId,
-            )
-            dao.upsertCue(
-                CoachingCueEntity(
-                    cueKey = CoachingCueKeys.strengthFocusKey(targetTemplateId),
-                    category = CoachingCueKeys.CATEGORY_STRENGTH_FOCUS,
-                    payloadJson = StructuredCoachJsonCodec.encodeNextStrengthFocus(normalizedCue),
+            if (canonicalId.isEmpty() || canonicalId in persistedIds) return@forEach
+            val matchingBullet = candidateBullets.firstOrNull { bullet ->
+                bullet.contains(exercise.exerciseName, ignoreCase = true)
+            } ?: return@forEach
+            saveExerciseCoachNote(
+                ExerciseCoachNote(
+                    exerciseId = canonicalId,
+                    note = matchingBullet.trim(),
                     sourceWorkoutKey = context.workoutKey,
-                    updatedAtEpochMillis = nowMillis,
-                    expiresAtEpochMillis = null,
-                    isDismissed = false,
+                    createdAtEpochMillis = nowMillis,
                 ),
             )
+            persistedIds.add(canonicalId)
         }
+    }
+
+    /**
+     * Resolves [rawExerciseId] against performed [exercises] in the strength session, falling back
+     * to a normalized slug when no direct match exists.
+     *
+     * @param rawExerciseId Raw exercise ID or display name returned by Gemini.
+     * @param exercises Performed exercises in the session.
+     */
+    private fun resolveExerciseIdFromContext(
+        rawExerciseId: String,
+        exercises: List<StrengthExerciseCoachSummary>,
+    ): String {
+        val normalized = CoachingCueKeys.normalizeExerciseId(rawExerciseId)
+        if (normalized.isEmpty()) return ""
+        val matched = exercises.firstOrNull { exercise ->
+            val idSlug = CoachingCueKeys.normalizeExerciseId(exercise.exerciseId)
+            val nameSlug = CoachingCueKeys.normalizeExerciseId(exercise.exerciseName)
+            normalized == idSlug || normalized == nameSlug
+        }
+        return matched?.let { ex ->
+            CoachingCueKeys.normalizeExerciseId(ex.exerciseId.ifBlank { ex.exerciseName })
+        } ?: normalized
+    }
+
+    /**
+     * Persists a lightweight [RunThreadMetadata] record linking [context]'s workout key to its
+     * run start timestamp so future Health Connect re-syncs can recover this coaching thread.
+     *
+     * @param context Active [RunCoachContext] whose thread was just persisted.
+     * @param nowMillis Current UTC epoch timestamp in milliseconds.
+     */
+    private suspend fun persistRunThreadMetadata(
+        context: RunCoachContext,
+        nowMillis: Long,
+    ) {
+        val dao = coachingCueDao ?: return
+        val metadata = RunThreadMetadata(
+            workoutKey = context.workoutKey,
+            startTimeEpochMillis = context.run.startTimeEpochMillis,
+            durationSeconds = context.run.durationSeconds,
+        )
+        dao.upsertCue(
+            CoachingCueEntity(
+                cueKey = CoachingCueKeys.runThreadMetaKey(context.run.sessionId),
+                category = CoachingCueKeys.CATEGORY_RUN_THREAD_META,
+                payloadJson = StructuredCoachJsonCodec.encodeRunThreadMetadata(metadata),
+                sourceWorkoutKey = context.workoutKey,
+                updatedAtEpochMillis = nowMillis,
+                expiresAtEpochMillis = null,
+                isDismissed = false,
+            ),
+        )
+    }
+
+    /**
+     * Resolves canonical and alias keys for [context] plus any timestamp-matched historical run
+     * thread keys persisted in `coaching_cues` when Health Connect assigns a new `sessionId`.
+     *
+     * @param context Target [WorkoutCoachContext].
+     */
+    private suspend fun resolveCandidateKeysWithTimestampFallback(
+        context: WorkoutCoachContext,
+    ): List<String> {
+        val baseKeys = resolveCandidateKeys(context)
+        if (context !is RunCoachContext || coachingCueDao == null) return baseKeys
+        val allCues = coachingCueDao.observeAllCues().firstOrNull().orEmpty()
+        val matchedKeys = allCues
+            .asSequence()
+            .filter { entity -> entity.category == CoachingCueKeys.CATEGORY_RUN_THREAD_META && !entity.isDismissed }
+            .mapNotNull { entity -> StructuredCoachJsonCodec.decodeRunThreadMetadata(entity.payloadJson) }
+            .filter { meta ->
+                abs(meta.startTimeEpochMillis - context.run.startTimeEpochMillis) <=
+                    CoachingCueKeys.RUN_TIMESTAMP_MATCH_WINDOW_MILLIS
+            }
+            .map { meta -> meta.workoutKey }
+            .toList()
+        return (baseKeys + matchedKeys).distinct()
     }
 
     private suspend fun loadCachedTailoredVariants(
