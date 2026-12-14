@@ -28,7 +28,6 @@ import com.ravi.fit.domain.strength.WorkoutTemplate
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
-import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
@@ -634,8 +633,10 @@ class OfflineFirstCoachRepository(
             .filter { entity -> entity.category == CoachingCueKeys.CATEGORY_RUN_THREAD_META && !entity.isDismissed }
             .mapNotNull { entity -> StructuredCoachJsonCodec.decodeRunThreadMetadata(entity.payloadJson) }
             .filter { meta ->
-                abs(meta.startTimeEpochMillis - context.run.startTimeEpochMillis) <=
-                    CoachingCueKeys.RUN_TIMESTAMP_MATCH_WINDOW_MILLIS
+                meta.matchesRun(
+                    startTimeEpochMillis = context.run.startTimeEpochMillis,
+                    durationSeconds = context.run.durationSeconds,
+                )
             }
             .map { meta -> meta.workoutKey }
             .toList()

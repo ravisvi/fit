@@ -1,5 +1,7 @@
 package com.ravi.fit.domain.coach
 
+import kotlin.math.abs
+
 /**
  * Persisted or auto-derived pre-run pacing and durability focus cue surfaced on `Today` and `Runs`.
  *
@@ -101,7 +103,68 @@ data class RunThreadMetadata(
     val workoutKey: String,
     val startTimeEpochMillis: Long,
     val durationSeconds: Long,
-)
+) {
+    /**
+     * Returns `true` when this persisted thread metadata matches a queried run's
+     * [startTimeEpochMillis] and [durationSeconds] within Health Connect re-sync tolerances
+     * (`±5 min` start delta, duration within `±25%` clamped to `15s..300s`, and positive
+     * time-interval overlap for non-zero durations).
+     *
+     * @param startTimeEpochMillis Target run start UTC epoch timestamp in milliseconds.
+     * @param durationSeconds Target run duration in whole seconds.
+     */
+    fun matchesRun(
+        startTimeEpochMillis: Long,
+        durationSeconds: Long,
+    ): Boolean {
+        if (this.startTimeEpochMillis <= ZERO_EPOCH_MILLIS || startTimeEpochMillis <= ZERO_EPOCH_MILLIS) {
+            return false
+        }
+        val startDeltaMillis = abs(this.startTimeEpochMillis - startTimeEpochMillis)
+        if (startDeltaMillis > CoachingCueKeys.RUN_TIMESTAMP_MATCH_WINDOW_MILLIS) return false
+        return isDurationAndIntervalCompatible(
+            targetStartMillis = startTimeEpochMillis,
+            targetDurationSeconds = durationSeconds,
+        )
+    }
+
+    /**
+     * Verifies that [targetDurationSeconds] and the active window starting at [targetStartMillis]
+     * are compatible with this metadata record's duration and time interval.
+     *
+     * @param targetStartMillis Target run start UTC epoch timestamp in milliseconds.
+     * @param targetDurationSeconds Target run duration in whole seconds.
+     */
+    private fun isDurationAndIntervalCompatible(
+        targetStartMillis: Long,
+        targetDurationSeconds: Long,
+    ): Boolean {
+        val selfDuration = durationSeconds.coerceAtLeast(ZERO_DURATION_SECONDS)
+        val targetDuration = targetDurationSeconds.coerceAtLeast(ZERO_DURATION_SECONDS)
+        if (selfDuration == ZERO_DURATION_SECONDS && targetDuration == ZERO_DURATION_SECONDS) {
+            return true
+        }
+        if (selfDuration == ZERO_DURATION_SECONDS || targetDuration == ZERO_DURATION_SECONDS) {
+            return false
+        }
+        val maxDuration = maxOf(selfDuration, targetDuration)
+        val durationDelta = abs(selfDuration - targetDuration)
+        val allowedDelta = (maxDuration / CoachingCueKeys.RUN_DURATION_MATCH_RATIO_DIVISOR).coerceIn(
+            CoachingCueKeys.RUN_DURATION_MATCH_MIN_TOLERANCE_SECONDS,
+            CoachingCueKeys.RUN_DURATION_MATCH_MAX_TOLERANCE_SECONDS,
+        )
+        if (durationDelta > allowedDelta) return false
+        val selfEndMillis = startTimeEpochMillis + (selfDuration * CoachingCueKeys.MILLIS_PER_SECOND)
+        val targetEndMillis = targetStartMillis + (targetDuration * CoachingCueKeys.MILLIS_PER_SECOND)
+        val overlapMillis = minOf(selfEndMillis, targetEndMillis) - maxOf(startTimeEpochMillis, targetStartMillis)
+        return overlapMillis > ZERO_EPOCH_MILLIS
+    }
+
+    private companion object {
+        private const val ZERO_EPOCH_MILLIS: Long = 0L
+        private const val ZERO_DURATION_SECONDS: Long = 0L
+    }
+}
 
 /**
  * Structured initial post-workout analysis returned by the Cloud Gemini Performance Coach.
@@ -220,6 +283,18 @@ object CoachingCueKeys {
 
     /** Timestamp tolerance window (`±5 minutes`) used to match re-synced Health Connect runs to saved threads. */
     const val RUN_TIMESTAMP_MATCH_WINDOW_MILLIS: Long = 5L * 60L * 1_000L
+
+    /** Divisor yielding a `25%` max duration delta tolerance when matching re-synced runs. */
+    const val RUN_DURATION_MATCH_RATIO_DIVISOR: Long = 4L
+
+    /** Minimum duration delta tolerance in seconds (`15s`) for short re-synced runs. */
+    const val RUN_DURATION_MATCH_MIN_TOLERANCE_SECONDS: Long = 15L
+
+    /** Maximum duration delta tolerance in seconds (`5 minutes`) for long re-synced runs. */
+    const val RUN_DURATION_MATCH_MAX_TOLERANCE_SECONDS: Long = 5L * 60L
+
+    /** Conversion factor from whole seconds to milliseconds. */
+    const val MILLIS_PER_SECOND: Long = 1_000L
 
     /** Maximum number of historical Coach notes retained per exercise in `coaching_cues`. */
     const val MAX_HISTORICAL_NOTES_PER_EXERCISE: Int = 5

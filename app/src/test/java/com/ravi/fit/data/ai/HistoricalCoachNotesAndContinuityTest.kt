@@ -15,6 +15,7 @@ import com.ravi.fit.domain.coach.CoachRole
 import com.ravi.fit.domain.coach.CoachingCueKeys
 import com.ravi.fit.domain.coach.ExerciseCoachNote
 import com.ravi.fit.domain.coach.RunCoachContext
+import com.ravi.fit.domain.coach.RunThreadMetadata
 import com.ravi.fit.domain.coach.StrengthCoachContext
 import com.ravi.fit.domain.coach.StrengthExerciseCoachSummary
 import com.ravi.fit.domain.coach.StrengthSetCoachSummary
@@ -28,6 +29,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -133,6 +135,123 @@ class HistoricalCoachNotesAndContinuityTest {
         // Clearing the re-synced run thread must clear both original and new keys.
         repository.clearWorkoutThread(buildRunCoachContext(resyncedRun))
         assertTrue(repository.observeThreadsByWorkoutKey().first().isEmpty())
+    }
+
+    /**
+     * Regression test for Issue #80 verifying that distinct runs starting within the `±5 min`
+     * timestamp window (e.g., a 3-minute warm-up followed 4 minutes later by a 40-minute main run)
+     * never collide in UI message lookup, snippet display, follow-up prompt history, or thread deletion.
+     */
+    @Test
+    fun distinctRunsWithinFiveMinutes_doNotCollideOrDeleteSiblingThreads() = runBlocking {
+        val warmupDebriefJson = """
+            {
+              "headline": "Easy 3-minute shakeout warm-up.",
+              "whatWentWell": ["Smooth cadence ramp."],
+              "diagnosis": []
+            }
+        """.trimIndent()
+        val capturedRequestBodies = mutableListOf<String>()
+        val repository = createRepository(replyText = warmupDebriefJson, capturedBodies = capturedRequestBodies)
+
+        val warmupRun = buildSampleRun(
+            sessionId = "warmup-1",
+            startTimeEpochMillis = RUN_START_MILLIS,
+            durationSeconds = WARMUP_DURATION_SECONDS,
+        )
+        val mainRun = buildSampleRun(
+            sessionId = "main-1",
+            startTimeEpochMillis = RUN_START_MILLIS + DISTINCT_RUN_FOUR_MIN_OFFSET_MILLIS,
+            durationSeconds = MAIN_RUN_DURATION_SECONDS,
+        )
+
+        assertTrue(repository.sendCoachPrompt(context = buildRunCoachContext(warmupRun)) is GeminiCoachResult.Success)
+
+        val threadsBeforeClear = repository.observeThreadsByWorkoutKey().first()
+        val runMeta = repository.observeCoachingCues().first()
+            .filter { it.category == CoachingCueKeys.CATEGORY_RUN_THREAD_META }
+            .mapNotNull { StructuredCoachJsonCodec.decodeRunThreadMetadata(it.payloadJson) }
+        val coachUiState = CoachUiState(
+            threadsByWorkoutKey = threadsBeforeClear,
+            runThreadMetadata = runMeta,
+        )
+
+        assertTrue(coachUiState.messagesFor(buildRunCoachContext(mainRun)).isEmpty())
+        assertNull(coachUiState.runCoachSnippetFor(mainRun))
+
+        // Clearing the main run's thread must NOT delete the warm-up thread.
+        repository.clearWorkoutThread(buildRunCoachContext(mainRun))
+        val threadsAfterClear = repository.observeThreadsByWorkoutKey().first()
+        assertEquals(2, threadsAfterClear["run:warmup-1"]?.size)
+
+        // Prompting on the main run must NOT leak the warm-up thread into conversationHistory.
+        currentClockMillis += 60_000L
+        assertTrue(
+            repository.sendCoachPrompt(
+                context = buildRunCoachContext(mainRun),
+                userPrompt = "Analyze my main 40-minute run.",
+            ) is GeminiCoachResult.Success,
+        )
+        assertFalse(capturedRequestBodies.last().contains("Easy 3-minute shakeout warm-up"))
+    }
+
+    /**
+     * Verifies [RunThreadMetadata.matchesRun] enforces duration compatibility and positive interval
+     * overlap alongside the `±5 min` start-time tolerance, rejecting back-to-back runs of equal
+     * duration and zero-vs-positive mismatches while accepting small Health Connect re-sync drift.
+     */
+    @Test
+    fun runThreadMetadataMatchesRun_enforcesDurationToleranceAndOverlap() {
+        val mainMeta = RunThreadMetadata(
+            workoutKey = "run:main-orig",
+            startTimeEpochMillis = RUN_START_MILLIS,
+            durationSeconds = MAIN_RUN_DURATION_SECONDS,
+        )
+        val warmupMeta = RunThreadMetadata(
+            workoutKey = "run:warmup-orig",
+            startTimeEpochMillis = RUN_START_MILLIS,
+            durationSeconds = WARMUP_DURATION_SECONDS,
+        )
+
+        // Same run re-synced with slight start offset (+60s) and duration drift (2,400s -> 2,310s).
+        assertTrue(
+            mainMeta.matchesRun(
+                startTimeEpochMillis = RUN_START_MILLIS + 60_000L,
+                durationSeconds = 2_310L,
+            ),
+        )
+        // Overlapping start (+2 min) with large duration mismatch (3m vs 40m) must not match.
+        assertFalse(
+            warmupMeta.matchesRun(
+                startTimeEpochMillis = RUN_START_MILLIS + 120_000L,
+                durationSeconds = MAIN_RUN_DURATION_SECONDS,
+            ),
+        )
+        // Sequential equal-duration runs (3m at T, 3m at T+4m) do not overlap and must not match.
+        assertFalse(
+            warmupMeta.matchesRun(
+                startTimeEpochMillis = RUN_START_MILLIS + DISTINCT_RUN_FOUR_MIN_OFFSET_MILLIS,
+                durationSeconds = WARMUP_DURATION_SECONDS,
+            ),
+        )
+        // Zero-duration metadata must not match a positive-duration run, but matches zero-duration within window.
+        val zeroMeta = RunThreadMetadata(
+            workoutKey = "run:zero-orig",
+            startTimeEpochMillis = RUN_START_MILLIS,
+            durationSeconds = 0L,
+        )
+        assertFalse(
+            zeroMeta.matchesRun(
+                startTimeEpochMillis = RUN_START_MILLIS,
+                durationSeconds = MAIN_RUN_DURATION_SECONDS,
+            ),
+        )
+        assertTrue(
+            zeroMeta.matchesRun(
+                startTimeEpochMillis = RUN_START_MILLIS + 60_000L,
+                durationSeconds = 0L,
+            ),
+        )
     }
 
     /**
@@ -312,15 +431,17 @@ class HistoricalCoachNotesAndContinuityTest {
      *
      * @param sessionId Health Connect session identifier.
      * @param startTimeEpochMillis Run start timestamp in UTC epoch milliseconds.
+     * @param durationSeconds Run duration in whole seconds.
      */
     private fun buildSampleRun(
         sessionId: String,
         startTimeEpochMillis: Long,
+        durationSeconds: Long = DEFAULT_RUN_DURATION_SECONDS,
     ): AnalyzedRun = AnalyzedRun(
         sessionId = sessionId,
         displayTitle = "Morning Aerobic Run",
         startTimeEpochMillis = startTimeEpochMillis,
-        durationSeconds = 2_280L,
+        durationSeconds = durationSeconds,
         distanceMeters = 5_400.0,
         avgPaceSecondsPerKm = 422,
         avgHeartRateBpm = 136,
@@ -355,6 +476,10 @@ class HistoricalCoachNotesAndContinuityTest {
         private const val BASE_EPOCH_MILLIS: Long = 1_795_600_000_000L
         private const val RUN_START_MILLIS: Long = 1_795_530_600_000L
         private const val RESYNC_TIMESTAMP_OFFSET_MILLIS: Long = 90_000L
+        private const val DISTINCT_RUN_FOUR_MIN_OFFSET_MILLIS: Long = 240_000L
         private const val UNRELATED_RUN_OFFSET_MILLIS: Long = 7_200_000L
+        private const val DEFAULT_RUN_DURATION_SECONDS: Long = 2_280L
+        private const val WARMUP_DURATION_SECONDS: Long = 180L
+        private const val MAIN_RUN_DURATION_SECONDS: Long = 2_400L
     }
 }
