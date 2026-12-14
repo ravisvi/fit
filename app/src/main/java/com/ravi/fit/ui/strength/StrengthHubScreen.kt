@@ -1,6 +1,7 @@
 package com.ravi.fit.ui.strength
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,8 +26,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,6 +51,7 @@ import com.ravi.fit.domain.strength.WorkoutTemplate
 import com.ravi.fit.ui.theme.FitTheme
 import com.ravi.fit.ui.theme.FitThemeTokens
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /** Outer padding around the scrollable Strength Hub screen. */
 private val ScreenPadding = 16.dp
@@ -109,6 +118,9 @@ private const val SINGLE_LINE = 1
 
 /** Single completed-set count threshold used for singular vs. plural grammar. */
 private const val SINGLE_SET_COUNT = 1
+
+/** Initial Y scroll offset (`0 px`) recorded before the AI Coach section is laid out. */
+private const val INITIAL_COACH_OFFSET_Y = 0
 
 /** Pixel phone viewport width in dp used by Compose Previews. */
 private const val PREVIEW_WIDTH_DP = 411
@@ -181,12 +193,17 @@ fun StrengthHubScreen(
     onReopenCompletedWorkout: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    var coachSectionOffsetY by remember { mutableIntStateOf(INITIAL_COACH_OFFSET_Y) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .imePadding()
-            .padding(ScreenPadding),
+            .padding(ScreenPadding)
+            .testTag("strength_hub_scroll_column"),
         verticalArrangement = Arrangement.spacedBy(CardSpacing),
     ) {
         StrengthHubHeader()
@@ -200,11 +217,23 @@ fun StrengthHubScreen(
                 sessions = viewState.completedSessions,
                 selectedCoachSessionId = viewState.selectedCoachSessionId,
                 hasActiveSession = viewState.activeSession != null,
-                onSelectForCoach = callbacks.onSelectCompletedSessionForCoach,
+                onSelectForCoach = { sessionId ->
+                    callbacks.onSelectCompletedSessionForCoach(sessionId)
+                    if (coachContent != null) {
+                        coroutineScope.launch {
+                            scrollState.animateScrollTo(coachSectionOffsetY)
+                        }
+                    }
+                },
                 onReopenCompletedWorkout = onReopenCompletedWorkout,
             )
         }
-        coachContent?.invoke()
+        if (coachContent != null) {
+            CoachSectionAnchor(
+                onOffsetChanged = { offsetY -> coachSectionOffsetY = offsetY },
+                coachContent = coachContent,
+            )
+        }
         StrengthAutoregulationBanner()
     }
 
@@ -218,6 +247,30 @@ fun StrengthHubScreen(
             onConfirmTailored = callbacks.onConfirmTailoredWorkout,
             onStartRawTemplate = callbacks.onStartRawTemplate,
         )
+    }
+}
+
+/**
+ * Positioning anchor wrapping the optional Strength AI Coach card so tapping `"Coach Review"`
+ * can smoothly scroll directly to the coach section.
+ *
+ * @param onOffsetChanged Callback receiving the vertical pixel offset within the scroll container.
+ * @param coachContent Composable slot rendering the unified Strength AI Coach card.
+ */
+@Composable
+private fun CoachSectionAnchor(
+    onOffsetChanged: (Int) -> Unit,
+    coachContent: @Composable () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                onOffsetChanged(coords.positionInParent().y.roundToInt())
+            }
+            .testTag("strength_coach_section_anchor"),
+    ) {
+        coachContent()
     }
 }
 
