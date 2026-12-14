@@ -105,6 +105,19 @@ jobs:
               echo "::error::Decoded upload keystore at $KEYSTORE_PATH is empty."
               exit 1
             fi
+            TRIMMED_ALIAS="$(printf '%s' "$SIMPLYFIT_UPLOAD_KEY_ALIAS" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -z "$TRIMMED_ALIAS" ]; then
+              echo "::error::SIMPLYFIT_UPLOAD_KEY_ALIAS is empty after trimming whitespace."
+              exit 1
+            fi
+            if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass:env SIMPLYFIT_UPLOAD_STORE_PASSWORD >/dev/null 2>&1; then
+              echo "::error::Could not open decoded upload keystore. Verify SIMPLYFIT_UPLOAD_KEYSTORE_BASE64 and SIMPLYFIT_UPLOAD_STORE_PASSWORD in GitHub Actions secrets."
+              exit 1
+            fi
+            if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass:env SIMPLYFIT_UPLOAD_STORE_PASSWORD -alias "$TRIMMED_ALIAS" >/dev/null 2>&1; then
+              echo "::error::Key alias configured in SIMPLYFIT_UPLOAD_KEY_ALIAS was not found in the decoded upload keystore. Run 'keytool -list -keystore <your-upload.jks>' locally and update the SIMPLYFIT_UPLOAD_KEY_ALIAS GitHub Actions secret to match."
+              exit 1
+            fi
             HAS_SIGNING="true"
           fi
 
@@ -135,7 +148,11 @@ jobs:
           SIMPLYFIT_UPLOAD_STORE_PASSWORD: ${{ secrets.SIMPLYFIT_UPLOAD_STORE_PASSWORD }}
           SIMPLYFIT_UPLOAD_KEY_ALIAS: ${{ secrets.SIMPLYFIT_UPLOAD_KEY_ALIAS }}
           SIMPLYFIT_UPLOAD_KEY_PASSWORD: ${{ secrets.SIMPLYFIT_UPLOAD_KEY_PASSWORD }}
-        run: ./gradlew :app:bundleRelease :wear:bundleRelease --no-daemon --stacktrace
+        run: |
+          if [ -n "${SIMPLYFIT_UPLOAD_KEY_ALIAS:-}" ]; then
+            export SIMPLYFIT_UPLOAD_KEY_ALIAS="$(printf '%s' "$SIMPLYFIT_UPLOAD_KEY_ALIAS" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          fi
+          ./gradlew :app:bundleRelease :wear:bundleRelease --no-daemon --stacktrace
 
       - name: Upload release AAB workflow artifacts
         uses: actions/upload-artifact@v4
