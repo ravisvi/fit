@@ -2,7 +2,8 @@
 
 > **Status:** `v0` (`V0-01`–`V0-08`) Shipped; Active **`v0.5`** Iteration (Renamed to **SimplyFit (`sf`)**, `applicationId = "com.ravi.simplyfit"`)  
 > **Target Hardware:** Google Pixel 11 Pro (App Host) + Pixel Watch 3 (Fitbit Native Run Sensor + `v0.5` Strength-Only Live HR Companion)  
-> **Dev Environment:** Apple Silicon MacBook Air (macOS), Android Studio, `adb`
+> **Dev Environment:** Apple Silicon MacBook Air (macOS), Android Studio, `adb`  
+> **PRD Scope & Ownership Principle:** This PRD defines **product behavior and user-facing requirements**—not low-level implementation configuration. Concrete AI model IDs, API endpoints, cron/polling schedules, and operational config are owned by Staff/Dev as long as the product behavior and non-negotiable guardrails (Zero Audio Focus, Zero-Git secrets, watch-native running) are met. AI features should default to the latest recommended Gemini model (e.g., Hydrogen) rather than pinning outdated model versions.
 
 ---
 
@@ -26,8 +27,8 @@ This is a single-module, local-first Android fitness coach (`:app`, `com.ravi.fi
   Once the 60-minute Zone 2 base is unlocked (or toggled manually), the app transitions into **NRC Plan Companion Mode**: logging Easy, Speed/Interval, and Long Runs imported from Health Connect, tracking **80/20 Polarization Balance** (~80% easy Zone 1–2 / ~20% hard Zone 3–5), and preserving longitudinal EF, split, and drift trends.
 
 ### 1.3 Cloud Gemini AI Performance Coach (Runs + Strength, Zero-Git Key Vault)
-- **Backend Cloud Reasoning (Option B — Google Gemini API, Not On-Device Nano):**
-  Calls `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` (`gemini-2.5-pro` default for deep split/biomechanical reasoning, or `gemini-2.5-flash` / custom model ID) via pure native HTTPS (`HttpsURLConnection` + `org.json`).
+- **Cloud Reasoning via Google Gemini API (Not On-Device Nano):**
+  Uses cloud Google Gemini reasoning over native HTTPS with a **fast, capable default** (kept current by Staff/Dev on the latest recommended Gemini model, e.g., Hydrogen), a **high-reasoning option** for deep split/biomechanical analysis, and optional custom model selection in Settings. Concrete model IDs and endpoint details are owned by Staff/Dev rather than pinned in this PRD.
 - **Unified Coaching Across Both Modalities:**
   - **Run Coach:** Evaluates per-km splits, HR zone adherence, `Pa:HR %` drift, `% Running vs. % Walking`, `Continuous Run Before First Walk`, recent 4-week run progression, and athlete notes to deliver structured feedback (*What Went Well*, *Split & Drift Diagnosis*, *Next Run Focus to Run Continuously in Zone 2*) plus interactive follow-up Q&A chat.
   - **Strength Coach:** Evaluates logged exercises, `Weight × Reps @ RIR`, live Epley 1RM progression, early `RIR 0` fatigue flags, and hybrid running/lifting recovery spacing to guide progressive overload and next-session autoregulation.
@@ -75,7 +76,7 @@ This is a single-module, local-first Android fitness coach (`:app`, `com.ravi.fi
   - [x] **Zero-Git Key Vault (`SecureApiKeyStore`):** Hardware-backed `AndroidKeyStore` (`AES/GCM/NoPadding`) storage in `noBackupFilesDir`, optional `local.properties` `GEMINI_API_KEY` build-time fallback, `android:allowBackup="false"`, and automated git/source secret-leak guard test.
   - [x] **Non-Destructive Room `Migration(1, 2)`:** Add `coach_messages` table while preserving existing `run_annotations` rows on device.
   - [x] **Unified Run & Strength Coach Engine (`CoachPromptBuilder` + `GeminiCoachClient`):** Support both `RunCoachContext` (splits, run/walk durability, `Pa:HR %` drift, trailing 4-week trend, athlete notes) and `StrengthCoachContext` (exercises, sets, `Weight × Reps @ RIR`, Epley 1RM, fatigue flags), with structured coaching output + multi-turn follow-up Q&A chat.
-  - [x] **Coach UI & Settings:** Embed `WorkoutCoachCard` on `RunDetailScreen` (and Strength Hub), add 1-tap **"Share Brief to Gemini App"** action, and add `AiCoachSettingsCard` (encrypted API key, model selector `gemini-2.5-pro` / `gemini-2.5-flash`, athlete profile context) in `SettingsScreen`.
+  - [x] **Coach UI & Settings:** Embed `WorkoutCoachCard` on `RunDetailScreen` (and Strength Hub), add 1-tap **"Share Brief to Gemini App"** action, and add `AiCoachSettingsCard` (encrypted API key, model selector with fast default, high-reasoning option, and custom model override kept current by Staff/Dev, plus athlete profile context) in `SettingsScreen`.
 - [x] **Phase 5 — `V0-05` (Priority #3): Autoregulated Strength & Timed-Circuit Logger + Live Strength Coach** *(Completed & Deployed)*
   - [x] Pre-seeded Movement-Pattern Exercise Library + 4 Personal Templates (*Heavy Benchpress*, *Heavy Squat*, *Heavy Deadlift*, *Home Full Body Timed Circuit*).
   - [x] Mutable live `WorkoutSession` cloning, ghost numbers, live Epley 1RM, `+ Add Set` / `Remove Set`, `RIR 0–4` autoregulation hints, mid-session reorder & movement-pattern swaps, haptics-only timers, Health Connect `EXERCISE_TYPE_STRENGTH_TRAINING` writes, *"Keep Original vs. Update Template"* prompt, and post-lift **Strength AI Coach** debrief.
