@@ -394,8 +394,6 @@ private fun StrengthTopNextFocusCard(
                     ?: "No prior session for this routine yet — baseline loads ready.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = SINGLE_LINE,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag("strength_top_last_recap_line"),
             )
             val focusText = resolveStrengthTopFocusLine(nextTemplate, status)
