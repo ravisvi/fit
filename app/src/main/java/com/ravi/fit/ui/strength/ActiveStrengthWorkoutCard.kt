@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -168,6 +169,9 @@ private const val DEFAULT_CIRCUIT_REST_SECONDS = 90
 private const val DEFAULT_CORE_FINISHER_SECONDS = 20
 private const val QUICK_TIMER_ADD_SECONDS = 15
 private const val SESSION_NOTES_MAX_LINES = 3
+private const val COACH_NOTE_COLLAPSED_MAX_LINES = 3
+private const val SINGLE_COACH_NOTE_COUNT = 1
+private const val FIRST_NOTE_INDEX = 0
 private const val SINGLE_LINE = 1
 private const val FIRST_SESSION_GHOST_FALLBACK = "First session — establish baseline"
 
@@ -844,7 +848,8 @@ private fun ExerciseGroupHeader(
 
 /**
  * Compact Cobalt-tinted strip rendered directly beneath the `"Last: ..."` line of an exercise card,
- * surfacing the latest saved AI Coach note with a 1-tap toggle to expand prior historical notes.
+ * surfacing the latest saved AI Coach note with a 1-tap toggle to expand truncated single notes or
+ * prior historical notes.
  *
  * @param exerciseId Canonical exercise identifier used for deterministic Compose test tags.
  * @param notes Ordered historical [ExerciseCoachNote] entries (newest first).
@@ -856,7 +861,16 @@ private fun ExerciseHistoricalCoachNotesStrip(
 ) {
     val semantics = FitThemeTokens.semanticColors
     var expanded by rememberSaveable(exerciseId) { mutableStateOf(false) }
+    val latestNote = notes.firstOrNull()
+    var isLatestNoteTruncated by rememberSaveable(
+        exerciseId,
+        latestNote?.note,
+        latestNote?.createdAtEpochMillis,
+    ) {
+        mutableStateOf(false)
+    }
     val visibleNotes = if (expanded) notes else listOf(notes.first())
+    val showToggle = notes.size > SINGLE_COACH_NOTE_COUNT || isLatestNoteTruncated || expanded
     Surface(
         shape = RoundedCornerShape(NestedCornerRadius),
         color = semantics.coachContainer,
@@ -869,45 +883,104 @@ private fun ExerciseHistoricalCoachNotesStrip(
             modifier = Modifier.padding(horizontal = BadgeHorizontalPadding, vertical = SetStripVerticalPadding),
             verticalArrangement = Arrangement.spacedBy(CompactGap),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "✨ Coach Notes",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = semantics.coachAccent,
-                )
-                if (notes.size > MIN_SETS_PER_EXERCISE) {
-                    TextButton(
-                        onClick = { expanded = !expanded },
-                        contentPadding = PaddingValues(
-                            horizontal = CompactButtonHorizontalPadding,
-                            vertical = CompactButtonVerticalPadding,
-                        ),
-                        modifier = Modifier.testTag("exercise_coach_note_toggle_$exerciseId"),
-                    ) {
-                        Text(
-                            text = if (expanded) "Hide" else "History (${notes.size})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = semantics.coachAccent,
-                        )
-                    }
-                }
-            }
-            visibleNotes.forEach { entry ->
+            ExerciseCoachNotesHeaderRow(
+                exerciseId = exerciseId,
+                noteCount = notes.size,
+                expanded = expanded,
+                showToggle = showToggle,
+                onToggleExpanded = { expanded = !expanded },
+            )
+            visibleNotes.forEachIndexed { index, entry ->
                 Text(
                     text = formatExerciseCoachNoteLine(entry),
                     style = MaterialTheme.typography.bodySmall,
-                    maxLines = if (expanded) Int.MAX_VALUE else SESSION_NOTES_MAX_LINES,
+                    maxLines = if (expanded) Int.MAX_VALUE else COACH_NOTE_COLLAPSED_MAX_LINES,
                     overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { result ->
+                        if (index == FIRST_NOTE_INDEX && !expanded) {
+                            isLatestNoteTruncated = hasNoteLineOverflow(result)
+                        }
+                    },
                 )
             }
         }
     }
 }
+
+/**
+ * Header row for [ExerciseHistoricalCoachNotesStrip] displaying the `"✨ Coach Notes"` label and
+ * an accessible `48.dp` toggle button when multiple notes or a truncated single note exist.
+ *
+ * @param exerciseId Canonical exercise identifier used for deterministic Compose test tags.
+ * @param noteCount Total number of historical [ExerciseCoachNote] entries for this exercise.
+ * @param expanded Whether full note text and older history entries are currently visible.
+ * @param showToggle Whether the expand/collapse toggle button should be displayed.
+ * @param onToggleExpanded Callback invoked when the toggle button is tapped.
+ */
+@Composable
+private fun ExerciseCoachNotesHeaderRow(
+    exerciseId: String,
+    noteCount: Int,
+    expanded: Boolean,
+    showToggle: Boolean,
+    onToggleExpanded: () -> Unit,
+) {
+    val semantics = FitThemeTokens.semanticColors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = "✨ Coach Notes",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = semantics.coachAccent,
+            modifier = Modifier.weight(FLEX_WEIGHT, fill = false),
+        )
+        if (showToggle) {
+            TextButton(
+                onClick = onToggleExpanded,
+                contentPadding = PaddingValues(
+                    horizontal = CompactButtonHorizontalPadding,
+                    vertical = CompactButtonVerticalPadding,
+                ),
+                modifier = Modifier
+                    .defaultMinSize(minWidth = TouchTargetMinSize, minHeight = TouchTargetMinSize)
+                    .testTag("exercise_coach_note_toggle_$exerciseId"),
+            ) {
+                Text(
+                    text = resolveCoachNotesToggleLabel(noteCount = noteCount, expanded = expanded),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = semantics.coachAccent,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Resolves the toggle button label for [ExerciseHistoricalCoachNotesStrip].
+ *
+ * @param noteCount Total number of historical [ExerciseCoachNote] entries for the exercise.
+ * @param expanded Whether full note text and older history entries are currently visible.
+ */
+private fun resolveCoachNotesToggleLabel(
+    noteCount: Int,
+    expanded: Boolean,
+): String = when {
+    noteCount > SINGLE_COACH_NOTE_COUNT -> if (expanded) "Hide" else "History ($noteCount)"
+    expanded -> "Show less"
+    else -> "Read more"
+}
+
+/**
+ * Returns `true` when [layoutResult] clipped or ellipsized lines under the collapsed line limit.
+ *
+ * @param layoutResult Measured [TextLayoutResult] of the collapsed latest coach note.
+ */
+private fun hasNoteLineOverflow(layoutResult: TextLayoutResult): Boolean =
+    layoutResult.hasVisualOverflow || (0 until layoutResult.lineCount).any(layoutResult::isLineEllipsized)
 
 /**
  * Formats a single [ExerciseCoachNote] with its optional short date prefix.
