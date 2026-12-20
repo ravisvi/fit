@@ -72,6 +72,30 @@ class ZeroGitSecretPolicyTest {
     }
 
     /**
+     * Regression guard against AGP 9 partial R8 `packageScope` optimization over `kotlin.**` /
+     * `kotlinx.**`, which repackages subclasses into the root package while leaving
+     * `kotlin.sequences.*` superclasses package-private and crashes Play release builds at launch
+     * with `IllegalAccessError`.
+     */
+    @Test
+    fun releaseBuildTypes_doNotEnablePartialR8PackageScopeOverKotlinStdlib() {
+        val repoRoot = resolveRepoRoot()
+        for (gradlePath in listOf("app/build.gradle.kts", "wear/build.gradle.kts")) {
+            val gradleText = File(repoRoot, gradlePath).readText()
+            val releaseBlock = extractBraceBlock(gradleText, "release {")
+            val activeLines = releaseBlock
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("//") && !it.startsWith("*") }
+                .joinToString("\n")
+            assertFalse(
+                "$gradlePath buildTypes.release must not configure partial R8 packageScope over kotlin.**",
+                activeLines.contains("packageScope"),
+            )
+        }
+    }
+
+    /**
      * Verifies `:app` and `:wear` share `applicationId = "com.ravi.simplyfit"`, enforce non-colliding
      * default `versionCode` values (`2` vs `3`), validate cross-module collisions, and keep Wear OS
      * `targetSdk = 36`.
