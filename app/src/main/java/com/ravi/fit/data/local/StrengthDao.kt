@@ -21,6 +21,12 @@ interface StrengthDao {
     fun observeAllExercises(): Flow<List<ExerciseEntity>>
 
     /**
+     * Fetches all [ExerciseEntity] definitions ordered by `exerciseId` for backup export.
+     */
+    @Query("SELECT * FROM exercises ORDER BY exerciseId ASC")
+    suspend fun getAllExercises(): List<ExerciseEntity>
+
+    /**
      * Counts persisted exercises so initial catalog seeding runs once idempotently.
      */
     @Query("SELECT COUNT(*) FROM exercises")
@@ -51,6 +57,12 @@ interface StrengthDao {
      */
     @Query("SELECT * FROM workout_templates WHERE isArchived = 0 ORDER BY sortOrder ASC, templateId ASC")
     suspend fun getActiveTemplates(): List<WorkoutTemplateEntity>
+
+    /**
+     * Fetches all [WorkoutTemplateEntity] rows (active and archived) ordered by `sortOrder` for backup export.
+     */
+    @Query("SELECT * FROM workout_templates ORDER BY sortOrder ASC, templateId ASC")
+    suspend fun getAllTemplates(): List<WorkoutTemplateEntity>
 
     /**
      * Counts persisted exercises by [exerciseId] to prevent duplicate custom slugs.
@@ -101,6 +113,20 @@ interface StrengthDao {
      */
     @Query("SELECT * FROM workout_sessions WHERE status = 'COMPLETED' ORDER BY completedAtEpochMillis DESC")
     fun observeCompletedSessions(): Flow<List<WorkoutSessionEntity>>
+
+    /**
+     * Fetches all [WorkoutSessionEntity] rows ordered chronologically for backup export.
+     */
+    @Query("SELECT * FROM workout_sessions ORDER BY startedAtEpochMillis ASC, sessionId ASC")
+    suspend fun getAllSessions(): List<WorkoutSessionEntity>
+
+    /**
+     * Inserts or replaces a batch of [WorkoutSessionEntity] rows during backup restore.
+     *
+     * @param sessions Workout session rows to persist.
+     */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllSessions(sessions: List<WorkoutSessionEntity>)
 
     /**
      * Fetches a single [WorkoutSessionEntity] by [sessionId], or `null` when absent.
@@ -206,6 +232,12 @@ interface StrengthDao {
      */
     @Query("SELECT * FROM session_sets ORDER BY exerciseOrder ASC, setNumber ASC, setId ASC")
     fun observeAllSessionSets(): Flow<List<SessionSetEntity>>
+
+    /**
+     * Fetches all [SessionSetEntity] rows ordered by `setId` for deterministic backup export.
+     */
+    @Query("SELECT * FROM session_sets ORDER BY setId ASC")
+    suspend fun getAllSessionSets(): List<SessionSetEntity>
 
     /**
      * Fetches ordered [SessionSetEntity] rows belonging to [sessionId].

@@ -1,6 +1,8 @@
 package com.ravi.fit.data.local
 
 import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
@@ -16,6 +18,20 @@ interface CoachingCueDao {
      */
     @Query("SELECT * FROM coaching_cues ORDER BY updatedAtEpochMillis DESC")
     fun observeAllCues(): Flow<List<CoachingCueEntity>>
+
+    /**
+     * Fetches all persisted [CoachingCueEntity] rows ordered by `cueKey` for backup export.
+     */
+    @Query("SELECT * FROM coaching_cues ORDER BY cueKey ASC")
+    suspend fun getAllCues(): List<CoachingCueEntity>
+
+    /**
+     * Inserts or replaces a batch of [CoachingCueEntity] rows during backup restore.
+     *
+     * @param entities Coaching cue entities to persist.
+     */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllCues(entities: List<CoachingCueEntity>)
 
     /**
      * Fetches a single [CoachingCueEntity] by [cueKey], or `null` when absent.

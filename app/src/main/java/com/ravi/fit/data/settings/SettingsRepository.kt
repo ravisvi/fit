@@ -86,6 +86,13 @@ interface SettingsRepository {
      * @param mode Target [GymExperienceMode] (`BEGINNER` or `ADVANCED`) to persist.
      */
     suspend fun updateGymExperienceMode(mode: GymExperienceMode) {}
+
+    /**
+     * Atomically replaces all persisted user training preferences with a sanitized copy of [settings].
+     *
+     * @param settings Target [UserSettings] snapshot to validate and persist.
+     */
+    suspend fun replaceSettings(settings: UserSettings) {}
 }
 
 /**
@@ -216,6 +223,34 @@ class DataStoreSettingsRepository(
     override suspend fun updateGymExperienceMode(mode: GymExperienceMode) {
         dataStore.edit { preferences ->
             preferences[KEY_GYM_EXPERIENCE_MODE] = mode.name
+        }
+    }
+
+    /**
+     * Atomically writes all 8 validated [UserSettings] fields to [dataStore] in a single edit.
+     *
+     * @param settings Target [UserSettings] snapshot to sanitize and persist.
+     */
+    override suspend fun replaceSettings(settings: UserSettings) {
+        val sanitized = sanitizeSettings(
+            rawFloorBpm = settings.zone2FloorBpm,
+            rawCeilingBpm = settings.zone2CeilingBpm,
+            rawWeeklyGoal = settings.weeklyGoalSessions,
+            stage = settings.runningStage,
+            coachModel = settings.coachModel,
+            athleteProfileSummary = settings.athleteProfileSummary,
+            timerFiveSecondAudioCueEnabled = settings.timerFiveSecondAudioCueEnabled,
+            gymExperienceMode = settings.gymExperienceMode,
+        )
+        dataStore.edit { preferences ->
+            preferences[KEY_ZONE2_FLOOR_BPM] = sanitized.zone2FloorBpm
+            preferences[KEY_ZONE2_CEILING_BPM] = sanitized.zone2CeilingBpm
+            preferences[KEY_WEEKLY_GOAL_SESSIONS] = sanitized.weeklyGoalSessions
+            preferences[KEY_RUNNING_STAGE] = sanitized.runningStage.name
+            preferences[KEY_COACH_MODEL] = sanitized.coachModel.name
+            preferences[KEY_ATHLETE_PROFILE_SUMMARY] = sanitized.athleteProfileSummary
+            preferences[KEY_TIMER_FIVE_SECOND_AUDIO_CUE_ENABLED] = sanitized.timerFiveSecondAudioCueEnabled
+            preferences[KEY_GYM_EXPERIENCE_MODE] = sanitized.gymExperienceMode.name
         }
     }
 
