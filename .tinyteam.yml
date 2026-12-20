@@ -28,20 +28,13 @@ autonomy:
   max_review_cycles: 3
 
 pr_review:
-  # Skip pm/ux_qa automatically on non-user-facing or non-UI PRs.
-  pm_on_user_facing: true
-  pm_paths:
-    - "**/ui/**"
-    - "**/tile/**"
-    - "**/res/**"
-    - docs/PRD.md
-  ux_qa_paths:
-    - "**/ui/**"
-    - "**/tile/**"
-    - "**/res/**"
-    - "**/snapshots/**"
+  # Quiet weekly workflow: skip per-PR pm/ux_qa/staff fan-out on routine PRs.
+  # CI + Robolectric + 1.3x font-scale tests gate small PRs; protected/oversized PRs still require human approval.
+  pm_on_user_facing: false
+  pm_paths: []
+  ux_qa_paths: []
   code_qa_on_pr_paths: []
-  require_staff_lgtm_before_merge: true
+  require_staff_lgtm_before_merge: false
 
 security:
   max_handoffs_per_thread: 12
@@ -68,8 +61,12 @@ security:
     - .github/workflows/tinyteam.yml
     - .github/workflows/play-internal.yml
 
-# Optional per-role 5-field cron overrides (defaults follow autonomy.mode: autonomous).
-schedules: {}
+# Quiet weekly check-in schedules (pm, triager, staff, team_tuner are on-demand only).
+schedules:
+  code_qa: 0 1 * * 1
+  ux_qa: 0 2 * * 2
+  developer: 0 5 * * *
+  dispatcher: 0 9,15,21 * * *
 
 models:
   scanner: gemini-4-hydrogen
