@@ -202,10 +202,9 @@ android {
             if (uploadSigning != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
-            optimization {
-                enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
-            }
+            // Do not enable AGP 9 partial R8 `optimization { packageScope = setOf("kotlin.**", ...) }`:
+            // R8 repackages subclasses out of `kotlin.sequences` while leaving `kotlin.sequences.*`
+            // superclasses package-private, causing IllegalAccessError at MainActivity.onCreate.
             // Explicit defensive setting: AGP 9.5.2 defaults to SYMBOL_TABLE for release builds,
             // and bundled AndroidX .so libraries ship pre-stripped (upstream symbols tracked under
             // Google IssueTracker #592140388).
