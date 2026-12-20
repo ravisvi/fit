@@ -18,6 +18,7 @@ if [ ! -f "$AAB_PATH" ]; then
 fi
 
 mkdir -p "$WORK_DIR"
+trap 'rm -rf "$WORK_DIR"' EXIT
 BUNDLETOOL_JAR="$WORK_DIR/bundletool-all-${BUNDLETOOL_VERSION}.jar"
 APKS_PATH="$WORK_DIR/app-release-universal.apks"
 
@@ -35,11 +36,16 @@ BUILD_ARGS=(
 
 if [ -n "${SIMPLYFIT_UPLOAD_STORE_FILE:-}" ] && [ -f "${SIMPLYFIT_UPLOAD_STORE_FILE}" ]; then
   TRIMMED_ALIAS="$(printf '%s' "${SIMPLYFIT_UPLOAD_KEY_ALIAS:-}" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  KS_PASS_FILE="$WORK_DIR/ks.pass"
+  KEY_PASS_FILE="$WORK_DIR/key.pass"
+  printf '%s' "${SIMPLYFIT_UPLOAD_STORE_PASSWORD:-}" > "$KS_PASS_FILE"
+  printf '%s' "${SIMPLYFIT_UPLOAD_KEY_PASSWORD:-}" > "$KEY_PASS_FILE"
+  chmod 600 "$KS_PASS_FILE" "$KEY_PASS_FILE"
   BUILD_ARGS+=(
     --ks="$SIMPLYFIT_UPLOAD_STORE_FILE"
-    --ks-pass="env:SIMPLYFIT_UPLOAD_STORE_PASSWORD"
+    --ks-pass="file:$KS_PASS_FILE"
     --ks-key-alias="$TRIMMED_ALIAS"
-    --key-pass="env:SIMPLYFIT_UPLOAD_KEY_PASSWORD"
+    --key-pass="file:$KEY_PASS_FILE"
   )
 fi
 
