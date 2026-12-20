@@ -80,6 +80,10 @@ class RunFormattersTest {
     fun formatDriftPercent_formatsPositiveZeroAndNegativeDriftOrPlaceholder() {
         assertEquals("3.8%", RunFormatters.formatDriftPercent(3.84))
         assertEquals("0.0%", RunFormatters.formatDriftPercent(0.0))
+        assertEquals("0.0%", RunFormatters.formatDriftPercent(-0.0))
+        assertEquals("0.0%", RunFormatters.formatDriftPercent(-0.04))
+        assertEquals("0.0%", RunFormatters.formatDriftPercent(0.04))
+        assertEquals("-0.1%", RunFormatters.formatDriftPercent(-0.05))
         assertEquals("-1.2%", RunFormatters.formatDriftPercent(-1.24))
         assertEquals("--", RunFormatters.formatDriftPercent(null))
         assertEquals("--", RunFormatters.formatDriftPercent(Double.NaN))

@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /**
@@ -17,6 +18,8 @@ object RunFormatters {
     private const val METERS_PER_KILOMETER: Double = 1000.0
     private const val ZERO_ELEVATION_METERS: Double = 0.0
     private const val ZERO_CADENCE_SPM: Int = 0
+    private const val ZERO_DRIFT_PERCENT: Double = 0.0
+    private const val DRIFT_ZERO_NORMALIZATION_THRESHOLD: Double = 0.05
 
     private const val PLACEHOLDER_VALUE: String = "--"
     private const val PLACEHOLDER_DISTANCE_KM: String = "-- km"
@@ -102,7 +105,8 @@ object RunFormatters {
 
     /**
      * Formats Cardiac Drift (`Pa:HR %`) to one decimal place with a percent sign (e.g., `"3.8%"`),
-     * or `"--"` when [driftPercent] is null or non-finite.
+     * normalizing signed zero / near-zero values (`|driftPercent| < 0.05`) to `"0.0%"`, or `"--"`
+     * when [driftPercent] is null or non-finite.
      *
      * @param driftPercent Computed cardiac drift decoupling percentage, or `null` if ineligible.
      */
@@ -110,7 +114,12 @@ object RunFormatters {
         if (driftPercent == null || !driftPercent.isFinite()) {
             return PLACEHOLDER_VALUE
         }
-        return String.format(Locale.US, DRIFT_PERCENT_PATTERN, driftPercent)
+        val normalizedDrift = if (abs(driftPercent) < DRIFT_ZERO_NORMALIZATION_THRESHOLD) {
+            ZERO_DRIFT_PERCENT
+        } else {
+            driftPercent
+        }
+        return String.format(Locale.US, DRIFT_PERCENT_PATTERN, normalizedDrift)
     }
 
     /**

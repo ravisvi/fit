@@ -155,8 +155,11 @@ private val NextLiftIconSpacing = 6.dp
 /** Default zero workout count when no sessions are logged in the current week. */
 private const val DEFAULT_COMPLETED_WORKOUTS = 0
 
-/** Singular item count used for single-line text truncation and pluralization. */
+/** Singular item count used for single-line text truncation. */
 private const val SINGLE_LINE_LIMIT = 1
+
+/** Singular week count (`1`) used for `"1 wk"` vs `"N wks"` streak pluralization. */
+private const val SINGULAR_WEEK_COUNT = 1
 
 /** Two-line cap for focus cues so coaching instructions remain readable without crowding the fold. */
 private const val FOCUS_LINE_MAX_LINES = 2
@@ -764,7 +767,10 @@ private fun WeeklyStreakBadge(
         modifier = Modifier.testTag("today_streak_badge"),
     ) {
         Text(
-            text = "Streak: $consecutiveGoalWeeks wks • Gate $consecutiveGoalWeeks/$gateTargetWeeks",
+            text = formatWeeklyStreakLabel(
+                consecutiveGoalWeeks = consecutiveGoalWeeks,
+                gateTargetWeeks = gateTargetWeeks,
+            ),
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(
                 horizontal = TagPillHorizontalPadding,
@@ -772,6 +778,20 @@ private fun WeeklyStreakBadge(
             ),
         )
     }
+}
+
+/**
+ * Formats the weekly consistency streak label with singular/plural week units (`"1 wk"` vs `"N wks"`).
+ *
+ * @param consecutiveGoalWeeks Number of contiguous qualifying ISO weeks.
+ * @param gateTargetWeeks Milestone target (`3` weeks) for the consistency gate.
+ */
+private fun formatWeeklyStreakLabel(
+    consecutiveGoalWeeks: Int,
+    gateTargetWeeks: Int,
+): String {
+    val weekUnit = if (consecutiveGoalWeeks == SINGULAR_WEEK_COUNT) "wk" else "wks"
+    return "Streak: $consecutiveGoalWeeks $weekUnit • Gate $consecutiveGoalWeeks/$gateTargetWeeks"
 }
 
 /**
@@ -879,14 +899,16 @@ private fun BeforeYouRunHeaderRow(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
     ) {
         Text(
             text = "Before You Run",
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
+            maxLines = SINGLE_LINE_LIMIT,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(TITLE_FILL_WEIGHT),
         )
+        Spacer(modifier = Modifier.width(ChipSpacing))
         Surface(
             shape = RoundedCornerShape(PillCornerRadius),
             color = badgeContainer,
