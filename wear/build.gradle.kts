@@ -169,6 +169,12 @@ android {
             if (uploadSigning != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
+            // Explicit defensive setting: AGP 9.5.2 defaults to SYMBOL_TABLE for release builds,
+            // and bundled AndroidX .so libraries ship pre-stripped (upstream symbols tracked under
+            // Google IssueTracker #592140388).
+            ndk {
+                debugSymbolLevel = "SYMBOL_TABLE"
+            }
         }
     }
 
