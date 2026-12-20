@@ -347,7 +347,7 @@ class Phase5StrengthUiAndScreenshotTest {
                 active.exerciseGroups.isNotEmpty()
         }
         composeRule.onNodeWithTag("active_strength_workout_card").assertIsDisplayed()
-        composeRule.onNodeWithText(ZERO_AUDIO_FOCUS_SUBTITLE).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(ZERO_AUDIO_FOCUS_SUBTITLE).assertDoesNotExist()
     }
 
     /**
