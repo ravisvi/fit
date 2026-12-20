@@ -11,6 +11,10 @@ plugins {
     alias(libs.plugins.roborazzi)
 }
 
+if (file("google-services.json").exists()) {
+    apply(plugin = libs.plugins.google.services.get().pluginId)
+}
+
 /**
  * Holds verified Android upload keystore credentials resolved for release bundle signing.
  *
@@ -260,6 +264,9 @@ dependencies {
     implementation(libs.play.services.wearable)
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.firestore)
     implementation(libs.kotlinx.coroutines.android)
     ksp(libs.room.compiler)
 
