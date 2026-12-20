@@ -26,6 +26,14 @@ import com.ravi.fit.data.strength.OfflineFirstStrengthRepository
 import com.ravi.fit.data.strength.StrengthHeartRateSource
 import com.ravi.fit.data.strength.StrengthRepository
 import com.ravi.fit.data.strength.WearableStrengthHeartRateSource
+import com.ravi.fit.data.sync.AuthSessionProvider
+import com.ravi.fit.data.sync.CloudAuthGateway
+import com.ravi.fit.data.sync.CloudSyncStore
+import com.ravi.fit.data.sync.FirebaseAuthSessionProvider
+import com.ravi.fit.data.sync.FirebaseGoogleAuthGateway
+import com.ravi.fit.data.sync.FirestoreCloudSyncStore
+import com.ravi.fit.data.sync.RoomFirestoreSyncEngine
+import com.ravi.fit.data.sync.isFirebaseInitialized
 import com.ravi.fit.data.wear.PlayServicesWearCompanionGateway
 import com.ravi.fit.data.wear.StrengthCompanionGateway
 import com.ravi.fit.ui.strength.AndroidVibrationCueEmitter
@@ -51,6 +59,10 @@ import com.ravi.fit.ui.strength.HapticCueEmitter
  * @property diagnosticLogBuffer Bounded in-memory [DiagnosticLogBuffer] recording sanitized app events.
  * @property gitHubTokenVault Hardware-backed `AndroidKeyStore` [GitHubTokenVault] for feedback PATs.
  * @property gitHubFeedbackClient Native [GitHubFeedbackClient] filing in-app bug and feedback issues.
+ * @property authSessionProvider Firebase [AuthSessionProvider] exposing the signed-in UID safely.
+ * @property cloudAuthGateway Credential Manager + Firebase Auth [CloudAuthGateway] for Google Sign-In.
+ * @property cloudSyncStore Offline-persistent Firestore [CloudSyncStore] backing `/users/{uid}/...`.
+ * @property syncEngine Local-first [RoomFirestoreSyncEngine] mirroring Room and non-secret settings.
  */
 class AppContainer(context: Context) {
     private val appContext: Context = context.applicationContext ?: context
@@ -102,6 +114,24 @@ class AppContainer(context: Context) {
     /** Native GitHub REST API client filing in-app feedback issues and opt-in screenshots. */
     val gitHubFeedbackClient: GitHubFeedbackClient = obtainGitHubFeedbackClient(gitHubTokenVault)
 
+    /** Firebase Auth session provider returning `null` safely when Firebase is unavailable. */
+    val authSessionProvider: AuthSessionProvider = obtainAuthSessionProvider(appContext)
+
+    /** Credential Manager + Firebase Auth gateway for optional Google Sign-In. */
+    val cloudAuthGateway: CloudAuthGateway = obtainCloudAuthGateway(appContext)
+
+    /** Offline-persistent Cloud Firestore store backing `/users/{uid}/...` backup replicas. */
+    val cloudSyncStore: CloudSyncStore = obtainCloudSyncStore(appContext)
+
+    /** Local-first replica engine synchronizing Room tables and non-secret DataStore settings. */
+    val syncEngine: RoomFirestoreSyncEngine = obtainSyncEngine(
+        appContext = appContext,
+        database = database,
+        settingsRepository = settingsRepository,
+        cloudSyncStore = cloudSyncStore,
+        authSessionProvider = authSessionProvider,
+    )
+
     /**
      * Process-wide singleton holders ensuring shared DataStore, Room, keystore, and repository
      * instances across configuration changes or Activity recreations.
@@ -151,6 +181,18 @@ class AppContainer(context: Context) {
 
         @Volatile
         private var cachedGitHubFeedbackClient: GitHubFeedbackClient? = null
+
+        @Volatile
+        private var cachedAuthSessionProvider: AuthSessionProvider? = null
+
+        @Volatile
+        private var cachedCloudAuthGateway: CloudAuthGateway? = null
+
+        @Volatile
+        private var cachedCloudSyncStore: CloudSyncStore? = null
+
+        @Volatile
+        private var cachedSyncEngine: RoomFirestoreSyncEngine? = null
 
         /**
          * Returns the shared [SettingsRepository], creating the backing DataStore once per process.
@@ -370,6 +412,68 @@ class AppContainer(context: Context) {
             return cachedGitHubFeedbackClient ?: synchronized(this) {
                 cachedGitHubFeedbackClient ?: GitHubFeedbackClient(tokenVault = tokenVault).also { created ->
                     cachedGitHubFeedbackClient = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared [AuthSessionProvider] backed by [FirebaseAuthSessionProvider].
+         *
+         * @param appContext Application-scoped [Context] used to verify Firebase initialization.
+         */
+        private fun obtainAuthSessionProvider(appContext: Context): AuthSessionProvider {
+            return cachedAuthSessionProvider ?: synchronized(this) {
+                cachedAuthSessionProvider ?: FirebaseAuthSessionProvider(appContext).also { created ->
+                    cachedAuthSessionProvider = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared [CloudAuthGateway] backed by [FirebaseGoogleAuthGateway].
+         *
+         * @param appContext Application-scoped [Context] used for Firebase and runtime web client ID lookup.
+         */
+        private fun obtainCloudAuthGateway(appContext: Context): CloudAuthGateway {
+            return cachedCloudAuthGateway ?: synchronized(this) {
+                cachedCloudAuthGateway ?: FirebaseGoogleAuthGateway(appContext).also { created ->
+                    cachedCloudAuthGateway = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared [CloudSyncStore] backed by [FirestoreCloudSyncStore].
+         *
+         * @param appContext Application-scoped [Context] used to verify Firebase initialization.
+         */
+        private fun obtainCloudSyncStore(appContext: Context): CloudSyncStore {
+            return cachedCloudSyncStore ?: synchronized(this) {
+                cachedCloudSyncStore ?: FirestoreCloudSyncStore(appContext).also { created ->
+                    cachedCloudSyncStore = created
+                }
+            }
+        }
+
+        /**
+         * Returns the shared [RoomFirestoreSyncEngine] wired to Room, DataStore, and Firestore.
+         */
+        private fun obtainSyncEngine(
+            appContext: Context,
+            database: FitDatabase,
+            settingsRepository: SettingsRepository,
+            cloudSyncStore: CloudSyncStore,
+            authSessionProvider: AuthSessionProvider,
+        ): RoomFirestoreSyncEngine {
+            return cachedSyncEngine ?: synchronized(this) {
+                cachedSyncEngine ?: RoomFirestoreSyncEngine(
+                    database = database,
+                    settingsRepository = settingsRepository,
+                    cloudSyncStore = cloudSyncStore,
+                    authSessionProvider = authSessionProvider,
+                    isCloudAvailable = { isFirebaseInitialized(appContext) },
+                ).also { created ->
+                    cachedSyncEngine = created
                 }
             }
         }

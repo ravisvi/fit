@@ -69,6 +69,8 @@ class MainActivity : ComponentActivity() {
                 healthConnectManager = appContainer.healthConnectManager,
                 apiKeyVault = appContainer.apiKeyVault,
                 gitHubTokenVault = appContainer.gitHubTokenVault,
+                cloudAuthGateway = appContainer.cloudAuthGateway,
+                syncEngine = appContainer.syncEngine,
             ),
         )
         val permissionLauncher = rememberLauncherForActivityResult(
@@ -113,6 +115,7 @@ class MainActivity : ComponentActivity() {
                 strengthViewModel = strengthViewModel,
                 onLaunchNrc = { appContainer.nrcLauncher.launchNikeRunClub() },
                 onShareText = ::shareCoachWorkoutBrief,
+                onSignInWithGoogle = { settingsViewModel.signInWithGoogle(this@MainActivity) },
                 diagnosticLogBuffer = appContainer.diagnosticLogBuffer,
                 onSubmitFeedback = { draft -> appContainer.gitHubFeedbackClient.submitFeedback(draft) },
                 onShareFeedbackBundle = ::shareFeedbackDiagnosticBundle,

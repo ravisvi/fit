@@ -202,6 +202,9 @@ private const val NEXT_TEMPLATE_STEP = 1
  * @property onSaveGitHubFeedbackToken Callback invoked to encrypt and store a GitHub PAT in Settings.
  * @property onClearGitHubFeedbackToken Callback invoked to clear a stored encrypted GitHub PAT in Settings.
  * @property onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
+ * @property onSignInWithGoogle Callback launching Google Sign-In for optional Firebase Cloud Sync.
+ * @property onSyncCloudNow Callback triggering an immediate bidirectional Firestore sync pass.
+ * @property onSignOutFromCloud Callback signing out of Firebase without wiping local Room data.
  */
 data class ShellCoachCallbacks(
     val coachUiState: CoachUiState = CoachUiState(),
@@ -227,6 +230,9 @@ data class ShellCoachCallbacks(
     val onSaveGitHubFeedbackToken: (String) -> Unit = {},
     val onClearGitHubFeedbackToken: () -> Unit = {},
     val onOpenFeedback: (() -> Unit)? = null,
+    val onSignInWithGoogle: () -> Unit = {},
+    val onSyncCloudNow: () -> Unit = {},
+    val onSignOutFromCloud: () -> Unit = {},
 )
 
 /**
@@ -240,6 +246,7 @@ data class ShellCoachCallbacks(
  * @param strengthViewModel Optional [StrengthViewModel] driving the Phase 5 Strength & Circuit logger.
  * @param onLaunchNrc Callback invoked when the user triggers a 1-tap Nike Run Club launch.
  * @param onShareText Callback invoked when sharing a workout brief to the Google Gemini app.
+ * @param onSignInWithGoogle Callback launching Google Sign-In via the host Activity context.
  * @param clockMillis Clock provider returning current UTC epoch milliseconds for readiness and elapsed timers.
  * @param diagnosticLogBuffer Optional bounded [DiagnosticLogBuffer] capturing sanitized app events.
  * @param onSubmitFeedback Suspending callback submitting an in-app [FeedbackDraft] to GitHub Issues.
@@ -255,6 +262,7 @@ fun FitApp(
     strengthViewModel: StrengthViewModel? = null,
     onLaunchNrc: () -> Unit = {},
     onShareText: (String) -> Unit = {},
+    onSignInWithGoogle: () -> Unit = {},
     clockMillis: () -> Long = System::currentTimeMillis,
     diagnosticLogBuffer: DiagnosticLogBuffer? = null,
     onSubmitFeedback: suspend (FeedbackDraft) -> FeedbackSubmitResult = {
@@ -272,6 +280,7 @@ fun FitApp(
         coachViewModel = coachViewModel,
         strengthViewModel = strengthViewModel,
         onShareText = onShareText,
+        onSignInWithGoogle = onSignInWithGoogle,
     )
     FitAppShell(
         uiState = uiState,
@@ -311,6 +320,7 @@ private fun buildShellCoachCallbacks(
     coachViewModel: CoachViewModel?,
     strengthViewModel: StrengthViewModel?,
     onShareText: (String) -> Unit,
+    onSignInWithGoogle: () -> Unit,
 ): ShellCoachCallbacks = ShellCoachCallbacks(
     coachUiState = coachUiState,
     onAskCoach = { context, prompt -> coachViewModel?.askCoach(context, prompt) },
@@ -334,6 +344,9 @@ private fun buildShellCoachCallbacks(
     onSelectGymExperienceMode = viewModel::selectGymExperienceMode,
     onSaveGitHubFeedbackToken = viewModel::saveGitHubFeedbackToken,
     onClearGitHubFeedbackToken = viewModel::clearGitHubFeedbackToken,
+    onSignInWithGoogle = onSignInWithGoogle,
+    onSyncCloudNow = viewModel::syncCloudNow,
+    onSignOutFromCloud = viewModel::signOutFromCloud,
 )
 
 /**
@@ -1214,6 +1227,9 @@ private fun SettingsDestination(
         onSaveGitHubFeedbackToken = coachCallbacks.onSaveGitHubFeedbackToken,
         onClearGitHubFeedbackToken = coachCallbacks.onClearGitHubFeedbackToken,
         onOpenFeedback = { coachCallbacks.onOpenFeedback?.invoke() },
+        onSignInWithGoogle = coachCallbacks.onSignInWithGoogle,
+        onSyncCloudNow = coachCallbacks.onSyncCloudNow,
+        onSignOutFromCloud = coachCallbacks.onSignOutFromCloud,
     )
 }
 
