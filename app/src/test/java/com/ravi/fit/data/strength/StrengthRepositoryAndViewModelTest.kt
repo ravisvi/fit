@@ -2,6 +2,11 @@ package com.ravi.fit.data.strength
 
 import android.content.Context
 import android.os.Looper
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.ravi.fit.data.ai.ApiKeyVault
@@ -37,6 +42,7 @@ import com.ravi.fit.domain.strength.TailoredWorkoutPlan
 import com.ravi.fit.domain.strength.TimeBudget
 import com.ravi.fit.ui.strength.HapticCueEmitter
 import com.ravi.fit.ui.strength.StrengthViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,6 +79,9 @@ class StrengthRepositoryAndViewModelTest {
     private lateinit var database: FitDatabase
     private lateinit var hcGateway: RecordingStrengthGateway
     private lateinit var repository: OfflineFirstStrengthRepository
+    private lateinit var viewModelStore: ViewModelStore
+    private val createdViewModels: MutableList<StrengthViewModel> = mutableListOf()
+    private var nextViewModelKey: Int = 1
     private var nowMillis: Long = START_CLOCK_MILLIS
     private var nextSessionCounter: Int = 1
 
@@ -92,13 +101,24 @@ class StrengthRepositoryAndViewModelTest {
             clockMillis = { nowMillis },
             sessionIdGenerator = { "strength-session-${nextSessionCounter++}" },
         )
+        viewModelStore = ViewModelStore()
+        createdViewModels.clear()
+        nextViewModelKey = 1
     }
 
     /**
-     * Closes the in-memory [FitDatabase] after each test.
+     * Cancels all tracked [StrengthViewModel] coroutines (Room `Flow` collectors) and drains
+     * pending main-looper work before closing the in-memory [FitDatabase].
      */
     @After
     fun tearDown() {
+        viewModelStore.clear()
+        awaitCondition {
+            createdViewModels.all { vm ->
+                vm.viewModelScope.coroutineContext[Job]?.isCompleted != false
+            }
+        }
+        createdViewModels.clear()
         database.close()
     }
 
@@ -178,12 +198,7 @@ class StrengthRepositoryAndViewModelTest {
     fun strengthViewModel_hapticsOnlyTimer_countsDownAndBuzzesExactlyOnCompletion() = runTest {
         var buzzCount = 0
         val emitter = HapticCueEmitter { buzzCount += 1 }
-        val viewModel = StrengthViewModel(
-            repository = repository,
-            hapticCueEmitter = emitter,
-            tickDelayMillis = MANUAL_TICK_DISABLED,
-            clockMillis = { nowMillis },
-        )
+        val viewModel = createTrackedViewModel(hapticCueEmitter = emitter)
 
         viewModel.startQuickTimer("45s Work", TWO_SECOND_TEST_TIMER)
         Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -320,13 +335,7 @@ class StrengthRepositoryAndViewModelTest {
     fun startWorkout_ignoresUnmatchedSwap_andClearsMatchedSwapAfterCompletion() = runTest {
         val transport = RecordingTestCoachTransport()
         val coachRepo = createCoachRepository(transport)
-        val viewModel = StrengthViewModel(
-            repository = repository,
-            hapticCueEmitter = HapticCueEmitter {},
-            tickDelayMillis = MANUAL_TICK_DISABLED,
-            coachRepository = coachRepo,
-            clockMillis = { nowMillis },
-        )
+        val viewModel = createTrackedViewModel(coachRepository = coachRepo)
         awaitCondition { viewModel.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
 
         coachRepo.acceptProposedStrengthSwap(
@@ -400,26 +409,14 @@ class StrengthRepositoryAndViewModelTest {
             ),
         )
 
-        val activeVm = StrengthViewModel(
-            repository = repository,
-            hapticCueEmitter = HapticCueEmitter {},
-            tickDelayMillis = MANUAL_TICK_DISABLED,
-            coachRepository = coachRepo,
-            clockMillis = { nowMillis },
-        )
+        val activeVm = createTrackedViewModel(coachRepository = coachRepo)
         awaitCondition {
             activeVm.uiState.value.continuityByTemplateId[StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT]
                 ?.defaultSafePlan?.exerciseDiffs?.any { !it.swappedFromExerciseName.isNullOrBlank() } == true
         }
 
         nowMillis += CoachingCueKeys.BODY_NOTE_TTL_MILLIS
-        val expiredVm = StrengthViewModel(
-            repository = repository,
-            hapticCueEmitter = HapticCueEmitter {},
-            tickDelayMillis = MANUAL_TICK_DISABLED,
-            coachRepository = coachRepo,
-            clockMillis = { nowMillis },
-        )
+        val expiredVm = createTrackedViewModel(coachRepository = coachRepo)
         awaitCondition { expiredVm.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
 
         assertNotNull(
@@ -588,14 +585,10 @@ class StrengthRepositoryAndViewModelTest {
             clockMillis = { nowMillis },
             coachingCueDao = database.coachingCueDao(),
         )
-        val unconfiguredVm = StrengthViewModel(
-            repository = repository,
-            hapticCueEmitter = HapticCueEmitter {},
-            tickDelayMillis = MANUAL_TICK_DISABLED,
+        val unconfiguredVm = createTrackedViewModel(
             coachRepository = coachRepo,
             settingsRepository = settingsRepo,
             apiKeyVault = unconfiguredVault,
-            clockMillis = { nowMillis },
         )
         awaitCondition { unconfiguredVm.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
 
@@ -613,14 +606,10 @@ class StrengthRepositoryAndViewModelTest {
             clockMillis = { nowMillis },
             coachingCueDao = database.coachingCueDao(),
         )
-        val configuredVm = StrengthViewModel(
-            repository = repository,
-            hapticCueEmitter = HapticCueEmitter {},
-            tickDelayMillis = MANUAL_TICK_DISABLED,
+        val configuredVm = createTrackedViewModel(
             coachRepository = configuredCoachRepo,
             settingsRepository = settingsRepo,
             apiKeyVault = configuredVault,
-            clockMillis = { nowMillis },
         )
         awaitCondition { configuredVm.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
 
@@ -774,13 +763,7 @@ class StrengthRepositoryAndViewModelTest {
     @Test
     fun matchStrengthFocusCue_normalizesTitleCasedTemplateId() = runTest {
         val coachRepo = createCoachRepository(RecordingTestCoachTransport())
-        val viewModel = StrengthViewModel(
-            repository = repository,
-            hapticCueEmitter = HapticCueEmitter {},
-            tickDelayMillis = MANUAL_TICK_DISABLED,
-            coachRepository = coachRepo,
-            clockMillis = { nowMillis },
-        )
+        val viewModel = createTrackedViewModel(coachRepository = coachRepo)
         awaitCondition { viewModel.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES }
 
         val cue = NextStrengthFocusCue(
@@ -873,15 +856,41 @@ class StrengthRepositoryAndViewModelTest {
     }
 
     /**
+     * Constructs [StrengthViewModel] registered in [viewModelStore] so [tearDown] cancels its
+     * `viewModelScope` and Room `Flow` collectors before closing [database].
+     */
+    private fun createTrackedViewModel(
+        hapticCueEmitter: HapticCueEmitter = HapticCueEmitter {},
+        coachRepository: OfflineFirstCoachRepository? = null,
+        settingsRepository: SettingsRepository? = null,
+        apiKeyVault: ApiKeyVault? = null,
+    ): StrengthViewModel {
+        val key = "strength-vm-${nextViewModelKey++}"
+        val viewModel = ViewModelProvider(
+            viewModelStore,
+            viewModelFactory {
+                initializer {
+                    StrengthViewModel(
+                        repository = repository,
+                        hapticCueEmitter = hapticCueEmitter,
+                        tickDelayMillis = MANUAL_TICK_DISABLED,
+                        coachRepository = coachRepository,
+                        settingsRepository = settingsRepository,
+                        apiKeyVault = apiKeyVault,
+                        clockMillis = { nowMillis },
+                    )
+                }
+            },
+        )[key, StrengthViewModel::class.java]
+        createdViewModels += viewModel
+        return viewModel
+    }
+
+    /**
      * Constructs [StrengthViewModel] and waits until initial Room seeding completes.
      */
     private fun createSeededViewModel(): StrengthViewModel {
-        val viewModel = StrengthViewModel(
-            repository = repository,
-            hapticCueEmitter = HapticCueEmitter {},
-            tickDelayMillis = MANUAL_TICK_DISABLED,
-            clockMillis = { nowMillis },
-        )
+        val viewModel = createTrackedViewModel()
         awaitCondition {
             viewModel.uiState.value.templates.size == EXPECTED_FOUR_TEMPLATES &&
                 viewModel.uiState.value.exercises.isNotEmpty()
