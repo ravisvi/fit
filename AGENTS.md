@@ -26,9 +26,16 @@ Core phone development lives in **`:app` (SimplyFit `sf`, `applicationId = "com.
   - Opt-in non-focus-stealing 5-second countdown audio cue for rest & circuit timers.
   - Strength-only live Heart Rate display in `ActiveStrengthScreen` top bar via lightweight `:wear` companion (`MeasureClient` + Wear Data Layer, zero running interference).
 - **Strictly Forbidden in `v0` / `v0.5`:**
-  - Firebase (Auth, Firestore, Cloud Functions, Storage, Crashlytics)
+  - Firebase Crashlytics, Storage, Cloud Functions, or non-approved cloud SDKs
   - Strava / Ktor / Retrofit / Garmin FIT SDK
   - Wear OS run tracking / `ExerciseClient` running sessions that could interfere with Fitbit / Google Health runs
+- **Allowed `v1.2` Cloud Backup Scope (`#4`):**
+  - Opt-in **Firebase Auth (Google Sign-In) + Cloud Firestore offline-first Room replica** strictly for single-user backup/restore across phone upgrades.
+  - **Room remains the UI source of truth** (100% offline-first; Firestore mirrors asynchronously in the background).
+  - **Zero secret syncing:** Hardware-backed `AndroidKeyStore` secrets (Gemini API key, GitHub PAT) must **never** be mapped, synced, or stored in Firestore.
+  - `google-services.json` is strictly gitignored (never committed).
+  - Firebase Crashlytics, Storage, and Cloud Functions remain forbidden unless explicitly requested later.
+  - Zero running interference and Zero Audio Focus guardrails remain unchanged.
 
 ---
 
