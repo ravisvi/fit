@@ -374,20 +374,23 @@ private fun TailorRationaleBox(
     isRefiningWithCoach: Boolean,
     coachAdjustedCount: Int,
 ) {
+    val statusText = resolveCoachRefinementStatus(
+        isRefiningWithCoach = isRefiningWithCoach,
+        isCoachRefined = plan.isCoachRefined,
+        coachAdjustedCount = coachAdjustedCount,
+    )
+    if (plan.rationale.isBlank() && statusText == null) return
     val semantics = FitThemeTokens.semanticColors
     Surface(
         shape = RoundedCornerShape(CardCornerRadius),
         color = semantics.coachContainer,
         contentColor = semantics.onCoachContainer,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().testTag("tailor_rationale_box"),
     ) {
         Column(modifier = Modifier.padding(CardInnerPadding), verticalArrangement = Arrangement.spacedBy(TightSpacing)) {
-            Text(text = plan.rationale, style = MaterialTheme.typography.bodySmall)
-            val statusText = resolveCoachRefinementStatus(
-                isRefiningWithCoach = isRefiningWithCoach,
-                isCoachRefined = plan.isCoachRefined,
-                coachAdjustedCount = coachAdjustedCount,
-            )
+            if (plan.rationale.isNotBlank()) {
+                Text(text = plan.rationale, style = MaterialTheme.typography.bodySmall)
+            }
             if (statusText != null) {
                 Text(
                     text = statusText,
