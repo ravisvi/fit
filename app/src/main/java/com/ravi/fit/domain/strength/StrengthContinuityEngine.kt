@@ -376,7 +376,11 @@ object StrengthContinuityEngine {
             ?: firstSet
         if (focusSet.weightLbs <= 0.0) {
             return if (isAssistedMovement) {
-                "0 lb assist × ${focusSet.repsOrSeconds}"
+                if (previousTopWeightLbs == null || previousTopWeightLbs <= 0.0) {
+                    "Bodyweight / Set assist × ${focusSet.repsOrSeconds}"
+                } else {
+                    "${StrengthMetrics.formatWeightLabel(previousTopWeightLbs)} → Bodyweight × ${focusSet.repsOrSeconds}"
+                }
             } else {
                 "BW × ${focusSet.repsOrSeconds} (${prescribedSets.size} sets)"
             }
@@ -458,7 +462,15 @@ object StrengthContinuityEngine {
             layoffTier = layoffTier,
             daysSinceSameTemplate = daysSinceSame,
             contextPillText = buildContextPillText(template, layoffTier, daysSinceSame, timeBudget),
-            rationale = buildRationale(layoffTier, legsReadiness, timeBudget, nextStrengthFocus, activeNote, appliedSwapSummary),
+            rationale = buildRationale(
+                tier = layoffTier,
+                legsReadiness = legsReadiness,
+                timeBudget = timeBudget,
+                hasPriorSameTemplateSession = sameTemplate != null,
+                nextStrengthFocus = nextStrengthFocus,
+                activeBodyNote = activeNote,
+                appliedSwapSummary = appliedSwapSummary,
+            ),
             focusBadge = buildFocusBadge(layoffTier, legsReadiness, timeBudget),
             legsReadiness = legsReadiness,
             timeBudget = timeBudget,
@@ -1092,6 +1104,7 @@ object StrengthContinuityEngine {
      * @param tier Evaluated [LayoffTier].
      * @param legsReadiness Selected [LegsReadiness].
      * @param timeBudget Selected [TimeBudget].
+     * @param hasPriorSameTemplateSession `true` when a prior completed session exists for this template.
      * @param nextStrengthFocus Optional persisted Coach next-lift cue.
      * @param activeBodyNote Optional unexpired 7-day cross-modal body note.
      * @param appliedSwapSummary Optional `"From → To"` description of an applied Coach swap.
@@ -1100,6 +1113,7 @@ object StrengthContinuityEngine {
         tier: LayoffTier,
         legsReadiness: LegsReadiness,
         timeBudget: TimeBudget,
+        hasPriorSameTemplateSession: Boolean,
         nextStrengthFocus: NextStrengthFocusCue?,
         activeBodyNote: CrossModalBodyNote?,
         appliedSwapSummary: String? = null,
@@ -1116,7 +1130,13 @@ object StrengthContinuityEngine {
                 parts.add("Normal upper-body loads; lower-body volume/load (-10%) scaled down to protect upcoming Zone 2 runs.")
             }
             tier == LayoffTier.NORMAL_1_10D -> {
-                parts.add("Normal continuity loads anchored to your last same-template session.")
+                parts.add(
+                    if (hasPriorSameTemplateSession) {
+                        "Matched to your last session."
+                    } else {
+                        "Baseline routine loads ready."
+                    },
+                )
             }
             tier == LayoffTier.RE_ENTRY_11_20D -> {
                 parts.add("11–20d gap detected: trimmed ~7.5% at 🎯 RIR 3 to avoid delayed soreness spikes.")
