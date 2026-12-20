@@ -56,7 +56,8 @@ This is a single-module, local-first Android fitness coach (`:app`, `com.ravi.fi
 | **Persistence** | Room Database (`version = 5` with explicit non-destructive migrations: run annotations, coach chat threads, strength templates/sessions/sets, template archiving, `targetRir` separation, and closed-loop `coaching_cues`) + Jetpack DataStore | `v0` |
 | **Timers & Alerts** | `VibrationEffect` + visual timers + opt-in non-focus-stealing 5s countdown audio cue (`USAGE_ASSISTANCE_SONIFICATION`, strictly zero `requestAudioFocus`) | `v0` / `v0.5` |
 | **Wear Companion (Strength-Only HR)** | Lightweight `:wear` module (`MeasureClient` + Wear Data Layer) streaming live Pixel Watch 3 HR to `:app` `ActiveStrengthScreen` top bar during Strength workouts only (never touching running) | `v0.5` |
-| **Future Cloud / Export (`v1+`)** | Optional Firebase Auth/Firestore cloud backup, Strava/FIT export, Google Sheets sync | `v1+` (Locked) |
+| **Cloud Backup (`v1.2`)** | Opt-in Firebase Auth (Google Sign-In) + Cloud Firestore offline-first Room replica (`#4`, Room stays UI source of truth, zero secret syncing, `google-services.json` gitignored) | `v1.2` (In Progress) |
+| **Future Export (`v1+`)** | Strava/FIT export, Google Sheets sync | `v1+` (Locked) |
 
 ---
 
@@ -120,7 +121,11 @@ This is a single-module, local-first Android fitness coach (`:app`, `com.ravi.fi
 - Integrates biometric recovery trends alongside the `24–48h` lower-body lifting load on the `Today` readiness banner.
 
 ### Phase 11 — `v1.2`: Cloud Backup & Data Portability
-- Encrypted cloud backup/sync (single-user Firebase Auth + offline Cloud Firestore or Google Drive backup) so phone upgrades never lose training history.
+- Opt-in single-user **Firebase Auth (Google Sign-In) + Cloud Firestore offline-first Room replica** (`#4`) so phone upgrades never lose training history.
+  - Room remains the 100% offline-first UI source of truth; Firestore mirrors asynchronously in the background.
+  - Zero syncing of hardware-backed `AndroidKeyStore` secrets (Gemini API key, GitHub PAT); `google-services.json` remains strictly gitignored.
+  - Firebase Crashlytics, Storage, and Cloud Functions remain out of scope unless explicitly requested later.
+  - Zero running interference and Zero Audio Focus guardrails remain unchanged.
 - 1-tap CSV / Google Sheets mirroring and optional `.fit` / Strava API v3 workout sync.
 
 ### Phase 12 — `v2.0`: Mesocycle & Race-Taper Periodization
