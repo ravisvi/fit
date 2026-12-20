@@ -115,6 +115,9 @@ private const val PREVIEW_HEIGHT_DP = 891
  * @param onSaveGitHubFeedbackToken Callback invoked to encrypt and store a GitHub PAT for in-app feedback.
  * @param onClearGitHubFeedbackToken Callback invoked to delete a stored encrypted GitHub PAT.
  * @param onOpenFeedback Callback invoked to open the global in-app Feedback & Bug Reporter sheet.
+ * @param onSignInWithGoogle Callback invoked to launch Google Sign-In for optional Cloud Sync.
+ * @param onSyncCloudNow Callback invoked to trigger an immediate bidirectional Cloud Sync pass.
+ * @param onSignOutFromCloud Callback invoked to sign out of Firebase without wiping local Room data.
  * @param modifier Optional [Modifier] applied to the scrollable root container.
  */
 @Composable
@@ -135,6 +138,9 @@ fun SettingsScreen(
     onSaveGitHubFeedbackToken: (String) -> Unit = {},
     onClearGitHubFeedbackToken: () -> Unit = {},
     onOpenFeedback: () -> Unit = {},
+    onSignInWithGoogle: () -> Unit = {},
+    onSyncCloudNow: () -> Unit = {},
+    onSignOutFromCloud: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -174,6 +180,12 @@ fun SettingsScreen(
             onSelectGymExperienceMode = onSelectGymExperienceMode,
         )
         FitbitNrcChecklistCard()
+        CloudSyncSettingsCard(
+            cloudSync = uiState.cloudSync,
+            onSignInWithGoogle = onSignInWithGoogle,
+            onSyncNow = onSyncCloudNow,
+            onSignOut = onSignOutFromCloud,
+        )
         GitHubFeedbackSettingsCard(
             vaultStatus = uiState.gitHubTokenVaultStatus,
             onSaveToken = onSaveGitHubFeedbackToken,

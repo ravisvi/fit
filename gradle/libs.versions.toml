@@ -20,6 +20,7 @@ robolectric = "4.18.1"
 roborazzi = "1.79.0"
 firebaseBom = "33.10.0"
 googleServices = "4.4.2"
+googleid = "1.1.0"
 wearCompose = "1.5.6"
 wearToolingPreview = "1.0.0"
 wearTiles = "1.6.2"
@@ -53,6 +54,7 @@ room-testing = { group = "androidx.room", name = "room-testing", version.ref = "
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-auth = { group = "com.google.firebase", name = "firebase-auth" }
 firebase-firestore = { group = "com.google.firebase", name = "firebase-firestore" }
+googleid = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleid" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }

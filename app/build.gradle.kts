@@ -267,6 +267,7 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
     implementation(libs.firebase.firestore)
+    implementation(libs.googleid)
     implementation(libs.kotlinx.coroutines.android)
     ksp(libs.room.compiler)
 
