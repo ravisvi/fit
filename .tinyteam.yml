@@ -66,6 +66,7 @@ security:
     - wear/build.gradle.kts
     - .tinyteam.yml
     - .github/workflows/tinyteam.yml
+    - .github/workflows/play-internal.yml
 
 # Optional per-role 5-field cron overrides (defaults follow autonomy.mode: autonomous).
 schedules: {}
