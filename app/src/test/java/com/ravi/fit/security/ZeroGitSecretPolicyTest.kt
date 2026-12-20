@@ -149,6 +149,17 @@ class ZeroGitSecretPolicyTest {
             "Workflow must not store credentials under GITHUB_WORKSPACE",
             workflowText.contains("GITHUB_WORKSPACE/simplyfit-upload.jks"),
         )
+        val smokeUnitIndex = workflowText.indexOf("com.ravi.fit.ReleaseLaunchSmokeTest")
+        val emulatorGateIndex = workflowText.indexOf("scripts/verify_release_aab_launch.sh")
+        val playUploadIndex = workflowText.indexOf("r0adkll/upload-google-play@v1")
+        assertTrue(
+            "Workflow must run ReleaseLaunchSmokeTest before uploading to Google Play",
+            smokeUnitIndex in 0 until playUploadIndex,
+        )
+        assertTrue(
+            "Workflow must run scripts/verify_release_aab_launch.sh before uploading to Google Play",
+            emulatorGateIndex in 0 until playUploadIndex,
+        )
     }
 
     /**
