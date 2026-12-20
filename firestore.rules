@@ -1,0 +1,480 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — SimplyFit (com.ravi.simplyfit)
+// ===============================================================
+//
+// Single-user, offline-first Android fitness app mirroring local Room DB (v5)
+// and DataStore preferences under /users/{userId}/.
+//
+// Secrets (Gemini API key, GitHub PAT, tokens, passwords) are NEVER stored
+// in Firestore — they remain strictly encrypted in AndroidKeyStore on-device.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------
+    // Helper Functions
+    // ---------------------------------------------------------------
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Defense-in-depth check ensuring secrets are never mirrored to Firestore
+    function hasNoForbiddenSecretFields(data) {
+      return !data.keys().hasAny([
+        'apiKey',
+        'geminiApiKey',
+        'githubToken',
+        'pat',
+        'token',
+        'secret',
+        'password'
+      ]);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isStringInRange(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNullableStringInRange(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        isStringInRange(data[field], minLen, maxLen);
+    }
+
+    function isOptionalStringInRange(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        isStringInRange(data[field], minLen, maxLen);
+    }
+
+    function isIntInRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isOptionalNonNegativeInt(data, field) {
+      return !(field in data) || (data[field] is int && data[field] >= 0);
+    }
+
+    function isOptionalIntInRange(data, field, minVal, maxVal) {
+      return !(field in data) || isIntInRange(data[field], minVal, maxVal);
+    }
+
+    function isNullableIntInRange(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        isIntInRange(data[field], minVal, maxVal);
+    }
+
+    function isNullableNonNegativeInt(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is int && data[field] >= 0);
+    }
+
+    function isValidMovementPattern(pattern) {
+      return pattern in [
+        'HORIZONTAL_PUSH',
+        'VERTICAL_PUSH',
+        'SQUAT',
+        'HINGE',
+        'VERTICAL_PULL',
+        'HORIZONTAL_PULL',
+        'CORE',
+        'CARRY'
+      ];
+    }
+
+    // ---------------------------------------------------------------
+    // Domain Validators (invoked on BOTH create and update)
+    // ---------------------------------------------------------------
+
+    function isValidUserRoot(data) {
+      return hasNoForbiddenSecretFields(data) &&
+        hasOnlyAllowedFields([
+          'schemaVersion',
+          'lastSyncedAtEpochMillis',
+          'updatedAtEpochMillis',
+          'deviceId'
+        ]) &&
+        isOptionalIntInRange(data, 'schemaVersion', 1, 100) &&
+        isOptionalNonNegativeInt(data, 'lastSyncedAtEpochMillis') &&
+        isOptionalNonNegativeInt(data, 'updatedAtEpochMillis') &&
+        isOptionalStringInRange(data, 'deviceId', 1, 128);
+    }
+
+    function isValidUserSettings(data) {
+      return hasNoForbiddenSecretFields(data) &&
+        hasRequiredFields([
+          'zone2_floor_bpm',
+          'zone2_ceiling_bpm',
+          'weekly_goal_sessions',
+          'running_stage',
+          'gemini_coach_model',
+          'athlete_profile_summary',
+          'timer_five_second_audio_cue_enabled',
+          'gym_experience_mode'
+        ]) &&
+        hasOnlyAllowedFields([
+          'zone2_floor_bpm',
+          'zone2_ceiling_bpm',
+          'weekly_goal_sessions',
+          'running_stage',
+          'gemini_coach_model',
+          'athlete_profile_summary',
+          'timer_five_second_audio_cue_enabled',
+          'gym_experience_mode',
+          'updatedAtEpochMillis'
+        ]) &&
+        isIntInRange(data.zone2_floor_bpm, 80, 200) &&
+        isIntInRange(data.zone2_ceiling_bpm, 90, 210) &&
+        data.zone2_ceiling_bpm >= data.zone2_floor_bpm + 10 &&
+        isIntInRange(data.weekly_goal_sessions, 3, 6) &&
+        data.running_stage in ['BASE_BUILDER_60M', 'NRC_PLAN_LOG'] &&
+        data.gemini_coach_model in ['GEMINI_2_5_PRO', 'GEMINI_2_5_FLASH'] &&
+        isStringInRange(data.athlete_profile_summary, 1, 2000) &&
+        data.timer_five_second_audio_cue_enabled is bool &&
+        data.gym_experience_mode in ['BEGINNER', 'ADVANCED'] &&
+        isOptionalNonNegativeInt(data, 'updatedAtEpochMillis');
+    }
+
+    function isValidRunAnnotation(data, docId) {
+      return hasNoForbiddenSecretFields(data) &&
+        hasRequiredFields(['sessionId', 'runTagName', 'notes', 'updatedAtEpochMillis']) &&
+        hasOnlyAllowedFields(['sessionId', 'runTagName', 'notes', 'updatedAtEpochMillis']) &&
+        isStringInRange(data.sessionId, 1, 200) &&
+        data.sessionId == docId &&
+        data.runTagName in ['EASY_Z2', 'NRC_SPEED', 'NRC_LONG', 'RECOVERY'] &&
+        isStringInRange(data.notes, 0, 5000) &&
+        data.updatedAtEpochMillis is int && data.updatedAtEpochMillis >= 0;
+    }
+
+    function isValidCoachMessage(data) {
+      return hasNoForbiddenSecretFields(data) &&
+        hasRequiredFields([
+          'id',
+          'workoutKey',
+          'workoutKind',
+          'role',
+          'content',
+          'createdAtEpochMillis'
+        ]) &&
+        hasOnlyAllowedFields([
+          'id',
+          'workoutKey',
+          'workoutKind',
+          'role',
+          'content',
+          'createdAtEpochMillis',
+          'updatedAtEpochMillis'
+        ]) &&
+        data.id is int && data.id >= 0 &&
+        isStringInRange(data.workoutKey, 1, 250) &&
+        data.workoutKind in ['RUN', 'STRENGTH'] &&
+        data.role in ['USER', 'MODEL'] &&
+        isStringInRange(data.content, 0, 50000) &&
+        data.createdAtEpochMillis is int && data.createdAtEpochMillis >= 0 &&
+        isOptionalNonNegativeInt(data, 'updatedAtEpochMillis');
+    }
+
+    function isValidExercise(data, docId) {
+      return hasNoForbiddenSecretFields(data) &&
+        hasRequiredFields(['exerciseId', 'name', 'movementPattern', 'isTimedDefault']) &&
+        hasOnlyAllowedFields([
+          'exerciseId',
+          'name',
+          'movementPattern',
+          'isTimedDefault',
+          'updatedAtEpochMillis'
+        ]) &&
+        isStringInRange(data.exerciseId, 1, 120) &&
+        data.exerciseId == docId &&
+        isStringInRange(data.name, 1, 120) &&
+        isValidMovementPattern(data.movementPattern) &&
+        data.isTimedDefault is bool &&
+        isOptionalNonNegativeInt(data, 'updatedAtEpochMillis');
+    }
+
+    function isValidWorkoutTemplate(data, docId) {
+      return hasNoForbiddenSecretFields(data) &&
+        hasRequiredFields([
+          'templateId',
+          'sortOrder',
+          'title',
+          'focusBadge',
+          'isTimedCircuit',
+          'workSeconds',
+          'transitionSeconds',
+          'restSeconds',
+          'roundsCount',
+          'slotsJson',
+          'isArchived'
+        ]) &&
+        hasOnlyAllowedFields([
+          'templateId',
+          'sortOrder',
+          'title',
+          'focusBadge',
+          'isTimedCircuit',
+          'workSeconds',
+          'transitionSeconds',
+          'restSeconds',
+          'roundsCount',
+          'slotsJson',
+          'isArchived',
+          'updatedAtEpochMillis'
+        ]) &&
+        isStringInRange(data.templateId, 1, 120) &&
+        data.templateId == docId &&
+        isIntInRange(data.sortOrder, 0, 1000) &&
+        isStringInRange(data.title, 1, 120) &&
+        isStringInRange(data.focusBadge, 0, 80) &&
+        data.isTimedCircuit is bool &&
+        isIntInRange(data.workSeconds, 0, 3600) &&
+        isIntInRange(data.transitionSeconds, 0, 3600) &&
+        isIntInRange(data.restSeconds, 0, 3600) &&
+        isIntInRange(data.roundsCount, 0, 100) &&
+        isStringInRange(data.slotsJson, 0, 50000) &&
+        data.isArchived is bool &&
+        isOptionalNonNegativeInt(data, 'updatedAtEpochMillis');
+    }
+
+    function isValidWorkoutSession(data, docId) {
+      return hasNoForbiddenSecretFields(data) &&
+        hasRequiredFields([
+          'sessionId',
+          'sourceTemplateId',
+          'title',
+          'isTimedCircuit',
+          'workSeconds',
+          'transitionSeconds',
+          'restSeconds',
+          'status',
+          'startedAtEpochMillis',
+          'hasStructuralChanges',
+          'notes',
+          'isSessionOnlyTailoring'
+        ]) &&
+        hasOnlyAllowedFields([
+          'sessionId',
+          'sourceTemplateId',
+          'title',
+          'isTimedCircuit',
+          'workSeconds',
+          'transitionSeconds',
+          'restSeconds',
+          'status',
+          'startedAtEpochMillis',
+          'completedAtEpochMillis',
+          'hasStructuralChanges',
+          'healthConnectSessionId',
+          'notes',
+          'isSessionOnlyTailoring',
+          'updatedAtEpochMillis'
+        ]) &&
+        isStringInRange(data.sessionId, 1, 120) &&
+        data.sessionId == docId &&
+        isStringInRange(data.sourceTemplateId, 1, 120) &&
+        isStringInRange(data.title, 1, 120) &&
+        data.isTimedCircuit is bool &&
+        isIntInRange(data.workSeconds, 0, 3600) &&
+        isIntInRange(data.transitionSeconds, 0, 3600) &&
+        isIntInRange(data.restSeconds, 0, 3600) &&
+        data.status in ['ACTIVE', 'COMPLETED'] &&
+        data.startedAtEpochMillis is int && data.startedAtEpochMillis >= 0 &&
+        isNullableNonNegativeInt(data, 'completedAtEpochMillis') &&
+        data.hasStructuralChanges is bool &&
+        isNullableStringInRange(data, 'healthConnectSessionId', 0, 200) &&
+        isStringInRange(data.notes, 0, 5000) &&
+        data.isSessionOnlyTailoring is bool &&
+        isOptionalNonNegativeInt(data, 'updatedAtEpochMillis');
+    }
+
+    function isValidSessionSet(data) {
+      return hasNoForbiddenSecretFields(data) &&
+        hasRequiredFields([
+          'setId',
+          'sessionId',
+          'exerciseOrder',
+          'exerciseId',
+          'exerciseName',
+          'movementPattern',
+          'setNumber',
+          'setType',
+          'weightLbs',
+          'repsOrSeconds',
+          'isTimedSet',
+          'isCompleted'
+        ]) &&
+        hasOnlyAllowedFields([
+          'setId',
+          'sessionId',
+          'exerciseOrder',
+          'exerciseId',
+          'exerciseName',
+          'movementPattern',
+          'setNumber',
+          'setType',
+          'weightLbs',
+          'repsOrSeconds',
+          'isTimedSet',
+          'rir',
+          'isCompleted',
+          'completedAtEpochMillis',
+          'targetRir',
+          'updatedAtEpochMillis'
+        ]) &&
+        data.setId is int && data.setId >= 0 &&
+        isStringInRange(data.sessionId, 1, 120) &&
+        isIntInRange(data.exerciseOrder, 0, 200) &&
+        isStringInRange(data.exerciseId, 1, 120) &&
+        isStringInRange(data.exerciseName, 1, 120) &&
+        isValidMovementPattern(data.movementPattern) &&
+        isIntInRange(data.setNumber, 1, 100) &&
+        data.setType in ['WARMUP', 'TOP', 'WORKING'] &&
+        data.weightLbs is number && data.weightLbs >= 0 && data.weightLbs <= 2000 &&
+        isIntInRange(data.repsOrSeconds, 0, 36000) &&
+        data.isTimedSet is bool &&
+        isNullableIntInRange(data, 'rir', 0, 4) &&
+        data.isCompleted is bool &&
+        isNullableNonNegativeInt(data, 'completedAtEpochMillis') &&
+        isNullableIntInRange(data, 'targetRir', 0, 4) &&
+        isOptionalNonNegativeInt(data, 'updatedAtEpochMillis');
+    }
+
+    function isValidCoachingCue(data, docId) {
+      return hasNoForbiddenSecretFields(data) &&
+        hasRequiredFields([
+          'cueKey',
+          'category',
+          'payloadJson',
+          'sourceWorkoutKey',
+          'updatedAtEpochMillis',
+          'isDismissed'
+        ]) &&
+        hasOnlyAllowedFields([
+          'cueKey',
+          'category',
+          'payloadJson',
+          'sourceWorkoutKey',
+          'updatedAtEpochMillis',
+          'expiresAtEpochMillis',
+          'isDismissed'
+        ]) &&
+        isStringInRange(data.cueKey, 1, 200) &&
+        data.cueKey == docId &&
+        data.category in ['RUN_FOCUS', 'STRENGTH_FOCUS', 'BODY_NOTE', 'TAILORED_VARIANTS'] &&
+        isStringInRange(data.payloadJson, 0, 50000) &&
+        isStringInRange(data.sourceWorkoutKey, 0, 250) &&
+        data.updatedAtEpochMillis is int && data.updatedAtEpochMillis >= 0 &&
+        isNullableNonNegativeInt(data, 'expiresAtEpochMillis') &&
+        data.isDismissed is bool;
+    }
+
+    // ---------------------------------------------------------------
+    // Owner-Only User Tree (/users/{userId})
+    // ---------------------------------------------------------------
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserRoot(request.resource.data);
+      allow update: if isOwner(userId) && isValidUserRoot(request.resource.data);
+      allow delete: if isOwner(userId);
+
+      match /settings/{settingId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidUserSettings(request.resource.data);
+        allow update: if isOwner(userId) && isValidUserSettings(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /run_annotations/{sessionId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidRunAnnotation(request.resource.data, sessionId);
+        allow update: if isOwner(userId) &&
+          isValidRunAnnotation(request.resource.data, sessionId) &&
+          areImmutableFieldsUnchanged(['sessionId']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /coach_messages/{messageId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidCoachMessage(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidCoachMessage(request.resource.data) &&
+          areImmutableFieldsUnchanged(['id', 'createdAtEpochMillis']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /exercises/{exerciseId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidExercise(request.resource.data, exerciseId);
+        allow update: if isOwner(userId) &&
+          isValidExercise(request.resource.data, exerciseId) &&
+          areImmutableFieldsUnchanged(['exerciseId']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /workout_templates/{templateId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidWorkoutTemplate(request.resource.data, templateId);
+        allow update: if isOwner(userId) &&
+          isValidWorkoutTemplate(request.resource.data, templateId) &&
+          areImmutableFieldsUnchanged(['templateId']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /workout_sessions/{sessionId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidWorkoutSession(request.resource.data, sessionId);
+        allow update: if isOwner(userId) &&
+          isValidWorkoutSession(request.resource.data, sessionId) &&
+          areImmutableFieldsUnchanged(['sessionId', 'startedAtEpochMillis']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /session_sets/{setId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSessionSet(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidSessionSet(request.resource.data) &&
+          areImmutableFieldsUnchanged(['setId', 'sessionId']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /coaching_cues/{cueKey} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidCoachingCue(request.resource.data, cueKey);
+        allow update: if isOwner(userId) &&
+          isValidCoachingCue(request.resource.data, cueKey) &&
+          areImmutableFieldsUnchanged(['cueKey']);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // Default Deny Everything Else
+    // ---------------------------------------------------------------
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
