@@ -316,20 +316,29 @@ class Phase7UxPolishAndCircuitPlayerUiTest {
     }
 
     /**
-     * Verifies compact collapsed Settings controls (`"Manage"`, `"Change Key"`, `"Guide"`),
-     * captures `p7_settings_compact_dark.png`, and verifies expanding `"Change Key"` and `"Guide"`.
+     * Verifies the 3 hairline-grouped Settings sections and 1-line status rows, captures
+     * `p7_settings_compact_dark.png`, and verifies opening the AI Coach and Watch Setup sheets.
      */
     private fun verifyCompactCollapsibleSettingsDark() {
-        composeRule.onNodeWithTag("toggle_hc_details_button").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("toggle_api_key_editor_button").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("toggle_watch_setup_checklist").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_group_training_targets").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_group_gym_timers").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_group_connections_setup").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_row_health_connect").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_row_ai_coach").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_row_watch_setup").performScrollTo().assertIsDisplayed()
         captureArtifactScreenshot(SHOT_SETTINGS_COMPACT_DARK)
 
-        composeRule.onNodeWithTag("toggle_api_key_editor_button").performClick()
+        composeRule.onNodeWithTag("settings_row_ai_coach").performClick()
+        composeRule.onNodeWithTag("ai_coach_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("toggle_api_key_editor_button").performScrollTo().performClick()
         composeRule.onNodeWithTag("gemini_api_key_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("coach_model_dropdown_trigger").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_sheet_close_button").performClick()
 
-        composeRule.onNodeWithTag("toggle_watch_setup_checklist").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_row_watch_setup").performScrollTo().performClick()
+        composeRule.onNodeWithTag("watch_setup_sheet").assertIsDisplayed()
         composeRule.onNodeWithText(WATCH_CHECKLIST_STEP_ONE, substring = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_sheet_close_button").performClick()
     }
 
     /**

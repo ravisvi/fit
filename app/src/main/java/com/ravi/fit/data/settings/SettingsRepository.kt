@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.GeminiModelOption
 import com.ravi.fit.domain.coach.RunCoachContext
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
@@ -86,6 +87,21 @@ interface SettingsRepository {
      * @param mode Target [GymExperienceMode] (`BEGINNER` or `ADVANCED`) to persist.
      */
     suspend fun updateGymExperienceMode(mode: GymExperienceMode) {}
+
+    /**
+     * Updates the selected dynamic Cloud Gemini model ID (`"auto"` or concrete backend slug).
+     *
+     * @param modelId Target Gemini model identifier to persist.
+     */
+    suspend fun updateSelectedCoachModelId(modelId: String) {}
+
+    /**
+     * Caches backend-discovered [models] locally in DataStore for offline dropdown availability.
+     * Never synced to Firestore.
+     *
+     * @param models Ordered [GeminiModelOption] list returned by Gemini `/v1beta/models`.
+     */
+    suspend fun updateCachedCoachModels(models: List<GeminiModelOption>) {}
 }
 
 /**
@@ -174,13 +190,46 @@ class DataStoreSettingsRepository(
     }
 
     /**
-     * Persists the selected [GeminiCoachModel] by its enum entry name.
+     * Persists the selected [GeminiCoachModel] by its enum entry name and syncs [KEY_SELECTED_COACH_MODEL_ID].
      *
      * @param model Target [GeminiCoachModel] preset to store.
      */
     override suspend fun updateCoachModel(model: GeminiCoachModel) {
         dataStore.edit { preferences ->
             preferences[KEY_COACH_MODEL] = model.name
+            preferences[KEY_SELECTED_COACH_MODEL_ID] = model.modelId
+        }
+    }
+
+    /**
+     * Persists the selected dynamic model ID (`"auto"` or any concrete backend Gemini slug) and
+     * keeps [KEY_COACH_MODEL] aligned for backwards-compatible consumers.
+     *
+     * @param modelId Target Gemini model identifier to store.
+     */
+    override suspend fun updateSelectedCoachModelId(modelId: String) {
+        val sanitizedId = sanitizeDynamicModelId(modelId)
+        val mappedPreset = GeminiCoachModel.fromModelId(sanitizedId)
+        dataStore.edit { preferences ->
+            preferences[KEY_SELECTED_COACH_MODEL_ID] = sanitizedId
+            preferences[KEY_COACH_MODEL] = mappedPreset.name
+        }
+    }
+
+    /**
+     * Encodes and stores non-auto [models] locally in DataStore so the dynamic dropdown remains
+     * populated offline across app restarts.
+     *
+     * @param models Ordered [GeminiModelOption] list fetched from `/v1beta/models`.
+     */
+    override suspend fun updateCachedCoachModels(models: List<GeminiModelOption>) {
+        val encoded = encodeCachedModels(models)
+        dataStore.edit { preferences ->
+            if (encoded.isEmpty()) {
+                preferences.remove(KEY_CACHED_COACH_MODELS)
+            } else {
+                preferences[KEY_CACHED_COACH_MODELS] = encoded
+            }
         }
     }
 
@@ -230,7 +279,15 @@ class DataStoreSettingsRepository(
         val rawCeiling = preferences[KEY_ZONE2_CEILING_BPM] ?: UserSettings.DEFAULT_CEILING_BPM
         val rawWeeklyGoal = preferences[KEY_WEEKLY_GOAL_SESSIONS] ?: UserSettings.DEFAULT_WEEKLY_GOAL
         val stage = parseRunningStage(preferences[KEY_RUNNING_STAGE])
-        val coachModel = GeminiCoachModel.fromStoredValue(preferences[KEY_COACH_MODEL])
+        val rawCoachModel = preferences[KEY_COACH_MODEL]
+        val coachModel = GeminiCoachModel.fromStoredValue(rawCoachModel)
+        val rawSelectedModelId = preferences[KEY_SELECTED_COACH_MODEL_ID]
+        val selectedModelId = when {
+            !rawSelectedModelId.isNullOrBlank() -> rawSelectedModelId
+            !rawCoachModel.isNullOrBlank() && coachModel != GeminiCoachModel.GEMINI_2_5_PRO -> coachModel.modelId
+            else -> GeminiModelOption.AUTO_MODEL_ID
+        }
+        val cachedModels = decodeCachedModels(preferences[KEY_CACHED_COACH_MODELS])
         val profile = preferences[KEY_ATHLETE_PROFILE_SUMMARY] ?: RunCoachContext.DEFAULT_ATHLETE_PROFILE
         val fiveSecondCueEnabled = preferences[KEY_TIMER_FIVE_SECOND_AUDIO_CUE_ENABLED] ?: false
         val gymMode = parseGymExperienceMode(preferences[KEY_GYM_EXPERIENCE_MODE])
@@ -243,6 +300,8 @@ class DataStoreSettingsRepository(
             athleteProfileSummary = profile,
             timerFiveSecondAudioCueEnabled = fiveSecondCueEnabled,
             gymExperienceMode = gymMode,
+            selectedCoachModelId = selectedModelId,
+            cachedCoachModels = cachedModels,
         )
     }
 
@@ -303,6 +362,106 @@ class DataStoreSettingsRepository(
 
         /** Preferences key storing the serialized [GymExperienceMode] enum entry name. */
         private val KEY_GYM_EXPERIENCE_MODE = stringPreferencesKey("gym_experience_mode")
+
+        /** Preferences key storing the selected dynamic Gemini model ID (`"auto"` or slug). */
+        private val KEY_SELECTED_COACH_MODEL_ID = stringPreferencesKey("selected_coach_model_id")
+
+        /** Preferences key storing escaped cached backend [GeminiModelOption] rows locally. */
+        private val KEY_CACHED_COACH_MODELS = stringPreferencesKey("cached_coach_models")
+
+        private const val MODEL_RECORD_SEPARATOR: String = "\n"
+        private const val MODEL_FIELD_SEPARATOR: String = "\t"
+        private const val ESCAPE_CHAR: String = "\\"
+        private const val EXPECTED_MODEL_FIELDS: Int = 3
+
+        /**
+         * Encodes non-auto [models] into a pure-Kotlin delimited string for DataStore persistence
+         * without relying on Android-only `org.json` in pure JVM unit tests.
+         *
+         * @param models List of [GeminiModelOption] entries to serialize.
+         */
+        internal fun encodeCachedModels(models: List<GeminiModelOption>): String {
+            return models
+                .asSequence()
+                .filter { option -> !option.isAuto && isSafeDynamicModelId(option.modelId) }
+                .distinctBy { option -> option.modelId }
+                .joinToString(MODEL_RECORD_SEPARATOR) { option ->
+                    listOf(
+                        escapeField(option.modelId.trim().removePrefix("models/")),
+                        escapeField(option.displayLabel.trim().ifEmpty { option.modelId }),
+                        escapeField(option.description.trim()),
+                    ).joinToString(MODEL_FIELD_SEPARATOR)
+                }
+        }
+
+        /**
+         * Decodes [rawEncoded] into a validated list of non-auto [GeminiModelOption]s.
+         *
+         * @param rawEncoded Serialized model cache string from DataStore, or `null`.
+         */
+        internal fun decodeCachedModels(rawEncoded: String?): List<GeminiModelOption> {
+            if (rawEncoded.isNullOrBlank()) return emptyList()
+            return rawEncoded
+                .split(MODEL_RECORD_SEPARATOR)
+                .mapNotNull { line ->
+                    if (line.isBlank()) return@mapNotNull null
+                    val fields = line.split(MODEL_FIELD_SEPARATOR)
+                    if (fields.size < EXPECTED_MODEL_FIELDS) return@mapNotNull null
+                    val modelId = unescapeField(fields[0]).trim()
+                    if (!isSafeDynamicModelId(modelId) ||
+                        modelId.equals(GeminiModelOption.AUTO_MODEL_ID, ignoreCase = true)
+                    ) {
+                        return@mapNotNull null
+                    }
+                    val displayLabel = unescapeField(fields[1]).trim().ifEmpty { modelId }
+                    val description = unescapeField(fields[2]).trim()
+                    GeminiModelOption(
+                        modelId = modelId,
+                        displayLabel = displayLabel,
+                        description = description,
+                        isAuto = false,
+                    )
+                }
+                .distinctBy { option -> option.modelId }
+        }
+
+        private fun escapeField(value: String): String = value
+            .replace(ESCAPE_CHAR, "\\\\")
+            .replace(MODEL_FIELD_SEPARATOR, "\\t")
+            .replace(MODEL_RECORD_SEPARATOR, "\\n")
+            .replace("\r", "")
+
+        private fun unescapeField(value: String): String {
+            val result = StringBuilder(value.length)
+            var index = 0
+            while (index < value.length) {
+                val current = value[index]
+                if (current == '\\' && index + 1 < value.length) {
+                    when (val next = value[index + 1]) {
+                        '\\' -> {
+                            result.append('\\')
+                            index += 2
+                            continue
+                        }
+                        't' -> {
+                            result.append('\t')
+                            index += 2
+                            continue
+                        }
+                        'n' -> {
+                            result.append('\n')
+                            index += 2
+                            continue
+                        }
+                        else -> result.append(current)
+                    }
+                } else {
+                    result.append(current)
+                }
+                index++
+            }
+            return result.toString()
+        }
 
         /**
          * Creates a Preferences [DataStore] backed by `fit_user_settings.preferences_pb` in the

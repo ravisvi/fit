@@ -1,16 +1,17 @@
 package com.ravi.fit.ui.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,12 +32,14 @@ private val CloudCardInnerSpacing = 12.dp
 private val CloudCompactSpacing = 4.dp
 private val CloudInlineSpacing = 8.dp
 private val CloudTouchTargetMinHeight = 48.dp
+private val CloudHairlineWidth = 1.dp
+private val CloudCornerRadius = 16.dp
 private const val CLOUD_FLEX_WEIGHT = 1f
 private const val JUST_NOW_WINDOW_MILLIS = 60_000L
 
 /**
- * Collapsible Settings card presenting optional Firebase Google Sign-In and offline-first
- * Firestore cloud backup controls.
+ * Hairline-bordered collapsible Settings card presenting optional Firebase Google Sign-In and
+ * offline-first Firestore cloud backup controls.
  *
  * Degrades cleanly to a single-line unavailable status when Firebase config or the runtime
  * OAuth web client ID is absent (such as CI builds without `google-services.json`).
@@ -59,11 +62,13 @@ fun CloudSyncSettingsCard(
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
 
-    Card(
+    Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("cloud_sync_settings_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = RoundedCornerShape(CloudCornerRadius),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(CloudHairlineWidth, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
             modifier = Modifier.padding(CloudCardPadding),
@@ -79,22 +84,95 @@ fun CloudSyncSettingsCard(
                     clockMillis = clockMillis,
                 )
                 if (expanded) {
-                    if (cloudSync.isSignedIn) {
-                        SignedInCloudSyncBody(
-                            cloudSync = cloudSync,
-                            onSyncNow = onSyncNow,
-                            onSignOut = onSignOut,
-                            clockMillis = clockMillis,
-                        )
-                    } else {
-                        SignedOutCloudSyncBody(
-                            cloudSync = cloudSync,
-                            onSignInWithGoogle = onSignInWithGoogle,
-                        )
-                    }
+                    CloudSyncBodyContent(
+                        cloudSync = cloudSync,
+                        onSignInWithGoogle = onSignInWithGoogle,
+                        onSyncNow = onSyncNow,
+                        onSignOut = onSignOut,
+                        clockMillis = clockMillis,
+                    )
                 }
             }
         }
+    }
+}
+
+/**
+ * Full Cloud Sync drill-down sheet content rendered inside the Connections modal bottom sheet.
+ *
+ * @param cloudSync Current [CloudSyncUiState] snapshot.
+ * @param onSignInWithGoogle Callback launching Google Sign-In via Credential Manager.
+ * @param onSyncNow Callback triggering an immediate bidirectional Firestore sync pass.
+ * @param onSignOut Callback signing out of Firebase without wiping local Room data.
+ * @param clockMillis Clock provider used to format relative `"Synced just now"` labels.
+ * @param modifier Optional [Modifier] applied to the root column.
+ */
+@Composable
+fun CloudSyncSheetContent(
+    cloudSync: CloudSyncUiState,
+    onSignInWithGoogle: () -> Unit,
+    onSyncNow: () -> Unit,
+    onSignOut: () -> Unit,
+    clockMillis: () -> Long = System::currentTimeMillis,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(CloudCardInnerSpacing),
+    ) {
+        Text(
+            text = "Cloud Sync",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        if (!cloudSync.isAvailable) {
+            Text(
+                text = CLOUD_SYNC_UNAVAILABLE_MESSAGE,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("cloud_sync_unavailable_label"),
+            )
+        } else {
+            if (cloudSync.isSignedIn) {
+                val account = cloudSync.accountLabel ?: DEFAULT_SIGNED_IN_ACCOUNT_LABEL
+                Text(
+                    text = "Signed in as $account",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("cloud_sync_summary_label"),
+                )
+            }
+            CloudSyncBodyContent(
+                cloudSync = cloudSync,
+                onSignInWithGoogle = onSignInWithGoogle,
+                onSyncNow = onSyncNow,
+                onSignOut = onSignOut,
+                clockMillis = clockMillis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CloudSyncBodyContent(
+    cloudSync: CloudSyncUiState,
+    onSignInWithGoogle: () -> Unit,
+    onSyncNow: () -> Unit,
+    onSignOut: () -> Unit,
+    clockMillis: () -> Long,
+) {
+    if (cloudSync.isSignedIn) {
+        SignedInCloudSyncBody(
+            cloudSync = cloudSync,
+            onSyncNow = onSyncNow,
+            onSignOut = onSignOut,
+            clockMillis = clockMillis,
+        )
+    } else {
+        SignedOutCloudSyncBody(
+            cloudSync = cloudSync,
+            onSignInWithGoogle = onSignInWithGoogle,
+        )
     }
 }
 

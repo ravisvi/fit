@@ -206,6 +206,8 @@ private const val NEXT_TEMPLATE_STEP = 1
  * @property onSignInWithGoogle Callback launching Google Sign-In for optional Firebase Cloud Sync.
  * @property onSyncCloudNow Callback triggering an immediate bidirectional Firestore sync pass.
  * @property onSignOutFromCloud Callback signing out of Firebase without wiping local Room data.
+ * @property onSelectCoachModelId Callback persisting a selected dynamic Gemini model ID (`"auto"` or slug).
+ * @property onRefreshAvailableModels Callback refreshing live `generateContent` Gemini models in Settings.
  */
 data class ShellCoachCallbacks(
     val coachUiState: CoachUiState = CoachUiState(),
@@ -234,6 +236,8 @@ data class ShellCoachCallbacks(
     val onSignInWithGoogle: () -> Unit = {},
     val onSyncCloudNow: () -> Unit = {},
     val onSignOutFromCloud: () -> Unit = {},
+    val onSelectCoachModelId: (String) -> Unit = {},
+    val onRefreshAvailableModels: () -> Unit = {},
 )
 
 /**
@@ -348,6 +352,8 @@ private fun buildShellCoachCallbacks(
     onSignInWithGoogle = onSignInWithGoogle,
     onSyncCloudNow = viewModel::syncCloudNow,
     onSignOutFromCloud = viewModel::signOutFromCloud,
+    onSelectCoachModelId = viewModel::selectCoachModelId,
+    onRefreshAvailableModels = viewModel::refreshAvailableModels,
 )
 
 /**
@@ -1077,6 +1083,7 @@ private fun StrengthDestination(
         onResumeActiveWorkout = { navigateToActiveWorkout(navController) },
         onReopenCompletedWorkout = coachCallbacks.onReopenCompletedWorkout,
         coachNotesBySessionId = strengthCoachNotes,
+        onOpenFeedback = coachCallbacks.onOpenFeedback,
         coachContent = {
             WorkoutCoachCard(
                 context = strengthContext,
@@ -1085,6 +1092,7 @@ private fun StrengthDestination(
                 errorMessage = coachState.errorFor(strengthContext),
                 apiKeyStatus = coachState.apiKeyStatus,
                 activeModel = settings.coachModel,
+                activeModelLabel = settings.resolveEffectiveModelDisplayLabel(),
                 onAskCoach = { prompt -> coachCallbacks.onAskCoach(strengthContext, prompt) },
                 onShareToGeminiApp = coachCallbacks.onShareText,
                 onOpenSettings = { navigateToTopLevelTab(navController, TopLevelTab.SETTINGS) },
@@ -1196,6 +1204,8 @@ private fun SettingsDestination(
         onSignInWithGoogle = coachCallbacks.onSignInWithGoogle,
         onSyncCloudNow = coachCallbacks.onSyncCloudNow,
         onSignOutFromCloud = coachCallbacks.onSignOutFromCloud,
+        onSelectCoachModelId = coachCallbacks.onSelectCoachModelId,
+        onRefreshAvailableModels = coachCallbacks.onRefreshAvailableModels,
     )
 }
 
@@ -1538,6 +1548,7 @@ private fun RunsDestination(
         onOpenRunDetail = { sessionId -> navigateToRunDetail(navController, sessionId) },
         preRunBriefing = preRunBriefing,
         coachNotesBySessionId = runCoachNotes,
+        onOpenFeedback = coachCallbacks.onOpenFeedback,
     )
 }
 
@@ -1649,6 +1660,7 @@ private fun RunDetailDestination(
                 errorMessage = coachState.errorFor(runCoachContext),
                 apiKeyStatus = coachState.apiKeyStatus,
                 activeModel = settings.coachModel,
+                activeModelLabel = settings.resolveEffectiveModelDisplayLabel(),
                 onAskCoach = { prompt -> coachCallbacks.onAskCoach(runCoachContext, prompt) },
                 onShareToGeminiApp = coachCallbacks.onShareText,
                 onOpenSettings = { navigateToTopLevelTab(navController, TopLevelTab.SETTINGS) },

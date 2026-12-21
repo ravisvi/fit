@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ravi.fit.data.ai.ApiKeyVault
+import com.ravi.fit.data.ai.GeminiCoachClient
+import com.ravi.fit.data.ai.GeminiModelsResult
 import com.ravi.fit.data.feedback.GitHubTokenVault
 import com.ravi.fit.data.health.HealthConnectManager
 import com.ravi.fit.data.health.HealthPermissionState
@@ -21,6 +23,7 @@ import com.ravi.fit.data.sync.RoomFirestoreSyncEngine
 import com.ravi.fit.data.sync.SyncState
 import com.ravi.fit.domain.coach.ApiKeyVaultStatus
 import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.GeminiModelOption
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +34,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Testable sync boundary consumed by [SettingsViewModel] so cloud sign-in and sync state
@@ -64,14 +68,30 @@ data class CloudSyncUiState(
 )
 
 /**
+ * Presentation snapshot for the dynamic Cloud Gemini model dropdown in Settings.
+ *
+ * @property options Ordered selectable [GeminiModelOption] list always headed by `Auto (Latest)`.
+ * @property selectedModelId Active model ID (`"auto"` or concrete backend Gemini slug).
+ * @property isRefreshing `true` while `GET /v1beta/models` is actively loading.
+ * @property statusMessage Optional concise refresh result or offline fallback notice.
+ */
+data class AvailableModelsUiState(
+    val options: List<GeminiModelOption> = GeminiModelOption.DEFAULT_FALLBACK_OPTIONS,
+    val selectedModelId: String = GeminiModelOption.AUTO_MODEL_ID,
+    val isRefreshing: Boolean = false,
+    val statusMessage: String? = null,
+)
+
+/**
  * Unidirectional UI state snapshot combining persisted training settings, Health Connect status,
- * non-sensitive AI Coach key-vault status, and optional Cloud Sync status.
+ * non-sensitive AI Coach key-vault status, dynamic available models, and optional Cloud Sync status.
  *
  * @property settings Current validated [UserSettings] for Zone 2 bounds, weekly goal, stage, and AI Coach model.
  * @property healthPermissions Current [HealthPermissionState] reflecting SDK readiness and granted scopes.
  * @property apiKeyVaultStatus Non-sensitive [ApiKeyVaultStatus] showing whether a Gemini key is configured.
  * @property gitHubTokenVaultStatus Non-sensitive [ApiKeyVaultStatus] showing whether a feedback GitHub PAT is configured.
  * @property cloudSync Current [CloudSyncUiState] for optional Firebase Google Sign-In & Firestore backup.
+ * @property availableModels Current [AvailableModelsUiState] driving the dynamic Gemini model dropdown.
  */
 data class SettingsUiState(
     val settings: UserSettings = UserSettings(),
@@ -79,12 +99,24 @@ data class SettingsUiState(
     val apiKeyVaultStatus: ApiKeyVaultStatus = ApiKeyVaultStatus(),
     val gitHubTokenVaultStatus: ApiKeyVaultStatus = ApiKeyVaultStatus(),
     val cloudSync: CloudSyncUiState = CloudSyncUiState(),
+    val availableModels: AvailableModelsUiState = AvailableModelsUiState(),
+)
+
+/**
+ * Internal refresh state holder for dynamic Gemini model discovery.
+ *
+ * @property isRefreshing `true` while a network fetch is in flight.
+ * @property statusMessage Latest user-facing status note or `null`.
+ */
+private data class ModelsRefreshState(
+    val isRefreshing: Boolean = false,
+    val statusMessage: String? = null,
 )
 
 /**
  * Presentation state holder coordinating training settings updates, Health Connect permissions,
- * encrypted on-device Gemini API key management, encrypted feedback GitHub PAT storage, and
- * optional Firebase Cloud Sync.
+ * encrypted on-device Gemini API key management, dynamic Gemini model discovery, encrypted feedback
+ * GitHub PAT storage, and optional Firebase Cloud Sync.
  *
  * @property settingsRepository Repository backing persisted Zone 2, weekly goal, stage, and coach preferences.
  * @property healthConnectManager Coordinator managing Health Connect availability and permission state.
@@ -93,6 +125,7 @@ data class SettingsUiState(
  * @property cloudAuthGateway Optional [CloudAuthGateway] managing Google Sign-In and Firebase Auth.
  * @property cloudSyncCoordinator Optional [CloudSyncCoordinator] running local-first Firestore sync passes.
  * @property ioDispatcher Coroutine dispatcher executing blocking AndroidKeyStore vault operations.
+ * @property geminiCoachClient Optional [GeminiCoachClient] querying `/v1beta/models` dynamically.
  */
 class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
@@ -102,6 +135,7 @@ class SettingsViewModel(
     private val cloudAuthGateway: CloudAuthGateway? = null,
     private val cloudSyncCoordinator: CloudSyncCoordinator? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val geminiCoachClient: GeminiCoachClient? = apiKeyVault?.let { GeminiCoachClient(it) },
 ) : ViewModel() {
 
     private val fallbackVaultFlow = MutableStateFlow(ApiKeyVaultStatus())
@@ -109,6 +143,7 @@ class SettingsViewModel(
     private val fallbackSyncStateFlow = MutableStateFlow<SyncState>(SyncState.SignedOut)
 
     private val cloudAuthState = MutableStateFlow(buildInitialCloudSyncState(cloudAuthGateway))
+    private val modelsRefreshState = MutableStateFlow(ModelsRefreshState())
 
     /** Combined stream of [SettingsUiState] observed by the app shell and feature screens. */
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -117,20 +152,24 @@ class SettingsViewModel(
         apiKeyVault?.statusFlow ?: fallbackVaultFlow,
         gitHubTokenVault?.statusFlow ?: fallbackGitHubVaultFlow,
         combine(
-            cloudAuthState,
-            cloudSyncCoordinator?.syncState ?: fallbackSyncStateFlow,
-        ) { authState, engineSyncState ->
-            authState.copy(
-                syncState = if (authState.isSignedIn) engineSyncState else SyncState.SignedOut,
-            )
-        },
-    ) { settings, healthPermissions, vaultStatus, gitHubVaultStatus, cloudSync ->
+            combine(
+                cloudAuthState,
+                cloudSyncCoordinator?.syncState ?: fallbackSyncStateFlow,
+            ) { authState, engineSyncState ->
+                authState.copy(
+                    syncState = if (authState.isSignedIn) engineSyncState else SyncState.SignedOut,
+                )
+            },
+            modelsRefreshState,
+        ) { cloudSync, refreshState -> cloudSync to refreshState },
+    ) { settings, healthPermissions, vaultStatus, gitHubVaultStatus, (cloudSync, refreshState) ->
         SettingsUiState(
             settings = settings,
             healthPermissions = healthPermissions,
             apiKeyVaultStatus = vaultStatus,
             gitHubTokenVaultStatus = gitHubVaultStatus,
             cloudSync = cloudSync,
+            availableModels = buildAvailableModelsUiState(settings = settings, refreshState = refreshState),
         )
     }.stateIn(
         scope = viewModelScope,
@@ -210,6 +249,66 @@ class SettingsViewModel(
     fun selectCoachModel(model: GeminiCoachModel) {
         viewModelScope.launch {
             settingsRepository.updateCoachModel(model)
+        }
+    }
+
+    /**
+     * Persists [modelId] (`"auto"` or any backend Gemini slug) as the active Cloud Gemini model.
+     *
+     * @param modelId Selected model identifier from the dynamic dropdown.
+     */
+    fun selectCoachModelId(modelId: String) {
+        viewModelScope.launch {
+            settingsRepository.updateSelectedCoachModelId(modelId)
+        }
+    }
+
+    /**
+     * Fetches live `generateContent`-capable Gemini models from `/v1beta/models` using the
+     * active on-device API key and caches them locally in DataStore, degrading gracefully
+     * when offline or unconfigured.
+     */
+    fun refreshAvailableModels() {
+        if (modelsRefreshState.value.isRefreshing) return
+        val client = geminiCoachClient
+        if (client == null || apiKeyVault == null) {
+            modelsRefreshState.value = ModelsRefreshState(
+                isRefreshing = false,
+                statusMessage = NO_KEY_REFRESH_MESSAGE,
+            )
+            return
+        }
+        modelsRefreshState.value = ModelsRefreshState(isRefreshing = true, statusMessage = null)
+        viewModelScope.launch {
+            val apiKey = runCatching {
+                withContext(ioDispatcher) { apiKeyVault.resolveActiveApiKey().orEmpty() }
+            }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                ""
+            }
+            if (apiKey.isBlank()) {
+                modelsRefreshState.value = ModelsRefreshState(
+                    isRefreshing = false,
+                    statusMessage = NO_KEY_REFRESH_MESSAGE,
+                )
+                return@launch
+            }
+            when (val result = client.fetchAvailableModels(apiKey)) {
+                is GeminiModelsResult.Success -> {
+                    val discoveredModels = result.models.filterNot { it.isAuto }
+                    settingsRepository.updateCachedCoachModels(discoveredModels)
+                    modelsRefreshState.value = ModelsRefreshState(
+                        isRefreshing = false,
+                        statusMessage = "Loaded ${discoveredModels.size} Gemini models",
+                    )
+                }
+                is GeminiModelsResult.Fallback -> {
+                    modelsRefreshState.value = ModelsRefreshState(
+                        isRefreshing = false,
+                        statusMessage = result.reason,
+                    )
+                }
+            }
         }
     }
 
@@ -419,6 +518,37 @@ class SettingsViewModel(
      * Factory builder for constructing [SettingsViewModel] without reflection or DI frameworks.
      */
     companion object {
+        private const val NO_KEY_REFRESH_MESSAGE: String =
+            "Add a Gemini API key to load live models (showing defaults)."
+
+        private fun buildAvailableModelsUiState(
+            settings: UserSettings,
+            refreshState: ModelsRefreshState,
+        ): AvailableModelsUiState {
+            val baseOptions = if (settings.cachedCoachModels.isNotEmpty()) {
+                listOf(GeminiModelOption.AUTO) + settings.cachedCoachModels
+            } else {
+                GeminiModelOption.DEFAULT_FALLBACK_OPTIONS
+            }
+            val selectedId = settings.selectedCoachModelId.ifBlank { GeminiModelOption.AUTO_MODEL_ID }
+            val resolvedOptions = if (baseOptions.any { it.modelId.equals(selectedId, ignoreCase = true) }) {
+                baseOptions
+            } else {
+                baseOptions + GeminiModelOption(
+                    modelId = selectedId,
+                    displayLabel = selectedId,
+                    description = "Selected model",
+                    isAuto = false,
+                )
+            }
+            return AvailableModelsUiState(
+                options = resolvedOptions.distinctBy { it.modelId },
+                selectedModelId = selectedId,
+                isRefreshing = refreshState.isRefreshing,
+                statusMessage = refreshState.statusMessage,
+            )
+        }
+
         private fun buildInitialCloudSyncState(gateway: CloudAuthGateway?): CloudSyncUiState {
             if (gateway == null || !gateway.isAvailable) {
                 return CloudSyncUiState(

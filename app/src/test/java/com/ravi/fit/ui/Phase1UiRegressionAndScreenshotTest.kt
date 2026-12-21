@@ -102,7 +102,9 @@ class Phase1UiRegressionAndScreenshotTest {
         saveScreenInspection("07_strength_dark")
 
         composeRule.onNodeWithTag("nav_settings").performClick()
-        composeRule.onNodeWithText("Health Connect (7/7 Granted)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_row_health_connect").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Health Connect").assertIsDisplayed()
+        composeRule.onNodeWithText("7/7 ✓").assertIsDisplayed()
         saveScreenInspection("08_settings_dark_granted")
     }
 

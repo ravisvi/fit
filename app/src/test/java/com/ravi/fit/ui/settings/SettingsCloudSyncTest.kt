@@ -1,6 +1,7 @@
 package com.ravi.fit.ui.settings
 
 import android.content.Context
+import android.content.ContextWrapper
 import androidx.test.core.app.ApplicationProvider
 import com.ravi.fit.data.health.HealthConnectManager
 import com.ravi.fit.data.sync.CLOUD_SYNC_UNAVAILABLE_MESSAGE
@@ -60,7 +61,11 @@ class SettingsCloudSyncTest {
         assertEquals(0, gateway.signInCalls)
         assertTrue(coordinator.syncUserIds.isEmpty())
         assertEquals(CLOUD_SYNC_UNAVAILABLE_MESSAGE, viewModel.uiState.value.cloudSync.statusMessage)
-        assertNull(resolveDefaultWebClientId(context))
+        val unconfiguredContext = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context? = null
+            override fun getPackageName(): String = "com.ravi.simplyfit.unconfigured"
+        }
+        assertNull(resolveDefaultWebClientId(unconfiguredContext))
     }
 
     @Test

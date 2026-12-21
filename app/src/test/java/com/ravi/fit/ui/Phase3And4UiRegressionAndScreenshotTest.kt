@@ -556,8 +556,9 @@ class Phase3And4UiRegressionAndScreenshotTest {
     }
 
     /**
-     * Navigates to `Settings`, saves an in-memory encrypted key, switches models
-     * `GEMINI_2_5_FLASH` -> `GEMINI_2_5_PRO`, and captures `04_phase4_settings_ai_coach_vault_dark.png`.
+     * Navigates to `Settings`, opens the AI Coach drill-down sheet, saves an in-memory encrypted
+     * key, switches models via the dynamic dropdown (`gemini-3-flash-preview` -> `gemini-4-hydrogen`),
+     * captures `04_phase4_settings_ai_coach_vault_dark.png`, and closes the sheet.
      *
      * @param fixture Active [Phase3And4UiFixture] exposing [SettingsViewModel] and [InMemoryApiKeyVault].
      */
@@ -566,17 +567,25 @@ class Phase3And4UiRegressionAndScreenshotTest {
         composeRule.onNodeWithTag("nav_settings").performClick()
         composeRule.onNodeWithTag("nav_settings").assertIsSelected()
 
+        composeRule.onNodeWithTag("settings_row_ai_coach").performScrollTo().performClick()
+        composeRule.onNodeWithTag("ai_coach_sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("gemini_api_key_input").performScrollTo().performTextInput(FAKE_VAULT_API_KEY)
         composeRule.onNodeWithTag("save_gemini_key_button").performScrollTo().performClick()
         composeRule.onNodeWithTag("ai_key_status_label")
             .performScrollTo()
             .assertTextContains(EXPECTED_MASKED_KEY_TAIL, substring = true)
 
-        composeRule.onNodeWithTag("coach_model_GEMINI_2_5_FLASH").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_model_dropdown_trigger").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_model_option_${GeminiCoachModel.GEMINI_2_5_FLASH.modelId}").performClick()
         assertEquals(GeminiCoachModel.GEMINI_2_5_FLASH, fixture.settingsViewModel.uiState.value.settings.coachModel)
-        composeRule.onNodeWithTag("coach_model_GEMINI_2_5_PRO").performScrollTo().performClick()
+
+        composeRule.onNodeWithTag("coach_model_dropdown_trigger").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_model_option_${GeminiCoachModel.GEMINI_2_5_PRO.modelId}").performClick()
         assertEquals(GeminiCoachModel.GEMINI_2_5_PRO, fixture.settingsViewModel.uiState.value.settings.coachModel)
-        composeRule.onNodeWithTag("ai_coach_settings_card").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("settings_sheet_close_button").performClick()
+        composeRule.onNodeWithTag("ai_coach_sheet").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_row_ai_coach").performScrollTo().assertIsDisplayed()
         capturePixelScreenshot(SHOT_04_SETTINGS_VAULT_DARK)
     }
 

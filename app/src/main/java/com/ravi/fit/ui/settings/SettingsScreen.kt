@@ -1,7 +1,10 @@
 package com.ravi.fit.ui.settings
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,28 +12,33 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,9 +46,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.ravi.fit.R
 import com.ravi.fit.data.health.HealthConnectAvailability
 import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.health.HealthPermissionState
@@ -48,22 +63,36 @@ import com.ravi.fit.data.settings.GymExperienceMode
 import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.settings.recoveryCeilingBpm
+import com.ravi.fit.data.sync.SyncState
 import com.ravi.fit.domain.coach.ApiKeySource
 import com.ravi.fit.domain.coach.ApiKeyVaultStatus
 import com.ravi.fit.domain.coach.GeminiCoachModel
 import com.ravi.fit.ui.theme.FitTheme
+import com.ravi.fit.ui.theme.FitThemeTokens
 
 /** Horizontal padding around the scrollable settings list. */
 private val ScreenPadding = 16.dp
 
-/** Vertical gap between modular settings cards. */
-private val CardListSpacing = 12.dp
+/** Vertical gap between grouped settings sections. */
+private val SectionListSpacing = 16.dp
 
-/** Internal padding inside each settings card. */
-private val CardContentPadding = 14.dp
+/** Internal padding inside each grouped settings block. */
+private val BlockContentPadding = 16.dp
 
-/** Vertical spacing between elements inside a card. */
-private val CardInnerSpacing = 10.dp
+/** Vertical spacing between elements inside a grouped block. */
+private val BlockInnerSpacing = 10.dp
+
+/** Vertical padding inside 1-line status rows in Connections & Setup. */
+private val StatusRowVerticalPadding = 12.dp
+
+/** Horizontal padding inside 1-line status rows in Connections & Setup. */
+private val StatusRowHorizontalPadding = 16.dp
+
+/** Bottom padding below each section header title. */
+private val SectionTitleBottomPadding = 6.dp
+
+/** Horizontal inset for section header titles. */
+private val SectionTitleHorizontalPadding = 4.dp
 
 /** Compact vertical spacing between paired labels and captions. */
 private val CompactTextSpacing = 4.dp
@@ -77,8 +106,23 @@ private val StepperHorizontalPadding = 14.dp
 /** Vertical padding inside compact stepper buttons. */
 private val StepperVerticalPadding = 8.dp
 
-/** Minimum accessible touch target height for collapsible toggles and primary buttons. */
+/** Hairline border stroke width for grouped containers. */
+private val HairlineStrokeWidth = 1.dp
+
+/** Corner radius for grouped hairline containers. */
+private val HairlineCornerRadius = 16.dp
+
+/** Minimum accessible touch target height for rows, toggles, and buttons. */
 private val TouchTargetMinHeight = 48.dp
+
+/** Minimum row height for 1-line Connections & Setup rows. */
+private val ConnectionRowMinHeight = 56.dp
+
+/** Horizontal padding inside modal drill-down bottom sheets. */
+private val SheetHorizontalPadding = 20.dp
+
+/** Vertical padding inside modal drill-down bottom sheets. */
+private val SheetVerticalPadding = 16.dp
 
 /** Single-BPM increment/decrement delta for Zone 2 stepper buttons. */
 private const val SINGLE_BPM_STEP = 1
@@ -89,6 +133,9 @@ private const val SINGLE_SESSION_STEP = 1
 /** Full weight share for flexible text columns inside horizontal rows. */
 private const val FLEX_TEXT_WEIGHT = 1f
 
+/** Single-line text constraint for compact status indicators. */
+private const val SINGLE_LINE = 1
+
 /** Pixel phone viewport width in dp used by Compose Previews. */
 private const val PREVIEW_WIDTH_DP = 411
 
@@ -96,17 +143,30 @@ private const val PREVIEW_WIDTH_DP = 411
 private const val PREVIEW_HEIGHT_DP = 891
 
 /**
- * Scrollable Phase 1 Settings screen exposing Zone 2 heart-rate controls, running stage selection,
- * weekly adherence target, Health Connect status, and the Fitbit + NRC setup checklist.
+ * Identifies which drill-down modal sheet is currently open from `Connections & Setup`.
+ */
+private enum class SettingsConnectionSheet {
+    HEALTH_CONNECT,
+    CLOUD_SYNC,
+    AI_COACH,
+    GITHUB_FEEDBACK,
+    WATCH_SETUP,
+}
+
+/**
+ * Scrollable Settings screen organizing training preferences, gym & timer rules, and external
+ * connections into 3 crisp hairline-grouped sections (`Training Targets`, `Gym & Timers`,
+ * `Connections & Setup`) with modal drill-down sheets for AI Coach, Cloud Sync, Health Connect,
+ * GitHub Feedback PAT, and Watch + NRC setup.
  *
- * @param uiState Current [SettingsUiState] snapshot rendered by the cards.
+ * @param uiState Current [SettingsUiState] snapshot rendered across the grouped sections.
  * @param onAdjustFloorBpm Callback invoked with a signed BPM delta to adjust the Zone 2 floor.
  * @param onAdjustCeilingBpm Callback invoked with a signed BPM delta to adjust the Zone 2 ceiling.
  * @param onResetZoneToDefault Callback invoked to reset Zone 2 bounds to `126–144 BPM`.
  * @param onSelectRunningStage Callback invoked when the user switches [RunningStage].
  * @param onAdjustWeeklyGoal Callback invoked with a signed session delta for the weekly goal.
  * @param onHealthConnectAction Callback invoked to request permissions or open Health Connect.
- * @param onSelectCoachModel Callback invoked when switching the Cloud Gemini model preset.
+ * @param onSelectCoachModel Callback invoked when switching the legacy [GeminiCoachModel] preset.
  * @param onSaveGeminiApiKey Callback invoked to encrypt and store a Gemini API key on device.
  * @param onClearGeminiApiKey Callback invoked to delete a stored on-device Gemini API key.
  * @param onSaveAthleteProfile Callback invoked to persist personal athlete profile context.
@@ -118,8 +178,11 @@ private const val PREVIEW_HEIGHT_DP = 891
  * @param onSignInWithGoogle Callback invoked to launch Google Sign-In for optional Cloud Sync.
  * @param onSyncCloudNow Callback invoked to trigger an immediate bidirectional Cloud Sync pass.
  * @param onSignOutFromCloud Callback invoked to sign out of Firebase without wiping local Room data.
+ * @param onSelectCoachModelId Callback invoked when choosing a dynamic Gemini model ID (`"auto"` or slug).
+ * @param onRefreshAvailableModels Callback invoked to fetch live Gemini models via `GET /v1beta/models`.
  * @param modifier Optional [Modifier] applied to the scrollable root container.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     uiState: SettingsUiState,
@@ -141,8 +204,12 @@ fun SettingsScreen(
     onSignInWithGoogle: () -> Unit = {},
     onSyncCloudNow: () -> Unit = {},
     onSignOutFromCloud: () -> Unit = {},
+    onSelectCoachModelId: (String) -> Unit = {},
+    onRefreshAvailableModels: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var activeSheet by rememberSaveable { mutableStateOf<SettingsConnectionSheet?>(null) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -150,10 +217,10 @@ fun SettingsScreen(
             .imePadding()
             .padding(ScreenPadding)
             .testTag("settings_scroll_column"),
-        verticalArrangement = Arrangement.spacedBy(CardListSpacing),
+        verticalArrangement = Arrangement.spacedBy(SectionListSpacing),
     ) {
-        SettingsScreenHeader()
-        TrainingParametersSection(
+        SettingsScreenHeader(onOpenFeedback = onOpenFeedback)
+        TrainingTargetsGroup(
             settings = uiState.settings,
             onAdjustFloorBpm = onAdjustFloorBpm,
             onAdjustCeilingBpm = onAdjustCeilingBpm,
@@ -161,52 +228,195 @@ fun SettingsScreen(
             onSelectRunningStage = onSelectRunningStage,
             onAdjustWeeklyGoal = onAdjustWeeklyGoal,
         )
-        HealthConnectSettingsCard(uiState.healthPermissions, onHealthConnectAction)
-        TimerAlertsSettingsCard(
+        GymAndTimersGroup(
+            activeMode = uiState.settings.gymExperienceMode,
             fiveSecondAudioCueEnabled = uiState.settings.timerFiveSecondAudioCueEnabled,
+            onSelectGymExperienceMode = onSelectGymExperienceMode,
             onToggleFiveSecondAudioCue = onSetTimerFiveSecondAudioCueEnabled,
         )
-        AiCoachSettingsCard(
-            vaultStatus = uiState.apiKeyVaultStatus,
-            activeModel = uiState.settings.coachModel,
-            athleteProfileSummary = uiState.settings.athleteProfileSummary,
-            onSelectCoachModel = onSelectCoachModel,
-            onSaveApiKey = onSaveGeminiApiKey,
-            onClearApiKey = onClearGeminiApiKey,
-            onSaveAthleteProfile = onSaveAthleteProfile,
-        )
-        GymExperienceModeSettingsCard(
-            activeMode = uiState.settings.gymExperienceMode,
-            onSelectGymExperienceMode = onSelectGymExperienceMode,
-        )
-        FitbitNrcChecklistCard()
-        CloudSyncSettingsCard(
-            cloudSync = uiState.cloudSync,
-            onSignInWithGoogle = onSignInWithGoogle,
-            onSyncNow = onSyncCloudNow,
-            onSignOut = onSignOutFromCloud,
-        )
-        GitHubFeedbackSettingsCard(
-            vaultStatus = uiState.gitHubTokenVaultStatus,
-            onSaveToken = onSaveGitHubFeedbackToken,
-            onClearToken = onClearGitHubFeedbackToken,
+        ConnectionsAndSetupGroup(
+            uiState = uiState,
+            onOpenSheet = { sheet -> activeSheet = sheet },
             onOpenFeedback = onOpenFeedback,
         )
+    }
+
+    activeSheet?.let { destination ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { activeSheet = null },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.testTag(resolveSheetTestTag(destination)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = SheetHorizontalPadding, vertical = SheetVerticalPadding),
+                verticalArrangement = Arrangement.spacedBy(BlockInnerSpacing),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    IconButton(
+                        onClick = { activeSheet = null },
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = TouchTargetMinHeight, minHeight = TouchTargetMinHeight)
+                            .testTag("settings_sheet_close_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close sheet",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                when (destination) {
+                    SettingsConnectionSheet.HEALTH_CONNECT -> HealthConnectSheetContent(
+                        healthPermissions = uiState.healthPermissions,
+                        onHealthConnectAction = onHealthConnectAction,
+                    )
+                    SettingsConnectionSheet.CLOUD_SYNC -> CloudSyncSheetContent(
+                        cloudSync = uiState.cloudSync,
+                        onSignInWithGoogle = onSignInWithGoogle,
+                        onSyncNow = onSyncCloudNow,
+                        onSignOut = onSignOutFromCloud,
+                    )
+                    SettingsConnectionSheet.AI_COACH -> AiCoachSettingsSheetContent(
+                        vaultStatus = uiState.apiKeyVaultStatus,
+                        cloudSync = uiState.cloudSync,
+                        availableModels = uiState.availableModels,
+                        athleteProfileSummary = uiState.settings.athleteProfileSummary,
+                        onSelectCoachModel = onSelectCoachModel,
+                        onSelectCoachModelId = onSelectCoachModelId,
+                        onRefreshAvailableModels = onRefreshAvailableModels,
+                        onSaveApiKey = onSaveGeminiApiKey,
+                        onClearApiKey = onClearGeminiApiKey,
+                        onSaveAthleteProfile = onSaveAthleteProfile,
+                    )
+                    SettingsConnectionSheet.GITHUB_FEEDBACK -> GitHubFeedbackSheetContent(
+                        vaultStatus = uiState.gitHubTokenVaultStatus,
+                        onSaveToken = onSaveGitHubFeedbackToken,
+                        onClearToken = onClearGitHubFeedbackToken,
+                        onOpenFeedback = {
+                            activeSheet = null
+                            onOpenFeedback()
+                        },
+                    )
+                    SettingsConnectionSheet.WATCH_SETUP -> WatchSetupSheetContent()
+                }
+            }
+        }
     }
 }
 
 /**
- * Renders the three core training preference cards (Zone 2 BPM, Running Stage, and Weekly Goal).
+ * Resolves the deterministic Compose UI test tag for each drill-down [SettingsConnectionSheet].
  *
- * @param settings Current [UserSettings] snapshot.
- * @param onAdjustFloorBpm Callback invoked to adjust Zone 2 floor BPM.
- * @param onAdjustCeilingBpm Callback invoked to adjust Zone 2 ceiling BPM.
- * @param onResetZoneToDefault Callback invoked to reset Zone 2 bounds to default.
- * @param onSelectRunningStage Callback invoked when switching [RunningStage].
- * @param onAdjustWeeklyGoal Callback invoked to adjust the weekly session target.
+ * @param destination Active [SettingsConnectionSheet] being displayed.
+ */
+private fun resolveSheetTestTag(destination: SettingsConnectionSheet): String = when (destination) {
+    SettingsConnectionSheet.HEALTH_CONNECT -> "health_connect_sheet"
+    SettingsConnectionSheet.CLOUD_SYNC -> "cloud_sync_sheet"
+    SettingsConnectionSheet.AI_COACH -> "ai_coach_sheet"
+    SettingsConnectionSheet.GITHUB_FEEDBACK -> "github_feedback_sheet"
+    SettingsConnectionSheet.WATCH_SETUP -> "watch_setup_sheet"
+}
+
+/**
+ * Reusable hairline-bordered section container grouping related settings rows with `1dp`
+ * `outlineVariant` borders and calm recessed surface fill.
+ *
+ * @param title Section title rendered cleanly above the hairline box.
+ * @param testTag Deterministic UI test tag attached to the container.
+ * @param content Child rows separated by hairline dividers.
  */
 @Composable
-private fun TrainingParametersSection(
+private fun SettingsHairlineGroup(
+    title: String,
+    testTag: String,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(
+                start = SectionTitleHorizontalPadding,
+                bottom = SectionTitleBottomPadding,
+            ),
+        )
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(testTag),
+            shape = RoundedCornerShape(HairlineCornerRadius),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(HairlineStrokeWidth, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                content = content,
+            )
+        }
+    }
+}
+
+/**
+ * Top title, subtitle, and muted top-right feedback trigger (`global_feedback_trigger`).
+ *
+ * @param onOpenFeedback Callback opening the global in-app Feedback & Bug Reporter sheet.
+ */
+@Composable
+private fun SettingsScreenHeader(
+    onOpenFeedback: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+    ) {
+        Column(
+            modifier = Modifier.weight(FLEX_TEXT_WEIGHT),
+            verticalArrangement = Arrangement.spacedBy(CompactTextSpacing),
+        ) {
+            Text(
+                text = "Training & Sync Settings",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = "Zone 2, gym timers & connected services.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        IconButton(
+            onClick = onOpenFeedback,
+            modifier = Modifier
+                .defaultMinSize(minWidth = TouchTargetMinHeight, minHeight = TouchTargetMinHeight)
+                .testTag("global_feedback_trigger"),
+        ) {
+            Icon(
+                painter = painterResource(id = R.drawable.ic_sf_feedback),
+                contentDescription = "Send feedback or report bug",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * Section 1 (`Training Targets`): Zone 2 BPM bounds, Aerobic Running Stage, and Weekly Hybrid Goal
+ * combined inside a single hairline-grouped container.
+ */
+@Composable
+private fun TrainingTargetsGroup(
     settings: UserSettings,
     onAdjustFloorBpm: (Int) -> Unit,
     onAdjustCeilingBpm: (Int) -> Unit,
@@ -214,38 +424,270 @@ private fun TrainingParametersSection(
     onSelectRunningStage: (RunningStage) -> Unit,
     onAdjustWeeklyGoal: (Int) -> Unit,
 ) {
-    ZoneBandSettingsCard(settings, onAdjustFloorBpm, onAdjustCeilingBpm, onResetZoneToDefault)
-    RunningStageSettingsCard(settings.runningStage, onSelectRunningStage)
-    WeeklyGoalSettingsCard(settings.weeklyGoalSessions, onAdjustWeeklyGoal)
-}
-
-/**
- * Top title and subtitle introducing the training and sync configuration screen.
- */
-@Composable
-private fun SettingsScreenHeader() {
-    Column(verticalArrangement = Arrangement.spacedBy(CompactTextSpacing)) {
-        Text(
-            text = "Training & Sync Settings",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
+    SettingsHairlineGroup(
+        title = "Training Targets",
+        testTag = "settings_group_training_targets",
+    ) {
+        ZoneBandBlock(
+            settings = settings,
+            onAdjustFloorBpm = onAdjustFloorBpm,
+            onAdjustCeilingBpm = onAdjustCeilingBpm,
+            onResetZoneToDefault = onResetZoneToDefault,
         )
-        Text(
-            text = "Zone 2, running stage & Watch sync.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        RunningStageBlock(
+            activeStage = settings.runningStage,
+            onSelectRunningStage = onSelectRunningStage,
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        WeeklyGoalBlock(
+            weeklyGoalSessions = settings.weeklyGoalSessions,
+            onAdjustWeeklyGoal = onAdjustWeeklyGoal,
         )
     }
 }
 
 /**
- * Card configuring the user's Zone 2 lower and upper BPM thresholds and default reset action.
+ * Section 2 (`Gym & Timers`): Strength Swap Experience and Rest & Circuit Timer Alerts combined
+ * inside a single hairline-grouped container.
+ */
+@Composable
+private fun GymAndTimersGroup(
+    activeMode: GymExperienceMode,
+    fiveSecondAudioCueEnabled: Boolean,
+    onSelectGymExperienceMode: (GymExperienceMode) -> Unit,
+    onToggleFiveSecondAudioCue: (Boolean) -> Unit,
+) {
+    SettingsHairlineGroup(
+        title = "Gym & Timers",
+        testTag = "settings_group_gym_timers",
+    ) {
+        GymExperienceModeBlock(
+            activeMode = activeMode,
+            onSelectGymExperienceMode = onSelectGymExperienceMode,
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        TimerAlertsBlock(
+            fiveSecondAudioCueEnabled = fiveSecondAudioCueEnabled,
+            onToggleFiveSecondAudioCue = onToggleFiveSecondAudioCue,
+        )
+    }
+}
+
+/**
+ * Section 3 (`Connections & Setup`): 1-line status rows for Health Connect, Cloud Sync,
+ * Gemini AI Coach, GitHub Feedback, Send Feedback / Report Bug, and Pixel Watch 3 + NRC Setup.
+ */
+@Composable
+private fun ConnectionsAndSetupGroup(
+    uiState: SettingsUiState,
+    onOpenSheet: (SettingsConnectionSheet) -> Unit,
+    onOpenFeedback: () -> Unit,
+) {
+    val semantics = FitThemeTokens.semanticColors
+    val hc = uiState.healthPermissions
+    val hcStatusText = if (hc.allPermissionsGranted) {
+        "${hc.grantedPermissions.size}/${hc.requiredPermissions.size} ✓"
+    } else {
+        "${hc.grantedPermissions.size}/${hc.requiredPermissions.size} · Setup"
+    }
+    val hcStatusColor = if (hc.allPermissionsGranted) semantics.zoneAccent else semantics.cautionAccent
+
+    val cloudStatusText = when {
+        !uiState.cloudSync.isAvailable -> "Local-Only"
+        uiState.cloudSync.isSignedIn -> when (uiState.cloudSync.syncState) {
+            is SyncState.Syncing -> "Syncing…"
+            is SyncState.Error -> "Sync Error"
+            else -> "Signed in ✓"
+        }
+        else -> "Sign in"
+    }
+    val cloudStatusColor = when {
+        !uiState.cloudSync.isAvailable -> MaterialTheme.colorScheme.onSurfaceVariant
+        uiState.cloudSync.isSignedIn && uiState.cloudSync.syncState is SyncState.Error -> semantics.alertAccent
+        uiState.cloudSync.isSignedIn -> semantics.zoneAccent
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    val modelLabel = uiState.settings.resolveSelectedModelDisplayLabel()
+    val aiStatusText = if (uiState.apiKeyVaultStatus.isConfigured) {
+        "$modelLabel ✓"
+    } else {
+        "Setup"
+    }
+    val aiStatusColor = if (uiState.apiKeyVaultStatus.isConfigured) {
+        semantics.zoneAccent
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+
+    val githubStatusText = if (uiState.gitHubTokenVaultStatus.isConfigured) "Saved ✓" else "Optional"
+    val githubStatusColor = if (uiState.gitHubTokenVaultStatus.isConfigured) {
+        semantics.zoneAccent
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    SettingsHairlineGroup(
+        title = "Connections & Setup",
+        testTag = "settings_group_connections_setup",
+    ) {
+        SettingsConnectionStatusRow(
+            title = "Health Connect",
+            statusText = hcStatusText,
+            statusColor = hcStatusColor,
+            testTag = "settings_row_health_connect",
+            onClick = { onOpenSheet(SettingsConnectionSheet.HEALTH_CONNECT) },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SettingsConnectionStatusRow(
+            title = "Cloud Sync",
+            statusText = cloudStatusText,
+            statusColor = cloudStatusColor,
+            testTag = "settings_row_cloud_sync",
+            onClick = { onOpenSheet(SettingsConnectionSheet.CLOUD_SYNC) },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SettingsConnectionStatusRow(
+            title = "Gemini AI Coach",
+            statusText = aiStatusText,
+            statusColor = aiStatusColor,
+            testTag = "settings_row_ai_coach",
+            onClick = { onOpenSheet(SettingsConnectionSheet.AI_COACH) },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SettingsConnectionStatusRow(
+            title = "GitHub Feedback",
+            statusText = githubStatusText,
+            statusColor = githubStatusColor,
+            testTag = "settings_row_github_feedback",
+            onClick = { onOpenSheet(SettingsConnectionSheet.GITHUB_FEEDBACK) },
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SettingsConnectionStatusRow(
+            title = "Send Feedback / Report Bug",
+            statusText = "",
+            statusColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            testTag = "settings_row_send_feedback",
+            onClick = onOpenFeedback,
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SettingsConnectionStatusRow(
+            title = "Pixel Watch 3 + NRC Setup",
+            statusText = "Guide",
+            statusColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            testTag = "settings_row_watch_setup",
+            onClick = { onOpenSheet(SettingsConnectionSheet.WATCH_SETUP) },
+        )
+    }
+}
+
+/**
+ * Single crisp 1-line interactive row inside `Connections & Setup` showing a title, concise
+ * status badge/label, and trailing chevron.
+ *
+ * @param title Row title.
+ * @param statusText Short 1-line status text (e.g. `"7/7 ✓"`, `"Signed in ✓"`).
+ * @param statusColor Semantic foreground color for [statusText].
+ * @param testTag Compose UI test tag assigned to the row.
+ * @param onClick Callback invoked when the row is tapped.
+ */
+@Composable
+private fun SettingsConnectionStatusRow(
+    title: String,
+    statusText: String,
+    statusColor: Color,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = ConnectionRowMinHeight)
+            .clickable(onClick = onClick)
+            .padding(
+                horizontal = StatusRowHorizontalPadding,
+                vertical = StatusRowVerticalPadding,
+            )
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(FLEX_TEXT_WEIGHT),
+        )
+        if (statusText.isNotEmpty()) {
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelLarge,
+                color = statusColor,
+                maxLines = SINGLE_LINE,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * Zone 2 lower and upper BPM threshold block inside `Training Targets`.
  *
  * @param settings Current [UserSettings] holding Zone 2 floor and ceiling BPM bounds.
  * @param onAdjustFloorBpm Callback invoked with a signed BPM step for the floor threshold.
  * @param onAdjustCeilingBpm Callback invoked with a signed BPM step for the ceiling threshold.
  * @param onResetZoneToDefault Callback invoked to restore `126–144 BPM` defaults.
- * @param modifier Optional [Modifier] applied to the card container.
+ */
+@Composable
+private fun ZoneBandBlock(
+    settings: UserSettings,
+    onAdjustFloorBpm: (Int) -> Unit,
+    onAdjustCeilingBpm: (Int) -> Unit,
+    onResetZoneToDefault: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(BlockContentPadding),
+        verticalArrangement = Arrangement.spacedBy(BlockInnerSpacing),
+    ) {
+        ZoneBandCardHeader(settings = settings)
+        BpmControlRow(
+            label = "Zone 2 Floor",
+            bpmValue = settings.zone2FloorBpm,
+            canDecrement = settings.zone2FloorBpm > UserSettings.MIN_BPM,
+            canIncrement = settings.zone2FloorBpm < settings.zone2CeilingBpm - UserSettings.MIN_ZONE_GAP_BPM,
+            minusTestTag = "floor_minus",
+            plusTestTag = "floor_plus",
+            onDecrement = { onAdjustFloorBpm(-SINGLE_BPM_STEP) },
+            onIncrement = { onAdjustFloorBpm(SINGLE_BPM_STEP) },
+        )
+        BpmControlRow(
+            label = "Zone 2 Ceiling",
+            bpmValue = settings.zone2CeilingBpm,
+            canDecrement = settings.zone2CeilingBpm > settings.zone2FloorBpm + UserSettings.MIN_ZONE_GAP_BPM,
+            canIncrement = settings.zone2CeilingBpm < UserSettings.MAX_BPM,
+            minusTestTag = "ceiling_minus",
+            plusTestTag = "ceiling_plus",
+            onDecrement = { onAdjustCeilingBpm(-SINGLE_BPM_STEP) },
+            onIncrement = { onAdjustCeilingBpm(SINGLE_BPM_STEP) },
+        )
+        ZoneResetButton(onResetZoneToDefault = onResetZoneToDefault)
+    }
+}
+
+/**
+ * Hairline standalone wrapper preserved for callers referencing [ZoneBandSettingsCard].
+ *
+ * @param settings Current [UserSettings] holding Zone 2 floor and ceiling BPM bounds.
+ * @param onAdjustFloorBpm Callback invoked with a signed BPM step for the floor threshold.
+ * @param onAdjustCeilingBpm Callback invoked with a signed BPM step for the ceiling threshold.
+ * @param onResetZoneToDefault Callback invoked to restore `126–144 BPM` defaults.
+ * @param modifier Optional [Modifier] applied to the container.
  */
 @Composable
 fun ZoneBandSettingsCard(
@@ -255,42 +697,18 @@ fun ZoneBandSettingsCard(
     onResetZoneToDefault: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Card(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = RoundedCornerShape(HairlineCornerRadius),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(HairlineStrokeWidth, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(
-            modifier = Modifier.padding(CardContentPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
-        ) {
-            ZoneBandCardHeader(settings = settings)
-            BpmControlRow(
-                label = "Zone 2 Floor",
-                bpmValue = settings.zone2FloorBpm,
-                canDecrement = settings.zone2FloorBpm > UserSettings.MIN_BPM,
-                canIncrement = settings.zone2FloorBpm < settings.zone2CeilingBpm - UserSettings.MIN_ZONE_GAP_BPM,
-                minusTestTag = "floor_minus",
-                plusTestTag = "floor_plus",
-                onDecrement = { onAdjustFloorBpm(-SINGLE_BPM_STEP) },
-                onIncrement = { onAdjustFloorBpm(SINGLE_BPM_STEP) },
-            )
-            BpmControlRow(
-                label = "Zone 2 Ceiling",
-                bpmValue = settings.zone2CeilingBpm,
-                canDecrement = settings.zone2CeilingBpm > settings.zone2FloorBpm + UserSettings.MIN_ZONE_GAP_BPM,
-                canIncrement = settings.zone2CeilingBpm < UserSettings.MAX_BPM,
-                minusTestTag = "ceiling_minus",
-                plusTestTag = "ceiling_plus",
-                onDecrement = { onAdjustCeilingBpm(-SINGLE_BPM_STEP) },
-                onIncrement = { onAdjustCeilingBpm(SINGLE_BPM_STEP) },
-            )
-            ZoneResetButton(onResetZoneToDefault = onResetZoneToDefault)
-        }
+        ZoneBandBlock(settings, onAdjustFloorBpm, onAdjustCeilingBpm, onResetZoneToDefault)
     }
 }
 
 /**
- * Header inside [ZoneBandSettingsCard] displaying the active BPM range and recovery ceiling hint.
+ * Header inside [ZoneBandBlock] displaying the active BPM range and recovery ceiling hint.
  *
  * @param settings Current [UserSettings] used to format active and recovery BPM ceilings.
  */
@@ -322,6 +740,7 @@ private fun ZoneResetButton(onResetZoneToDefault: () -> Unit) {
         onClick = onResetZoneToDefault,
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = TouchTargetMinHeight)
             .testTag("reset_zone_button"),
     ) {
         Icon(imageVector = Icons.Default.Refresh, contentDescription = null)
@@ -397,18 +816,58 @@ private fun StepperActionButton(
             horizontal = StepperHorizontalPadding,
             vertical = StepperVerticalPadding,
         ),
-        modifier = Modifier.testTag(testTag),
+        modifier = Modifier
+            .defaultMinSize(minWidth = TouchTargetMinHeight, minHeight = TouchTargetMinHeight)
+            .testTag(testTag),
     ) {
         Text(text = label, style = MaterialTheme.typography.labelLarge)
     }
 }
 
 /**
- * Card allowing the user to switch between Stage 1 (60-Min Base Builder) and Stage 2 (NRC Plan Mode).
+ * Aerobic Running Stage selector block inside `Training Targets`.
  *
  * @param activeStage Currently persisted [RunningStage].
  * @param onSelectRunningStage Callback invoked when a stage option button is tapped.
- * @param modifier Optional [Modifier] applied to the card container.
+ */
+@Composable
+private fun RunningStageBlock(
+    activeStage: RunningStage,
+    onSelectRunningStage: (RunningStage) -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(BlockContentPadding),
+        verticalArrangement = Arrangement.spacedBy(BlockInnerSpacing),
+    ) {
+        Text(text = "Aerobic Running Stage", style = MaterialTheme.typography.titleLarge)
+        Text(
+            text = "Build to 60m continuous Zone 2 (< 5% drift), or switch to NRC 80/20 mode.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        StageSelectionButton(
+            title = "1. Base Builder (→ 60m Z2)",
+            selected = activeStage == RunningStage.BASE_BUILDER_60M,
+            testTag = "stage_base_button",
+            enforceMinVisualHeight = true,
+            onClick = { onSelectRunningStage(RunningStage.BASE_BUILDER_60M) },
+        )
+        StageSelectionButton(
+            title = "2. NRC Plan (80/20 Run Log)",
+            selected = activeStage == RunningStage.NRC_PLAN_LOG,
+            testTag = "stage_nrc_button",
+            enforceMinVisualHeight = true,
+            onClick = { onSelectRunningStage(RunningStage.NRC_PLAN_LOG) },
+        )
+    }
+}
+
+/**
+ * Hairline standalone wrapper preserved for callers referencing [RunningStageSettingsCard].
+ *
+ * @param activeStage Currently persisted [RunningStage].
+ * @param onSelectRunningStage Callback invoked when a stage option button is tapped.
+ * @param modifier Optional [Modifier] applied to the container.
  */
 @Composable
 fun RunningStageSettingsCard(
@@ -416,44 +875,24 @@ fun RunningStageSettingsCard(
     onSelectRunningStage: (RunningStage) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Card(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = RoundedCornerShape(HairlineCornerRadius),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(HairlineStrokeWidth, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(
-            modifier = Modifier.padding(CardContentPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
-        ) {
-            Text(text = "Aerobic Running Stage", style = MaterialTheme.typography.titleLarge)
-            Text(
-                text = "Build to 60m continuous Zone 2 (< 5% drift), or switch to NRC 80/20 mode.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            StageSelectionButton(
-                title = "1. Base Builder (→ 60m Z2)",
-                selected = activeStage == RunningStage.BASE_BUILDER_60M,
-                testTag = "stage_base_button",
-                onClick = { onSelectRunningStage(RunningStage.BASE_BUILDER_60M) },
-            )
-            StageSelectionButton(
-                title = "2. NRC Plan (80/20 Run Log)",
-                selected = activeStage == RunningStage.NRC_PLAN_LOG,
-                testTag = "stage_nrc_button",
-                onClick = { onSelectRunningStage(RunningStage.NRC_PLAN_LOG) },
-            )
-        }
+        RunningStageBlock(activeStage, onSelectRunningStage)
     }
 }
 
 /**
- * Full-width selectable button representing one [RunningStage] option without horizontal clipping.
+ * Full-width selectable button representing one option without horizontal clipping.
  *
- * @param title Descriptive stage label shown inside the button.
- * @param selected Whether this stage is currently active.
+ * @param title Descriptive option label shown inside the button.
+ * @param selected Whether this option is currently active.
  * @param testTag Compose UI test tag assigned to the button.
  * @param enforceMinVisualHeight Whether to enforce `48.dp` visual minimum height on the button pill.
- * @param onClick Callback invoked when this stage option is tapped.
+ * @param onClick Callback invoked when this option is tapped.
  */
 @Composable
 private fun StageSelectionButton(
@@ -487,11 +926,34 @@ private fun StageSelectionButton(
 }
 
 /**
- * Card configuring the weekly hybrid workout goal (`3–6` combined run and strength sessions).
+ * Weekly hybrid workout target block (`3–6` combined run and strength sessions).
  *
  * @param weeklyGoalSessions Current target number of sessions per week.
  * @param onAdjustWeeklyGoal Callback invoked with a signed session step (`-1` or `+1`).
- * @param modifier Optional [Modifier] applied to the card container.
+ */
+@Composable
+private fun WeeklyGoalBlock(
+    weeklyGoalSessions: Int,
+    onAdjustWeeklyGoal: (Int) -> Unit,
+) {
+    Column(
+        modifier = Modifier.padding(BlockContentPadding),
+        verticalArrangement = Arrangement.spacedBy(BlockInnerSpacing),
+    ) {
+        Text(text = "Weekly Hybrid Target", style = MaterialTheme.typography.titleLarge)
+        WeeklyGoalControlRow(
+            weeklyGoalSessions = weeklyGoalSessions,
+            onAdjustWeeklyGoal = onAdjustWeeklyGoal,
+        )
+    }
+}
+
+/**
+ * Hairline standalone wrapper preserved for callers referencing [WeeklyGoalSettingsCard].
+ *
+ * @param weeklyGoalSessions Current target number of sessions per week.
+ * @param onAdjustWeeklyGoal Callback invoked with a signed session step (`-1` or `+1`).
+ * @param modifier Optional [Modifier] applied to the container.
  */
 @Composable
 fun WeeklyGoalSettingsCard(
@@ -499,25 +961,18 @@ fun WeeklyGoalSettingsCard(
     onAdjustWeeklyGoal: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Card(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = RoundedCornerShape(HairlineCornerRadius),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(HairlineStrokeWidth, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(
-            modifier = Modifier.padding(CardContentPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
-        ) {
-            Text(text = "Weekly Hybrid Target", style = MaterialTheme.typography.titleLarge)
-            WeeklyGoalControlRow(
-                weeklyGoalSessions = weeklyGoalSessions,
-                onAdjustWeeklyGoal = onAdjustWeeklyGoal,
-            )
-        }
+        WeeklyGoalBlock(weeklyGoalSessions, onAdjustWeeklyGoal)
     }
 }
 
 /**
- * Stepper row inside [WeeklyGoalSettingsCard] displaying the weekly session target and `−1` / `+1` buttons.
+ * Stepper row inside [WeeklyGoalBlock] displaying the weekly session target and `−1` / `+1` buttons.
  *
  * @param weeklyGoalSessions Current target number of sessions per week.
  * @param onAdjustWeeklyGoal Callback invoked with a signed session step (`-1` or `+1`).
@@ -559,109 +1014,312 @@ private fun WeeklyGoalControlRow(
 }
 
 /**
- * Card summarizing Android Health Connect availability, permission progress, and primary action.
+ * Strength Swap Experience block inside `Gym & Timers`.
  *
- * @param healthPermissions Current [HealthPermissionState] snapshot.
- * @param onHealthConnectAction Callback invoked to request permissions or launch Health Connect.
- * @param modifier Optional [Modifier] applied to the card container.
+ * @param activeMode Currently persisted [GymExperienceMode].
+ * @param onSelectGymExperienceMode Callback invoked when the user chooses a mode option.
  */
 @Composable
-fun HealthConnectSettingsCard(
-    healthPermissions: HealthPermissionState,
-    onHealthConnectAction: () -> Unit,
-    modifier: Modifier = Modifier,
+private fun GymExperienceModeBlock(
+    activeMode: GymExperienceMode,
+    onSelectGymExperienceMode: (GymExperienceMode) -> Unit,
 ) {
-    var hcDetailsExpanded by rememberSaveable(healthPermissions.allPermissionsGranted) {
-        mutableStateOf(!healthPermissions.allPermissionsGranted)
-    }
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    Column(
+        modifier = Modifier
+            .padding(BlockContentPadding)
+            .testTag("gym_experience_mode_card"),
+        verticalArrangement = Arrangement.spacedBy(BlockInnerSpacing),
     ) {
-        Column(
-            modifier = Modifier.padding(CardContentPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        Text(text = "Strength Swap Experience", style = MaterialTheme.typography.titleLarge)
+        Text(
+            text = if (activeMode == GymExperienceMode.BEGINNER) {
+                "Beginner keeps ⇄ Swap focused on same-pattern movements and safe primary-muscle equivalents."
+            } else {
+                "Advanced unlocks cross-pattern muscle substitutes, full exercise library search, and custom swaps."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        StageSelectionButton(
+            title = "Beginner (Curated Equivalents)",
+            selected = activeMode == GymExperienceMode.BEGINNER,
+            testTag = "gym_mode_beginner_button",
+            enforceMinVisualHeight = true,
+            onClick = { onSelectGymExperienceMode(GymExperienceMode.BEGINNER) },
+        )
+        StageSelectionButton(
+            title = "Advanced (Extended Swap & Custom)",
+            selected = activeMode == GymExperienceMode.ADVANCED,
+            testTag = "gym_mode_advanced_button",
+            enforceMinVisualHeight = true,
+            onClick = { onSelectGymExperienceMode(GymExperienceMode.ADVANCED) },
+        )
+    }
+}
+
+/**
+ * Rest & Circuit Timer Alerts block inside `Gym & Timers`, including the opt-in non-focus-stealing
+ * 5-second countdown audio cue switch.
+ *
+ * @param fiveSecondAudioCueEnabled Current opt-in toggle state from [UserSettings].
+ * @param onToggleFiveSecondAudioCue Callback invoked when the athlete toggles the 5-second cue.
+ */
+@Composable
+private fun TimerAlertsBlock(
+    fiveSecondAudioCueEnabled: Boolean,
+    onToggleFiveSecondAudioCue: (Boolean) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .padding(BlockContentPadding)
+            .testTag("timer_alerts_settings_card"),
+        verticalArrangement = Arrangement.spacedBy(BlockInnerSpacing),
+    ) {
+        Text(
+            text = "Rest & Circuit Timer Alerts",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = "Haptics-Only Timer • Zero Audio Focus — timers use haptics and visual alerts only so Spotify, podcasts, and NRC are never paused or ducked.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = TouchTargetMinHeight),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
         ) {
-            HealthConnectStatusHeader(
-                healthPermissions = healthPermissions,
-                hcDetailsExpanded = hcDetailsExpanded,
-                onToggleDetails = { hcDetailsExpanded = !hcDetailsExpanded },
-            )
-            if (!healthPermissions.allPermissionsGranted || hcDetailsExpanded) {
+            Column(
+                modifier = Modifier.weight(FLEX_TEXT_WEIGHT),
+                verticalArrangement = Arrangement.spacedBy(CompactTextSpacing),
+            ) {
                 Text(
-                    text = formatHealthStatusDescription(healthPermissions),
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "5-second timer audio cue (never pauses music)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Plays a brief soft chime at 5s left on rest and circuit timers without pausing or ducking Spotify, podcasts, or NRC.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Button(
-                    onClick = onHealthConnectAction,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = TouchTargetMinHeight)
-                        .testTag("hc_action_button"),
-                ) {
-                    Text(text = resolveHealthActionLabel(healthPermissions))
-                }
             }
+            Switch(
+                checked = fiveSecondAudioCueEnabled,
+                onCheckedChange = onToggleFiveSecondAudioCue,
+                modifier = Modifier
+                    .defaultMinSize(minWidth = TouchTargetMinHeight, minHeight = TouchTargetMinHeight)
+                    .testTag("timer_five_second_audio_cue_switch"),
+            )
         }
     }
 }
 
 /**
- * Header row inside [HealthConnectSettingsCard] pairing a status icon with the granted count
- * and a collapsible `"Manage"` / `"Hide"` toggle when all Health Connect permissions are active.
+ * Health Connect modal bottom sheet content displaying granted scope summary and action CTA.
  *
  * @param healthPermissions Current [HealthPermissionState] snapshot.
- * @param hcDetailsExpanded Whether the permission details and action button are expanded.
- * @param onToggleDetails Callback toggling detail visibility when all permissions are granted.
+ * @param onHealthConnectAction Callback invoked to request permissions or open Health Connect.
  */
 @Composable
-private fun HealthConnectStatusHeader(
+private fun HealthConnectSheetContent(
     healthPermissions: HealthPermissionState,
-    hcDetailsExpanded: Boolean,
-    onToggleDetails: () -> Unit,
+    onHealthConnectAction: () -> Unit,
 ) {
-    val statusIcon = if (healthPermissions.allPermissionsGranted) {
-        Icons.Default.Check
-    } else {
-        Icons.Default.Warning
-    }
+    val semantics = FitThemeTokens.semanticColors
+    val statusIcon = if (healthPermissions.allPermissionsGranted) Icons.Default.Check else Icons.Default.Warning
+    val statusTint = if (healthPermissions.allPermissionsGranted) semantics.zoneAccent else semantics.cautionAccent
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
     ) {
-        Icon(
-            imageVector = statusIcon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-        )
-        Column(
+        Icon(imageVector = statusIcon, contentDescription = null, tint = statusTint)
+        Text(
+            text = "Health Connect (${healthPermissions.grantedPermissions.size}/${healthPermissions.requiredPermissions.size} Granted)",
+            style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.weight(FLEX_TEXT_WEIGHT),
-            verticalArrangement = Arrangement.spacedBy(CompactTextSpacing),
+        )
+    }
+    Text(
+        text = formatHealthStatusDescription(healthPermissions),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Button(
+        onClick = onHealthConnectAction,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = TouchTargetMinHeight)
+            .testTag("hc_action_button"),
+    ) {
+        Text(text = resolveHealthActionLabel(healthPermissions))
+    }
+}
+
+/**
+ * GitHub Feedback PAT modal bottom sheet content featuring encrypted `AndroidKeyStore` status,
+ * Paste, Save Encrypted PAT, Clear, and direct feedback launcher.
+ *
+ * @param vaultStatus Non-sensitive [ApiKeyVaultStatus] reflecting GitHub PAT availability.
+ * @param onSaveToken Callback encrypting and persisting a pasted GitHub PAT.
+ * @param onClearToken Callback deleting any user-saved encrypted GitHub PAT.
+ * @param onOpenFeedback Callback opening the global in-app Feedback & Bug Reporter sheet.
+ */
+@Composable
+private fun GitHubFeedbackSheetContent(
+    vaultStatus: ApiKeyVaultStatus,
+    onSaveToken: (String) -> Unit,
+    onClearToken: () -> Unit,
+    onOpenFeedback: () -> Unit,
+) {
+    var tokenInput by rememberSaveable { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    val context = LocalContext.current
+    val semantics = FitThemeTokens.semanticColors
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+    ) {
+        Icon(
+            imageVector = Icons.Default.Lock,
+            contentDescription = null,
+            tint = semantics.coachAccent,
+        )
+        Text(text = "GitHub Feedback PAT", style = MaterialTheme.typography.titleLarge)
+    }
+    Text(
+        text = when (vaultStatus.source) {
+            ApiKeySource.ENCRYPTED_ON_DEVICE ->
+                "Encrypted GitHub PAT saved (${vaultStatus.maskedTail}) via AndroidKeyStore."
+            ApiKeySource.LOCAL_BUILD_CONFIG ->
+                "Using local build GitHub PAT (${vaultStatus.maskedTail})."
+            ApiKeySource.NOT_CONFIGURED ->
+                "Offline Share Bundle ready; add a fine-grained GitHub PAT to file issues directly."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (vaultStatus.isConfigured) semantics.zoneAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("github_feedback_status_label"),
+    )
+    OutlinedTextField(
+        value = tokenInput,
+        onValueChange = { tokenInput = it },
+        label = { Text(text = "Fine-grained GitHub PAT (Issues + Contents)") },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("github_feedback_token_input"),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+    ) {
+        OutlinedButton(
+            onClick = {
+                val pasted = readClipboardPlainText(context)
+                if (pasted.isNotEmpty()) {
+                    tokenInput = pasted
+                }
+            },
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("paste_github_feedback_token_button"),
         ) {
-            Text(
-                text = "Health Connect (${healthPermissions.grantedPermissions.size}/${healthPermissions.requiredPermissions.size} Granted)",
-                style = MaterialTheme.typography.titleLarge,
-            )
-            if (healthPermissions.allPermissionsGranted && !hcDetailsExpanded) {
-                Text(
-                    text = "Connected ✓",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
+            Text(text = "Paste")
         }
-        if (healthPermissions.allPermissionsGranted) {
-            TextButton(
-                onClick = onToggleDetails,
+        Button(
+            onClick = {
+                val trimmed = tokenInput.trim()
+                if (trimmed.isNotEmpty()) {
+                    focusManager.clearFocus()
+                    onSaveToken(trimmed)
+                    tokenInput = ""
+                }
+            },
+            enabled = tokenInput.isNotBlank(),
+            modifier = Modifier
+                .weight(FLEX_TEXT_WEIGHT)
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("save_github_feedback_token_button"),
+        ) {
+            Text(text = "Save Encrypted PAT")
+        }
+        if (vaultStatus.source == ApiKeySource.ENCRYPTED_ON_DEVICE) {
+            OutlinedButton(
+                onClick = onClearToken,
                 modifier = Modifier
                     .defaultMinSize(minHeight = TouchTargetMinHeight)
-                    .testTag("toggle_hc_details_button"),
+                    .testTag("clear_github_feedback_token_button"),
             ) {
-                Text(text = if (hcDetailsExpanded) "Hide" else "Manage")
+                Text(text = "Clear")
             }
         }
+    }
+    OutlinedButton(
+        onClick = onOpenFeedback,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = TouchTargetMinHeight)
+            .testTag("settings_open_feedback_button"),
+    ) {
+        Text(text = "Send Feedback / Report Bug")
+    }
+}
+
+/**
+ * Pixel Watch 3 + Nike Run Club setup checklist modal bottom sheet content.
+ */
+@Composable
+private fun WatchSetupSheetContent() {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+    ) {
+        Icon(imageVector = Icons.Default.Info, contentDescription = null)
+        Text(
+            text = "Pixel Watch 3 + NRC Setup",
+            style = MaterialTheme.typography.titleLarge,
+        )
+    }
+    ChecklistItemRow(
+        title = "1. Fitbit Exercise (Pixel Watch 3)",
+        detail = "Set Custom HR Zone to match your Zone 2 BPM bounds, turn Voice Cues OFF, and keep Health Connect sync ON.",
+    )
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    ChecklistItemRow(
+        title = "2. Nike Run Club (Pixel Phone)",
+        detail = "Keep Guided Run coaching audio ON, and turn Health Connect write OFF to avoid duplicate runs.",
+    )
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    ChecklistItemRow(
+        title = "3. Zero Audio Focus Guarantee",
+        detail = "Fit never interrupts NRC, Spotify, or podcasts — all timers use haptics and visual cues only.",
+    )
+}
+
+/**
+ * Single numbered checklist item row inside [WatchSetupSheetContent].
+ *
+ * @param title Bold step heading.
+ * @param detail Supporting setup instruction text.
+ */
+@Composable
+private fun ChecklistItemRow(
+    title: String,
+    detail: String,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(CompactTextSpacing)) {
+        Text(text = title, style = MaterialTheme.typography.titleSmall)
+        Text(
+            text = detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -685,7 +1343,7 @@ private fun formatHealthStatusDescription(healthPermissions: HealthPermissionSta
 }
 
 /**
- * Resolves the button label for [HealthConnectSettingsCard] based on [healthPermissions].
+ * Resolves the button label for Health Connect actions based on [healthPermissions].
  *
  * @param healthPermissions Current [HealthPermissionState] snapshot.
  * @return Action label string displayed on `"hc_action_button"`.
@@ -700,335 +1358,6 @@ private fun resolveHealthActionLabel(healthPermissions: HealthPermissionState): 
             "Manage Health Connect"
         else ->
             "Grant Health Permissions"
-    }
-}
-
-/**
- * Card configuring rest and circuit timer alerts, including the opt-in non-focus-stealing
- * 5-second countdown audio cue.
- *
- * @param fiveSecondAudioCueEnabled Current opt-in toggle state from [UserSettings].
- * @param onToggleFiveSecondAudioCue Callback invoked when the athlete toggles the 5-second cue.
- * @param modifier Optional [Modifier] applied to the card container.
- */
-@Composable
-fun TimerAlertsSettingsCard(
-    fiveSecondAudioCueEnabled: Boolean,
-    onToggleFiveSecondAudioCue: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("timer_alerts_settings_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
-        Column(
-            modifier = Modifier.padding(CardContentPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
-        ) {
-            Text(
-                text = "Rest & Circuit Timer Alerts",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "Haptics-Only Timer • Zero Audio Focus — timers use haptics and visual alerts only so Spotify, podcasts, and NRC are never paused or ducked.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = TouchTargetMinHeight),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
-            ) {
-                Column(
-                    modifier = Modifier.weight(FLEX_TEXT_WEIGHT),
-                    verticalArrangement = Arrangement.spacedBy(CompactTextSpacing),
-                ) {
-                    Text(
-                        text = "5-second timer audio cue (never pauses music)",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "Plays a brief soft chime at 5s left on rest and circuit timers without pausing or ducking Spotify, podcasts, or NRC.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = fiveSecondAudioCueEnabled,
-                    onCheckedChange = onToggleFiveSecondAudioCue,
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = TouchTargetMinHeight, minHeight = TouchTargetMinHeight)
-                        .testTag("timer_five_second_audio_cue_switch"),
-                )
-            }
-        }
-    }
-}
-
-/**
- * Card allowing the athlete to toggle strength exercise substitution (`⇄ Swap`) between
- * [GymExperienceMode.BEGINNER] (curated safe equivalents) and [GymExperienceMode.ADVANCED]
- * (extended cross-pattern substitutes, full-library search, and custom swap creation).
- *
- * @param activeMode Currently persisted [GymExperienceMode].
- * @param onSelectGymExperienceMode Callback invoked when the user chooses a mode option.
- * @param modifier Optional [Modifier] applied to the card container.
- */
-@Composable
-fun GymExperienceModeSettingsCard(
-    activeMode: GymExperienceMode,
-    onSelectGymExperienceMode: (GymExperienceMode) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("gym_experience_mode_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
-        Column(
-            modifier = Modifier.padding(CardContentPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
-        ) {
-            Text(text = "Strength Swap Experience", style = MaterialTheme.typography.titleLarge)
-            Text(
-                text = if (activeMode == GymExperienceMode.BEGINNER) {
-                    "Beginner keeps ⇄ Swap focused on same-pattern movements and safe primary-muscle equivalents."
-                } else {
-                    "Advanced unlocks cross-pattern muscle substitutes, full exercise library search, and custom swaps."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            StageSelectionButton(
-                title = "Beginner (Curated Equivalents)",
-                selected = activeMode == GymExperienceMode.BEGINNER,
-                testTag = "gym_mode_beginner_button",
-                enforceMinVisualHeight = true,
-                onClick = { onSelectGymExperienceMode(GymExperienceMode.BEGINNER) },
-            )
-            StageSelectionButton(
-                title = "Advanced (Extended Swap & Custom)",
-                selected = activeMode == GymExperienceMode.ADVANCED,
-                testTag = "gym_mode_advanced_button",
-                enforceMinVisualHeight = true,
-                onClick = { onSelectGymExperienceMode(GymExperienceMode.ADVANCED) },
-            )
-        }
-    }
-}
-
-/**
- * Collapsible Settings card managing the encrypted on-device GitHub PAT (`AndroidKeyStore`) for
- * direct in-app bug/feedback reporting plus a direct button to open `FeedbackSheet`.
- *
- * @param vaultStatus Non-sensitive [ApiKeyVaultStatus] reflecting GitHub PAT availability.
- * @param onSaveToken Callback encrypting and persisting a pasted GitHub PAT.
- * @param onClearToken Callback deleting any user-saved encrypted GitHub PAT.
- * @param onOpenFeedback Callback opening the global in-app Feedback & Bug Reporter sheet.
- * @param modifier Optional [Modifier] applied to the card container.
- */
-@Composable
-fun GitHubFeedbackSettingsCard(
-    vaultStatus: ApiKeyVaultStatus,
-    onSaveToken: (String) -> Unit,
-    onClearToken: () -> Unit,
-    onOpenFeedback: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    var tokenInput by rememberSaveable { mutableStateOf("") }
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("github_feedback_settings_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(
-            modifier = Modifier.padding(CardContentPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
-            ) {
-                Column(modifier = Modifier.weight(FLEX_TEXT_WEIGHT)) {
-                    Text(text = "In-App Feedback & Bug Reporter", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        text = when (vaultStatus.source) {
-                            ApiKeySource.ENCRYPTED_ON_DEVICE ->
-                                "Encrypted GitHub PAT saved (${vaultStatus.maskedTail})."
-                            ApiKeySource.LOCAL_BUILD_CONFIG ->
-                                "Using local build GitHub PAT (${vaultStatus.maskedTail})."
-                            ApiKeySource.NOT_CONFIGURED ->
-                                "Offline Share Bundle ready; add a GitHub PAT to file issues directly."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                TextButton(
-                    onClick = { expanded = !expanded },
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = TouchTargetMinHeight)
-                        .testTag("toggle_github_feedback_settings"),
-                ) {
-                    Text(text = if (expanded) "Hide" else "Setup")
-                }
-            }
-            if (expanded) {
-                OutlinedTextField(
-                    value = tokenInput,
-                    onValueChange = { tokenInput = it },
-                    label = { Text(text = "Fine-grained GitHub PAT (Issues + Contents)") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("github_feedback_token_input"),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
-                ) {
-                    Button(
-                        onClick = {
-                            onSaveToken(tokenInput)
-                            tokenInput = ""
-                        },
-                        enabled = tokenInput.isNotBlank(),
-                        modifier = Modifier
-                            .weight(FLEX_TEXT_WEIGHT)
-                            .defaultMinSize(minHeight = TouchTargetMinHeight)
-                            .testTag("save_github_feedback_token_button"),
-                    ) {
-                        Text(text = "Save Encrypted PAT")
-                    }
-                    if (vaultStatus.source == ApiKeySource.ENCRYPTED_ON_DEVICE) {
-                        OutlinedButton(
-                            onClick = onClearToken,
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = TouchTargetMinHeight)
-                                .testTag("clear_github_feedback_token_button"),
-                        ) {
-                            Text(text = "Clear")
-                        }
-                    }
-                }
-                OutlinedButton(
-                    onClick = onOpenFeedback,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = TouchTargetMinHeight)
-                        .testTag("settings_open_feedback_button"),
-                ) {
-                    Text(text = "Send Feedback / Report Bug")
-                }
-            }
-        }
-    }
-}
-
-/**
- * Guidance card summarizing the zero-duplicate-workout and zero-audio-focus setup across
- * Pixel Watch 3 (Fitbit), Nike Run Club, and Fit.
- *
- * @param modifier Optional [Modifier] applied to the card container.
- */
-@Composable
-fun FitbitNrcChecklistCard(modifier: Modifier = Modifier) {
-    var checklistExpanded by rememberSaveable { mutableStateOf(false) }
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(
-            modifier = Modifier.padding(CardContentPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
-        ) {
-            FitbitNrcChecklistHeader(
-                expanded = checklistExpanded,
-                onToggleExpanded = { checklistExpanded = !checklistExpanded },
-            )
-            if (checklistExpanded) {
-                ChecklistItemRow(
-                    title = "1. Fitbit Exercise (Pixel Watch 3)",
-                    detail = "Set Custom HR Zone to match your Zone 2 BPM bounds, turn Voice Cues OFF, and keep Health Connect sync ON.",
-                )
-                HorizontalDivider()
-                ChecklistItemRow(
-                    title = "2. Nike Run Club (Pixel Phone)",
-                    detail = "Keep Guided Run coaching audio ON, and turn Health Connect write OFF to avoid duplicate runs.",
-                )
-                HorizontalDivider()
-                ChecklistItemRow(
-                    title = "3. Zero Audio Focus Guarantee",
-                    detail = "Fit never interrupts NRC, Spotify, or podcasts — all timers use haptics and visual cues only.",
-                )
-            }
-        }
-    }
-}
-
-/**
- * Header row inside [FitbitNrcChecklistCard] pairing the setup guide title with a collapsible
- * `"Guide"` / `"Hide"` button.
- *
- * @param expanded Whether the three watch + NRC checklist items are currently visible.
- * @param onToggleExpanded Callback toggling the checklist expansion state.
- */
-@Composable
-private fun FitbitNrcChecklistHeader(
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
-    ) {
-        Icon(imageVector = Icons.Default.Info, contentDescription = null)
-        Text(
-            text = "Pixel Watch 3 + NRC Setup",
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.weight(FLEX_TEXT_WEIGHT),
-        )
-        TextButton(
-            onClick = onToggleExpanded,
-            modifier = Modifier
-                .defaultMinSize(minHeight = TouchTargetMinHeight)
-                .testTag("toggle_watch_setup_checklist"),
-        ) {
-            Text(text = if (expanded) "Hide" else "Guide")
-        }
-    }
-}
-
-/**
- * Single numbered checklist item row inside [FitbitNrcChecklistCard].
- *
- * @param title Bold step heading.
- * @param detail Supporting setup instruction text.
- */
-@Composable
-private fun ChecklistItemRow(
-    title: String,
-    detail: String,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(CompactTextSpacing)) {
-        Text(text = title, style = MaterialTheme.typography.titleSmall)
-        Text(
-            text = detail,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -1050,6 +1379,10 @@ private fun SettingsScreenLightPreview() {
                     healthPermissions = HealthPermissionState(
                         availability = HealthConnectAvailability.AVAILABLE,
                         grantedPermissions = HealthConnectPermissions.REQUIRED_PERMISSIONS,
+                    ),
+                    apiKeyVaultStatus = ApiKeyVaultStatus(
+                        source = ApiKeySource.ENCRYPTED_ON_DEVICE,
+                        maskedTail = "••••9A2F",
                     ),
                 ),
                 onAdjustFloorBpm = {},

@@ -1,5 +1,7 @@
 package com.ravi.fit.data.settings
 
+import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.GeminiModelOption
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -286,6 +288,44 @@ class UserSettingsTest {
         assertEquals(139, recoveryCeilingBpm(defaultSettings))
         assertEquals(131, recoveryCeilingBpm(minimumValidGap))
         assertEquals(135, recoveryCeilingBpm(narrowCustomGap))
+    }
+
+    /**
+     * Verifies dynamic model ID resolution, display label formatting, and cache sanitization.
+     */
+    @Test
+    fun dynamicCoachModelHelpers_resolveAutoCachedAndCustomModelsSafely() {
+        val defaultSettings = UserSettings()
+        assertEquals(GeminiModelOption.AUTO_MODEL_ID, defaultSettings.selectedCoachModelId)
+        assertEquals("Auto (Latest)", defaultSettings.resolveSelectedModelDisplayLabel())
+        assertEquals(GeminiCoachModel.GEMINI_2_5_PRO.modelId, defaultSettings.resolveEffectiveCoachModelId())
+
+        val cached = listOf(
+            GeminiModelOption(modelId = "gemini-3.1-pro-preview", displayLabel = "Gemini 3.1 Pro"),
+            GeminiModelOption(modelId = "gemini-2.5-flash", displayLabel = "Gemini 2.5 Flash"),
+        )
+        val autoWithCache = defaultSettings.copy(cachedCoachModels = cached)
+        assertEquals("gemini-3.1-pro-preview", autoWithCache.resolveEffectiveCoachModelId())
+
+        val explicitCustom = autoWithCache.copy(selectedCoachModelId = "gemini-2.5-flash")
+        assertEquals("gemini-2.5-flash", explicitCustom.resolveEffectiveCoachModelId())
+        assertEquals("Gemini 2.5 Flash", explicitCustom.resolveSelectedModelDisplayLabel())
+
+        val sanitized = sanitizeSettings(
+            rawFloorBpm = 126,
+            rawCeilingBpm = 144,
+            rawWeeklyGoal = 3,
+            stage = RunningStage.BASE_BUILDER_60M,
+            selectedCoachModelId = "models/gemini-3.1-pro-preview",
+            cachedCoachModels = listOf(
+                GeminiModelOption.AUTO,
+                GeminiModelOption(modelId = "bad/id", displayLabel = "Invalid"),
+                GeminiModelOption(modelId = "models/gemini-2.5-flash", displayLabel = "Gemini 2.5 Flash"),
+                GeminiModelOption(modelId = "gemini-2.5-flash", displayLabel = "Duplicate"),
+            ),
+        )
+        assertEquals("gemini-3.1-pro-preview", sanitized.selectedCoachModelId)
+        assertEquals(listOf("gemini-2.5-flash"), sanitized.cachedCoachModels.map { it.modelId })
     }
 
     /**

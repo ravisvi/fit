@@ -48,6 +48,7 @@ import kotlinx.coroutines.launch
  * @property errorsByWorkoutKey Latest actionable error message per `workoutKey`, if any.
  * @property apiKeyStatus Non-sensitive readiness status of the Gemini API key vault.
  * @property activeModel Selected [GeminiCoachModel] from user settings.
+ * @property activeModelId Concrete dynamic Gemini model identifier resolved from user settings.
  * @property athleteProfileSummary Persisted personal goal/context summary passed into coach prompts.
  * @property activeRunFocusCue Active Coach-authored [NextRunFocusCue] unless dismissed, or `null`.
  * @property isRunCueDismissed `true` when the athlete dismissed the active pre-run cue.
@@ -65,6 +66,7 @@ data class CoachUiState(
     val errorsByWorkoutKey: Map<String, String> = emptyMap(),
     val apiKeyStatus: ApiKeyVaultStatus = ApiKeyVaultStatus(),
     val activeModel: GeminiCoachModel = GeminiCoachModel.GEMINI_2_5_PRO,
+    val activeModelId: String = GeminiCoachModel.GEMINI_2_5_PRO.modelId,
     val athleteProfileSummary: String = RunCoachContext.DEFAULT_ATHLETE_PROFILE,
     val activeRunFocusCue: NextRunFocusCue? = null,
     val isRunCueDismissed: Boolean = false,
@@ -234,7 +236,7 @@ class CoachViewModel(
         errorsMapFlow.update { current -> current - key }
         viewModelScope.launch {
             try {
-                val modelId = uiState.value.activeModel.modelId
+                val modelId = uiState.value.activeModelId
                 val enrichedContext = applyAthleteProfile(context, uiState.value.athleteProfileSummary)
                 val outcome = coachRepository.sendCoachPrompt(
                     context = enrichedContext,
@@ -411,6 +413,7 @@ class CoachViewModel(
             errorsByWorkoutKey = requestState.second,
             apiKeyStatus = apiKeyStatus,
             activeModel = settings.coachModel,
+            activeModelId = settings.resolveEffectiveCoachModelId(),
             athleteProfileSummary = settings.athleteProfileSummary,
             activeRunFocusCue = decodedCues.activeRunFocusCue,
             isRunCueDismissed = decodedCues.isRunCueDismissed,

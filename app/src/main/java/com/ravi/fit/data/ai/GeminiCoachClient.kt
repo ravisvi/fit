@@ -3,6 +3,7 @@ package com.ravi.fit.data.ai
 import com.ravi.fit.domain.coach.CoachChatMessage
 import com.ravi.fit.domain.coach.CoachPromptBuilder
 import com.ravi.fit.domain.coach.CoachRole
+import com.ravi.fit.domain.coach.GeminiModelOption
 import com.ravi.fit.domain.coach.WorkoutCoachContext
 import java.io.BufferedReader
 import java.io.InputStream
@@ -42,8 +43,36 @@ sealed interface GeminiCoachResult {
 }
 
 /**
- * Low-level HTTP transport boundary for executing Gemini `generateContent` POST calls, enabling
- * deterministic unit tests without live network sockets.
+ * Outcome of fetching `generateContent`-capable Gemini models from `GET /v1beta/models`.
+ */
+sealed interface GeminiModelsResult {
+    /** Selectable [GeminiModelOption] list led by `Auto (Latest)`. */
+    val models: List<GeminiModelOption>
+
+    /**
+     * Live catalog fetched from the Gemini REST API.
+     *
+     * @property models Ordered list starting with [GeminiModelOption.AUTO].
+     */
+    data class Success(
+        override val models: List<GeminiModelOption>,
+    ) : GeminiModelsResult
+
+    /**
+     * Graceful offline, unconfigured, or HTTP error fallback returning default options.
+     *
+     * @property models Fallback list starting with [GeminiModelOption.AUTO].
+     * @property reason Safe human-readable explanation (never containing raw API keys).
+     */
+    data class Fallback(
+        override val models: List<GeminiModelOption>,
+        val reason: String,
+    ) : GeminiModelsResult
+}
+
+/**
+ * Low-level HTTP transport boundary for executing Gemini `generateContent` POST and `models` GET
+ * calls, enabling deterministic unit tests without live network sockets.
  */
 interface CoachHttpTransport {
     /**
@@ -59,6 +88,25 @@ interface CoachHttpTransport {
         apiKey: String,
         requestJsonBody: String,
     ): Pair<Int, String>
+
+    /**
+     * Executes an HTTPS GET against [endpointUrl] passing [apiKey] strictly via request header.
+     *
+     * @param endpointUrl Full HTTPS endpoint URL without query-string secrets.
+     * @param apiKey Active Gemini API key sent in `x-goog-api-key`.
+     * @return Pair of `(httpStatusCode, responseBodyText)`.
+     */
+    suspend fun getJson(
+        endpointUrl: String,
+        apiKey: String,
+    ): Pair<Int, String> = DEFAULT_UNSUPPORTED_GET_STATUS to ""
+
+    /**
+     * HTTP status constants for [CoachHttpTransport] default stubs.
+     */
+    companion object {
+        private const val DEFAULT_UNSUPPORTED_GET_STATUS: Int = 404
+    }
 }
 
 /**
@@ -110,6 +158,37 @@ class HttpsUrlConnectionCoachTransport(
     }
 
     /**
+     * Executes an HTTPS GET request against [endpointUrl] passing [apiKey] strictly in `x-goog-api-key`.
+     *
+     * @param endpointUrl Full HTTPS endpoint URL without query-string secrets.
+     * @param apiKey Active Gemini API key sent in `x-goog-api-key`.
+     */
+    override suspend fun getJson(
+        endpointUrl: String,
+        apiKey: String,
+    ): Pair<Int, String> = withContext(ioDispatcher) {
+        val connection = (URL(endpointUrl).openConnection() as HttpsURLConnection).apply {
+            requestMethod = HTTP_METHOD_GET
+            connectTimeout = CONNECT_TIMEOUT_MILLIS
+            readTimeout = READ_TIMEOUT_MILLIS
+            useCaches = false
+            doInput = true
+            setRequestProperty(HEADER_API_KEY, apiKey)
+        }
+        try {
+            val statusCode = connection.responseCode
+            val stream = if (statusCode in HTTP_OK_START..HTTP_OK_END) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
+            statusCode to readUtf8Stream(stream)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /**
      * Reads [stream] completely as UTF-8 text, returning an empty string if [stream] is `null`.
      *
      * @param stream Optional response or error [InputStream] from [HttpURLConnection].
@@ -123,6 +202,7 @@ class HttpsUrlConnectionCoachTransport(
      * Socket timeout and HTTP header constants for Gemini REST requests.
      */
     companion object {
+        private const val HTTP_METHOD_GET: String = "GET"
         private const val HTTP_METHOD_POST: String = "POST"
         private const val HEADER_CONTENT_TYPE: String = "Content-Type"
         private const val CONTENT_TYPE_JSON: String = "application/json; charset=utf-8"
@@ -207,6 +287,76 @@ class GeminiCoachClient(
             apiKey = apiKey,
             requestBody = requestBody,
         )
+    }
+
+    /**
+     * Fetches available `generateContent`-capable Gemini models via `GET /v1beta/models` using
+     * [apiKey] in the `x-goog-api-key` header, returning an ordered list headed by `Auto (Latest)`
+     * and gracefully falling back to [GeminiModelOption.DEFAULT_FALLBACK_OPTIONS] when unconfigured,
+     * offline, or rejected by the server.
+     *
+     * @param apiKey Active Gemini API key used strictly in the `x-goog-api-key` header.
+     */
+    suspend fun fetchAvailableModels(apiKey: String): GeminiModelsResult {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) {
+            return GeminiModelsResult.Fallback(
+                models = GeminiModelOption.DEFAULT_FALLBACK_OPTIONS,
+                reason = MISSING_MODELS_KEY_MESSAGE,
+            )
+        }
+        return try {
+            val (statusCode, rawBody) = executeGetWithTransientRetry(
+                endpointUrl = GEMINI_API_BASE_URL,
+                apiKey = trimmedKey,
+            )
+            if (statusCode !in HTTP_OK_START..HTTP_OK_END) {
+                return GeminiModelsResult.Fallback(
+                    models = GeminiModelOption.DEFAULT_FALLBACK_OPTIONS,
+                    reason = extractApiErrorMessage(statusCode, rawBody, trimmedKey),
+                )
+            }
+            val parsedModels = parseAvailableModelsJson(rawBody)
+            if (parsedModels.isEmpty()) {
+                GeminiModelsResult.Fallback(
+                    models = GeminiModelOption.DEFAULT_FALLBACK_OPTIONS,
+                    reason = EMPTY_MODELS_LIST_MESSAGE,
+                )
+            } else {
+                GeminiModelsResult.Success(models = listOf(GeminiModelOption.AUTO) + parsedModels)
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (exception: Exception) {
+            GeminiModelsResult.Fallback(
+                models = GeminiModelOption.DEFAULT_FALLBACK_OPTIONS,
+                reason = mapNetworkExceptionMessage(exception, trimmedKey),
+            )
+        }
+    }
+
+    /**
+     * Executes [CoachHttpTransport.getJson] and retries once after [transientRetryDelayMillis] on
+     * transient DNS or socket-setup exceptions.
+     *
+     * @param endpointUrl Full HTTPS endpoint URL.
+     * @param apiKey Active Gemini API key.
+     */
+    private suspend fun executeGetWithTransientRetry(
+        endpointUrl: String,
+        apiKey: String,
+    ): Pair<Int, String> {
+        return try {
+            transport.getJson(endpointUrl = endpointUrl, apiKey = apiKey)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (exception: Exception) {
+            if (!isTransientConnectionException(exception)) {
+                throw exception
+            }
+            delay(transientRetryDelayMillis)
+            transport.getJson(endpointUrl = endpointUrl, apiKey = apiKey)
+        }
     }
 
     /**
@@ -562,13 +712,88 @@ class GeminiCoachClient(
     }
 
     /**
-     * Sanitizes [rawModelId] to a safe path token, defaulting to [DEFAULT_MODEL_ID].
+     * Parses `/v1beta/models` JSON payload, filtering strictly to `generateContent`-capable Gemini
+     * models and sorting newest / Pro / Flash first.
+     *
+     * @param rawBody Raw UTF-8 JSON body returned by `GET /v1beta/models`.
+     */
+    internal fun parseAvailableModelsJson(rawBody: String): List<GeminiModelOption> {
+        return try {
+            val modelsArray = JSONObject(rawBody).optJSONArray("models") ?: return emptyList()
+            val discovered = ArrayList<GeminiModelOption>(modelsArray.length())
+            for (index in 0 until modelsArray.length()) {
+                val modelObj = modelsArray.optJSONObject(index) ?: continue
+                val rawName = modelObj.optString("name", "").trim()
+                val modelId = rawName.removePrefix("models/").trim()
+                if (!isSupportedGeminiChatModel(modelId, modelObj)) continue
+                val displayLabel = modelObj.optString("displayName", "")
+                    .trim()
+                    .ifEmpty { formatModelDisplayName(modelId) }
+                val description = modelObj.optString("description", "")
+                    .trim()
+                    .take(MAX_MODEL_DESCRIPTION_LENGTH)
+                discovered.add(
+                    GeminiModelOption(
+                        modelId = modelId,
+                        displayLabel = displayLabel,
+                        description = description,
+                        isAuto = false,
+                    ),
+                )
+            }
+            discovered
+                .distinctBy { option -> option.modelId }
+                .sortedWith(MODEL_RANK_COMPARATOR)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Returns `true` when [modelId] is a safe Gemini model slug supporting `generateContent`.
+     *
+     * @param modelId Stripped model slug (without `"models/"`).
+     * @param modelObj JSON entry from `/v1beta/models`.
+     */
+    private fun isSupportedGeminiChatModel(
+        modelId: String,
+        modelObj: JSONObject,
+    ): Boolean {
+        if (!modelId.lowercase().startsWith(GEMINI_MODEL_PREFIX)) return false
+        if (modelId.equals(GeminiModelOption.AUTO_MODEL_ID, ignoreCase = true)) return false
+        val isTokenSafe = modelId.all { ch -> ch.isLetterOrDigit() || ch == '-' || ch == '.' || ch == '_' }
+        if (!isTokenSafe) return false
+        val methods = modelObj.optJSONArray("supportedGenerationMethods") ?: return false
+        for (i in 0 until methods.length()) {
+            if (methods.optString(i, "").equals(METHOD_GENERATE_CONTENT, ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Formats a fallback display name from [modelId] when `displayName` is omitted by the API.
+     *
+     * @param modelId Stripped Gemini model identifier.
+     */
+    private fun formatModelDisplayName(modelId: String): String =
+        modelId.split('-').joinToString(" ") { segment ->
+            segment.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+        }
+
+    /**
+     * Sanitizes [rawModelId] to a safe path token, expanding `"auto"` or blank values to
+     * [DEFAULT_MODEL_ID] while preserving any arbitrary valid dynamic backend model ID.
      *
      * @param rawModelId User-selected or persisted Gemini model identifier.
      */
     private fun sanitizeModelId(rawModelId: String): String {
         val cleaned = rawModelId.trim().removePrefix("models/")
-        val isSafe = cleaned.isNotEmpty() && cleaned.all { ch ->
+        if (cleaned.isEmpty() || cleaned.equals(GeminiModelOption.AUTO_MODEL_ID, ignoreCase = true)) {
+            return DEFAULT_MODEL_ID
+        }
+        val isSafe = cleaned.all { ch ->
             ch.isLetterOrDigit() || ch == '-' || ch == '.' || ch == '_'
         }
         return if (isSafe) cleaned else DEFAULT_MODEL_ID
@@ -653,5 +878,54 @@ class GeminiCoachClient(
             "Gemini Coach timed out before finishing. Check your connection and tap Retry."
         private const val EMPTY_CANDIDATE_MESSAGE: String =
             "Gemini returned an empty response. Try asking again or switching models in Settings."
+        private const val MISSING_MODELS_KEY_MESSAGE: String =
+            "Add a Gemini API key to refresh live models (using defaults)."
+        private const val EMPTY_MODELS_LIST_MESSAGE: String =
+            "No generateContent Gemini models returned; using defaults."
+        private const val GEMINI_MODEL_PREFIX: String = "gemini"
+        private const val METHOD_GENERATE_CONTENT: String = "generateContent"
+        private const val MAX_MODEL_DESCRIPTION_LENGTH: Int = 140
+        private const val VERSION_MAJOR_MULTIPLIER: Int = 100
+        private const val TIER_PRO: Int = 3
+        private const val TIER_FLASH: Int = 2
+        private const val TIER_LITE: Int = 1
+        private const val TIER_OTHER: Int = 0
+        private const val TIER_SPECIALIZED: Int = -1
+        private val VERSION_REGEX: Regex = Regex("""gemini-(\d+)(?:\.(\d+))?""", RegexOption.IGNORE_CASE)
+        private val SPECIALIZED_TOKENS: Set<String> = setOf("tts", "image", "vision", "robotics", "audio", "computer")
+        private val MODEL_RANK_COMPARATOR: Comparator<GeminiModelOption> = Comparator { first, second ->
+            val versionCompare = extractVersionScore(second.modelId).compareTo(extractVersionScore(first.modelId))
+            if (versionCompare != 0) return@Comparator versionCompare
+            val tierCompare = extractTierScore(second.modelId).compareTo(extractTierScore(first.modelId))
+            if (tierCompare != 0) return@Comparator tierCompare
+            val stabilityCompare = extractStabilityScore(second.modelId).compareTo(extractStabilityScore(first.modelId))
+            if (stabilityCompare != 0) return@Comparator stabilityCompare
+            first.modelId.compareTo(second.modelId)
+        }
+
+        private fun extractVersionScore(modelId: String): Int {
+            val match = VERSION_REGEX.find(modelId) ?: return 0
+            val major = match.groupValues[1].toIntOrNull() ?: 0
+            val minor = match.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+            return major * VERSION_MAJOR_MULTIPLIER + minor
+        }
+
+        private fun extractTierScore(modelId: String): Int {
+            val lower = modelId.lowercase()
+            if (SPECIALIZED_TOKENS.any { token -> lower.contains(token) }) return TIER_SPECIALIZED
+            val isLite = lower.contains("lite") || lower.contains("-8b")
+            return when {
+                (lower.contains("pro") || lower.contains("ultra") || lower.contains("hydrogen")) && !isLite -> TIER_PRO
+                lower.contains("flash") && !isLite -> TIER_FLASH
+                isLite -> TIER_LITE
+                else -> TIER_OTHER
+            }
+        }
+
+        private fun extractStabilityScore(modelId: String): Int {
+            val lower = modelId.lowercase()
+            val isPreviewOrExp = lower.contains("preview") || lower.contains("-exp")
+            return if (isPreviewOrExp) 0 else 1
+        }
     }
 }

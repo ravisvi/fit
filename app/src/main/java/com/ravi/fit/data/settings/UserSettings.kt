@@ -1,6 +1,7 @@
 package com.ravi.fit.data.settings
 
 import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.GeminiModelOption
 import com.ravi.fit.domain.coach.RunCoachContext
 
 /**
@@ -47,6 +48,8 @@ enum class GymExperienceMode {
  * @property athleteProfileSummary Personal athlete background and goal context sent to the AI Coach.
  * @property timerFiveSecondAudioCueEnabled Opt-in flag enabling a non-focus-stealing 5-second countdown cue.
  * @property gymExperienceMode Active [GymExperienceMode] governing strength exercise swap scope.
+ * @property selectedCoachModelId Selected dynamic Gemini model ID (`"auto"` or concrete backend model ID).
+ * @property cachedCoachModels Cached backend-fetched [GeminiModelOption] list persisted locally in DataStore.
  */
 data class UserSettings(
     val zone2FloorBpm: Int = DEFAULT_FLOOR_BPM,
@@ -57,7 +60,46 @@ data class UserSettings(
     val athleteProfileSummary: String = RunCoachContext.DEFAULT_ATHLETE_PROFILE,
     val timerFiveSecondAudioCueEnabled: Boolean = false,
     val gymExperienceMode: GymExperienceMode = GymExperienceMode.BEGINNER,
+    val selectedCoachModelId: String = GeminiModelOption.AUTO_MODEL_ID,
+    val cachedCoachModels: List<GeminiModelOption> = emptyList(),
 ) {
+    /**
+     * Resolves the concrete Gemini model ID to send in API requests, expanding `"auto"` to the
+     * newest cached backend model (or [coachModel] fallback when offline/unfetched).
+     */
+    fun resolveEffectiveCoachModelId(): String {
+        val cleaned = sanitizeDynamicModelId(selectedCoachModelId)
+        if (!cleaned.equals(GeminiModelOption.AUTO_MODEL_ID, ignoreCase = true)) {
+            return cleaned
+        }
+        return cachedCoachModels.firstOrNull { !it.isAuto && it.modelId.isNotBlank() }?.modelId
+            ?: coachModel.modelId
+    }
+
+    /**
+     * Resolves a concise human-readable label for the active Gemini model selection.
+     */
+    fun resolveSelectedModelDisplayLabel(): String {
+        val cleaned = sanitizeDynamicModelId(selectedCoachModelId)
+        if (cleaned.equals(GeminiModelOption.AUTO_MODEL_ID, ignoreCase = true)) {
+            return GeminiModelOption.AUTO.displayLabel
+        }
+        return cachedCoachModels.firstOrNull { it.modelId.equals(cleaned, ignoreCase = true) }?.displayLabel
+            ?: GeminiCoachModel.entries.firstOrNull { it.modelId.equals(cleaned, ignoreCase = true) }?.displayLabel
+            ?: cleaned
+    }
+
+    /**
+     * Resolves a concise human-readable display label for the concrete effective Gemini model
+     * ([resolveEffectiveCoachModelId]), expanding `"auto"` to the active cached or fallback model label.
+     */
+    fun resolveEffectiveModelDisplayLabel(): String {
+        val effectiveId = resolveEffectiveCoachModelId()
+        return cachedCoachModels.firstOrNull { it.modelId.equals(effectiveId, ignoreCase = true) }?.displayLabel
+            ?: GeminiCoachModel.entries.firstOrNull { it.modelId.equals(effectiveId, ignoreCase = true) }?.displayLabel
+            ?: effectiveId
+    }
+
     /**
      * Default physiological bounds and validation constants for [UserSettings].
      */
@@ -102,6 +144,8 @@ data class UserSettings(
  * @param athleteProfileSummary User-curated athlete context string (falls back to default if blank).
  * @param timerFiveSecondAudioCueEnabled Opt-in flag enabling the 5-second rest/circuit countdown cue.
  * @param gymExperienceMode Validated [GymExperienceMode] controlling swap scope during strength workouts.
+ * @param selectedCoachModelId Selected dynamic Gemini model ID (`"auto"` or concrete slug).
+ * @param cachedCoachModels Cached backend-discovered [GeminiModelOption] entries persisted locally.
  * @return A sanitized [UserSettings] respecting all physiological and goal bounds.
  */
 fun sanitizeSettings(
@@ -113,6 +157,8 @@ fun sanitizeSettings(
     athleteProfileSummary: String = RunCoachContext.DEFAULT_ATHLETE_PROFILE,
     timerFiveSecondAudioCueEnabled: Boolean = false,
     gymExperienceMode: GymExperienceMode = GymExperienceMode.BEGINNER,
+    selectedCoachModelId: String = GeminiModelOption.AUTO_MODEL_ID,
+    cachedCoachModels: List<GeminiModelOption> = emptyList(),
 ): UserSettings {
     val sanitizedWeeklyGoal = rawWeeklyGoal.coerceIn(
         UserSettings.MIN_WEEKLY_GOAL,
@@ -125,6 +171,20 @@ fun sanitizeSettings(
     val sanitizedProfile = athleteProfileSummary.trim().ifEmpty {
         RunCoachContext.DEFAULT_ATHLETE_PROFILE
     }
+    val sanitizedModelId = sanitizeDynamicModelId(selectedCoachModelId)
+    val sanitizedCachedModels = cachedCoachModels
+        .asSequence()
+        .filter { option -> !option.isAuto && isSafeDynamicModelId(option.modelId) }
+        .map { option ->
+            val cleanedId = option.modelId.trim().removePrefix("models/")
+            option.copy(
+                modelId = cleanedId,
+                displayLabel = option.displayLabel.trim().ifEmpty { cleanedId },
+                description = option.description.trim(),
+            )
+        }
+        .distinctBy { option -> option.modelId }
+        .toList()
     return UserSettings(
         zone2FloorBpm = sanitizedFloor,
         zone2CeilingBpm = sanitizedCeiling,
@@ -134,7 +194,35 @@ fun sanitizeSettings(
         athleteProfileSummary = sanitizedProfile,
         timerFiveSecondAudioCueEnabled = timerFiveSecondAudioCueEnabled,
         gymExperienceMode = gymExperienceMode,
+        selectedCoachModelId = sanitizedModelId,
+        cachedCoachModels = sanitizedCachedModels,
     )
+}
+
+/**
+ * Normalizes a dynamic Gemini model identifier, falling back to [GeminiModelOption.AUTO_MODEL_ID]
+ * when blank or containing unsafe path characters.
+ *
+ * @param rawModelId Raw persisted or user-selected model identifier.
+ */
+fun sanitizeDynamicModelId(rawModelId: String?): String {
+    val cleaned = rawModelId.orEmpty().trim().removePrefix("models/")
+    if (cleaned.equals(GeminiModelOption.AUTO_MODEL_ID, ignoreCase = true)) {
+        return GeminiModelOption.AUTO_MODEL_ID
+    }
+    return if (isSafeDynamicModelId(cleaned)) cleaned else GeminiModelOption.AUTO_MODEL_ID
+}
+
+/**
+ * Returns `true` when [rawModelId] is non-empty and consists strictly of safe URL path token chars.
+ *
+ * @param rawModelId Candidate model identifier to validate.
+ */
+internal fun isSafeDynamicModelId(rawModelId: String): Boolean {
+    val cleaned = rawModelId.trim().removePrefix("models/")
+    return cleaned.isNotEmpty() && cleaned.all { ch ->
+        ch.isLetterOrDigit() || ch == '-' || ch == '.' || ch == '_'
+    }
 }
 
 /**

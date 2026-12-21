@@ -70,6 +70,16 @@ enum class GeminiCoachModel(
     ;
 
     /**
+     * Converts this preset enum entry into a [GeminiModelOption] for unified dynamic dropdown display.
+     */
+    fun toModelOption(): GeminiModelOption = GeminiModelOption(
+        modelId = modelId,
+        displayLabel = displayLabel,
+        description = description,
+        isAuto = false,
+    )
+
+    /**
      * Lookup helper mapping stored model IDs or enum names back to a [GeminiCoachModel].
      */
     companion object {
@@ -86,6 +96,67 @@ enum class GeminiCoachModel(
                     entry.modelId.equals(trimmed, ignoreCase = true)
             } ?: GEMINI_2_5_PRO
         }
+
+        /**
+         * Maps any dynamic backend [rawModelId] (including `"auto"` or arbitrary Gemini slugs) to the
+         * nearest compatibility [GeminiCoachModel] preset (`FLASH` vs `PRO`).
+         *
+         * @param rawModelId Dynamic model identifier or `"auto"`.
+         */
+        fun fromModelId(rawModelId: String?): GeminiCoachModel {
+            if (rawModelId.isNullOrBlank()) return GEMINI_2_5_PRO
+            val trimmed = rawModelId.trim().removePrefix("models/")
+            val exact = entries.firstOrNull { entry ->
+                entry.name.equals(trimmed, ignoreCase = true) ||
+                    entry.modelId.equals(trimmed, ignoreCase = true)
+            }
+            if (exact != null) return exact
+            return if (trimmed.contains("flash", ignoreCase = true)) {
+                GEMINI_2_5_FLASH
+            } else {
+                GEMINI_2_5_PRO
+            }
+        }
+    }
+}
+
+/**
+ * Selectable Cloud Gemini model option displayed in Settings, representing either
+ * automatic latest-model routing (`"auto"`) or a concrete `generateContent`-capable model
+ * discovered from `/v1beta/models`.
+ *
+ * @property modelId Official Gemini model slug (`"auto"` or a concrete ID such as `"gemini-2.5-pro"`).
+ * @property displayLabel Human-readable label shown in the Settings dropdown and status row.
+ * @property description Concise capability summary, or empty string when omitted by the API.
+ * @property isAuto `true` when this option represents the `Auto (Latest)` automatic selector.
+ */
+data class GeminiModelOption(
+    val modelId: String,
+    val displayLabel: String,
+    val description: String = "",
+    val isAuto: Boolean = false,
+) {
+    /**
+     * Built-in `Auto (Latest)` and offline fallback model constants.
+     */
+    companion object {
+        /** Sentinel model identifier selecting automatic newest Pro/Flash routing. */
+        const val AUTO_MODEL_ID: String = "auto"
+
+        /** Default `Auto (Latest)` option always pinned at the top of the model selector. */
+        val AUTO: GeminiModelOption = GeminiModelOption(
+            modelId = AUTO_MODEL_ID,
+            displayLabel = "Auto (Latest)",
+            description = "Automatically picks the newest Pro/Flash Gemini model with failover.",
+            isAuto = true,
+        )
+
+        /** Default fallback options displayed when offline or before live models are fetched. */
+        val DEFAULT_FALLBACK_OPTIONS: List<GeminiModelOption> = listOf(
+            AUTO,
+            GeminiCoachModel.GEMINI_2_5_PRO.toModelOption(),
+            GeminiCoachModel.GEMINI_2_5_FLASH.toModelOption(),
+        )
     }
 }
 

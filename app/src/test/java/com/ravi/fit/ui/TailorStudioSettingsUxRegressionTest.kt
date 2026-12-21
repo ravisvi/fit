@@ -1,8 +1,13 @@
 package com.ravi.fit.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.provider.Settings
 import android.view.View
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
@@ -10,9 +15,12 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ApplicationProvider
@@ -21,6 +29,9 @@ import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.health.HealthPermissionState
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.strength.StrengthSeedCatalog
+import com.ravi.fit.domain.coach.ApiKeySource
+import com.ravi.fit.domain.coach.ApiKeyVaultStatus
+import com.ravi.fit.domain.coach.GeminiModelOption
 import com.ravi.fit.domain.strength.LayoffTier
 import com.ravi.fit.domain.strength.LegsReadiness
 import com.ravi.fit.domain.strength.MovementPattern
@@ -32,6 +43,8 @@ import com.ravi.fit.domain.strength.TailoredExerciseDiff
 import com.ravi.fit.domain.strength.TailoredWorkoutPlan
 import com.ravi.fit.domain.strength.TemplateStudioDraft
 import com.ravi.fit.domain.strength.TimeBudget
+import com.ravi.fit.ui.settings.AvailableModelsUiState
+import com.ravi.fit.ui.settings.CloudSyncUiState
 import com.ravi.fit.ui.settings.SettingsScreen
 import com.ravi.fit.ui.settings.SettingsUiState
 import com.ravi.fit.ui.strength.TailorWorkoutSheetBody
@@ -302,28 +315,148 @@ class TailorStudioSettingsUxRegressionTest {
     }
 
     /**
-     * Verifies the collapsed `Health Connect` card sits completely above the fold in dark mode at
-     * default `1.0x` font scale without requiring scrolling.
+     * Verifies the 3 hairline-grouped sections (`Training Targets`, `Gym & Timers`,
+     * `Connections & Setup`), top-right feedback icon, and 1-line `Health Connect` status row
+     * opening its drill-down sheet in dark mode.
      */
     @Test
     fun settingsScreen_surfacesHealthConnectAboveFoldInDarkMode() {
         mountSettingsScreen(darkTheme = true, fontScale = DEFAULT_FONT_SCALE)
 
-        val hcTitleNode = composeRule.onNodeWithText("Health Connect (7/7 Granted)")
-            .assertIsDisplayed()
-            .fetchSemanticsNode()
-        val connectedNode = composeRule.onNodeWithText("Connected ✓")
-            .assertIsDisplayed()
-            .fetchSemanticsNode()
-        val viewportBottomPx = checkNotNull(hostView).height.toFloat()
-        assertTrue(
-            "Expected Health Connect header (${hcTitleNode.boundsInRoot.bottom}) inside viewport ($viewportBottomPx)",
-            hcTitleNode.boundsInRoot.bottom <= viewportBottomPx,
+        composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_group_training_targets").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_group_gym_timers").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_group_connections_setup").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("settings_row_health_connect").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Health Connect").assertIsDisplayed()
+        composeRule.onNodeWithText("7/7 ✓").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("settings_row_health_connect").performClick()
+        composeRule.onNodeWithTag("health_connect_sheet").assertIsDisplayed()
+        composeRule.onNodeWithText("Health Connect (7/7 Granted)").assertIsDisplayed()
+    }
+
+    /**
+     * Verifies `Connections & Setup` drill-down modal sheets for AI Coach (Google Sign-In status,
+     * dynamic `/v1beta/models` Refresh + dropdown selection, Paste/Save/Clear) and GitHub Feedback
+     * PAT (Paste/Save/Clear), plus top-right and row feedback triggers.
+     */
+    @Test
+    fun settingsScreen_drillDownSheetsSupportDynamicModelsRefreshAndPasteClearSecrets() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("token", "fake_clipboard_secret_4321"))
+
+        var refreshCount = 0
+        var feedbackClicks = 0
+        var savedGeminiKey = ""
+        var savedGitHubToken = ""
+        var uiState by mutableStateOf(
+            SettingsUiState(
+                settings = UserSettings(),
+                healthPermissions = HealthPermissionState(
+                    availability = HealthConnectAvailability.AVAILABLE,
+                    grantedPermissions = HealthConnectPermissions.REQUIRED_PERMISSIONS,
+                ),
+                cloudSync = CloudSyncUiState(
+                    isAvailable = true,
+                    isSignedIn = true,
+                    accountLabel = "r•••@gmail.com",
+                ),
+            ),
         )
-        assertTrue(
-            "Expected Connected status (${connectedNode.boundsInRoot.bottom}) inside viewport ($viewportBottomPx)",
-            connectedNode.boundsInRoot.bottom <= viewportBottomPx,
-        )
+
+        composeRule.setContent {
+            FitTheme(darkTheme = true) {
+                SettingsScreen(
+                    uiState = uiState,
+                    onAdjustFloorBpm = {},
+                    onAdjustCeilingBpm = {},
+                    onResetZoneToDefault = {},
+                    onSelectRunningStage = {},
+                    onAdjustWeeklyGoal = {},
+                    onHealthConnectAction = {},
+                    onSaveGeminiApiKey = { key ->
+                        savedGeminiKey = key
+                        uiState = uiState.copy(
+                            apiKeyVaultStatus = ApiKeyVaultStatus(ApiKeySource.ENCRYPTED_ON_DEVICE, "••••4321"),
+                        )
+                    },
+                    onClearGeminiApiKey = {
+                        savedGeminiKey = ""
+                        uiState = uiState.copy(apiKeyVaultStatus = ApiKeyVaultStatus())
+                    },
+                    onSaveGitHubFeedbackToken = { token ->
+                        savedGitHubToken = token
+                        uiState = uiState.copy(
+                            gitHubTokenVaultStatus = ApiKeyVaultStatus(ApiKeySource.ENCRYPTED_ON_DEVICE, "••••4321"),
+                        )
+                    },
+                    onClearGitHubFeedbackToken = {
+                        savedGitHubToken = ""
+                        uiState = uiState.copy(gitHubTokenVaultStatus = ApiKeyVaultStatus())
+                    },
+                    onSelectCoachModelId = { modelId ->
+                        uiState = uiState.copy(
+                            settings = uiState.settings.copy(selectedCoachModelId = modelId),
+                            availableModels = uiState.availableModels.copy(selectedModelId = modelId),
+                        )
+                    },
+                    onRefreshAvailableModels = {
+                        refreshCount += 1
+                        val liveModels = listOf(
+                            GeminiModelOption.AUTO,
+                            GeminiModelOption("gemini-3.1-pro-preview", "Gemini 3.1 Pro Preview"),
+                            GeminiModelOption("gemini-2.5-flash", "Gemini 2.5 Flash"),
+                        )
+                        uiState = uiState.copy(
+                            settings = uiState.settings.copy(cachedCoachModels = liveModels.drop(1)),
+                            availableModels = AvailableModelsUiState(
+                                options = liveModels,
+                                selectedModelId = uiState.availableModels.selectedModelId,
+                                statusMessage = "Loaded 2 Gemini models",
+                            ),
+                        )
+                    },
+                    onOpenFeedback = { feedbackClicks += 1 },
+                )
+            }
+        }
+
+        // Top-right feedback icon + Send Feedback row
+        composeRule.onNodeWithTag("global_feedback_trigger").performClick()
+        composeRule.onNodeWithTag("settings_row_send_feedback").performScrollTo().performClick()
+        assertEquals(2, feedbackClicks)
+
+        // AI Coach sheet: Google Sign-In status, Paste/Save key, Refresh models, select dynamic model
+        composeRule.onNodeWithTag("settings_row_ai_coach").performScrollTo().performClick()
+        composeRule.onNodeWithTag("ai_coach_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_google_auth_status_label").assertTextContains("r•••@gmail.com", substring = true)
+
+        composeRule.onNodeWithTag("paste_gemini_key_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("save_gemini_key_button").performScrollTo().performClick()
+        assertEquals("fake_clipboard_secret_4321", savedGeminiKey)
+        composeRule.onNodeWithTag("clear_gemini_key_button").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("refresh_models_button").performScrollTo().performClick()
+        assertEquals(1, refreshCount)
+        composeRule.onNodeWithTag("models_refresh_status_label").assertTextContains("Loaded 2 Gemini models")
+
+        composeRule.onNodeWithTag("coach_model_dropdown_trigger").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach_model_option_gemini-3.1-pro-preview").performClick()
+        assertEquals("gemini-3.1-pro-preview", uiState.settings.selectedCoachModelId)
+        composeRule.onNodeWithTag("settings_sheet_close_button").performClick()
+
+        // GitHub Feedback PAT sheet: Paste/Save/Clear
+        composeRule.onNodeWithTag("settings_row_github_feedback").performScrollTo().performClick()
+        composeRule.onNodeWithTag("github_feedback_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("paste_github_feedback_token_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("save_github_feedback_token_button").performScrollTo().performClick()
+        assertEquals("fake_clipboard_secret_4321", savedGitHubToken)
+        composeRule.onNodeWithTag("clear_github_feedback_token_button").performScrollTo().performClick()
+        assertEquals("", savedGitHubToken)
+        composeRule.onNodeWithTag("settings_sheet_close_button").performClick()
     }
 
     /**
