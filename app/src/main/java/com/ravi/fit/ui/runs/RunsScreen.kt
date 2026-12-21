@@ -4,12 +4,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -112,6 +115,9 @@ private const val HALF_ROW_WEIGHT = 1f
 
 /** Full width weight for flexible header titles in horizontal rows. */
 private const val TITLE_FILL_WEIGHT = 1f
+
+/** Single-line cap for compact header subtitles and metric tile headings. */
+private const val SINGLE_LINE_LIMIT = 1
 
 /** Minimum clamped progress value for linear progress indicators. */
 private const val MIN_PROGRESS = 0f
@@ -293,10 +299,10 @@ fun RunsScreen(
             verticalArrangement = Arrangement.spacedBy(SectionSpacing),
         ) {
             RunsHeaderSection(
+                settings = settings,
                 activeStage = settings.runningStage,
                 onSelectRunningStage = onSelectRunningStage,
             )
-            Zone2TargetPill(settings = settings)
             RunsTopNextFocusCard(
                 latestRun = runsUiState.analyzedRuns.firstOrNull(),
                 briefing = resolveRunsTopBriefing(
@@ -329,27 +335,39 @@ fun RunsScreen(
 }
 
 /**
- * Runs screen title paired with an inline two-stage mode toggle bar.
+ * Runs screen title paired with an inline Zone 2 BPM target pill, single-line subtitle, and
+ * two-stage mode toggle bar.
  *
+ * @param settings Current [UserSettings] supplying the Zone 2 heart-rate window.
  * @param activeStage Currently persisted [RunningStage].
  * @param onSelectRunningStage Callback invoked when either stage toggle button is tapped.
  */
 @Composable
 private fun RunsHeaderSection(
+    settings: UserSettings,
     activeStage: RunningStage,
     onSelectRunningStage: (RunningStage) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(CardInnerSpacing)) {
         Column(verticalArrangement = Arrangement.spacedBy(CompactSpacing)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+            ) {
+                Text(
+                    text = "Runs",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Zone2TargetPill(settings = settings)
+            }
             Text(
-                text = "Runs",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Text(
-                text = "Two-Stage Aerobic Engine • Fitbit Watch Sensor + NRC Audio",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "Fitbit Watch Sensor + NRC Audio",
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = SINGLE_LINE_LIMIT,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         RunningStageHeaderToggle(
@@ -446,11 +464,13 @@ private fun Zone2TargetPill(settings: UserSettings) {
         modifier = Modifier.testTag("runs_zone2_target_pill"),
     ) {
         Text(
-            text = "Zone 2 Target: ${settings.zone2FloorBpm}–${settings.zone2CeilingBpm} BPM",
-            style = MaterialTheme.typography.labelLarge,
+            text = "Zone 2: ${settings.zone2FloorBpm}–${settings.zone2CeilingBpm} BPM",
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = SINGLE_LINE_LIMIT,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(
-                horizontal = ZonePillHorizontalPadding,
-                vertical = ZonePillVerticalPadding,
+                horizontal = PillHorizontalPadding,
+                vertical = PillVerticalPadding,
             ),
         )
     }
@@ -652,27 +672,33 @@ private fun formatPolarizationStatus(summary: PolarizationSummary): String {
 }
 
 /**
- * Side-by-side equal-weight summary tiles for Efficiency Factor (Z2 Pace) and Cardiac Drift.
+ * Side-by-side equal-weight and equal-height summary tiles for Zone 2 Pace (Efficiency) and Cardiac Drift.
  *
  * @param runsUiState Current [RunsUiState] providing formatted latest-run aerobic labels.
  */
 @Composable
 private fun AerobicMetricsSummaryRow(runsUiState: RunsUiState) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Max),
         horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
     ) {
         AerobicMetricTile(
-            title = "Efficiency (Z2 Pace)",
+            title = "Z2 Pace",
             primaryValue = runsUiState.latestZone2PaceLabel,
             subtitle = "EF ${runsUiState.latestEfficiencyFactorLabel}",
-            modifier = Modifier.weight(HALF_ROW_WEIGHT),
+            modifier = Modifier
+                .weight(HALF_ROW_WEIGHT)
+                .fillMaxHeight(),
         )
         AerobicMetricTile(
             title = "Cardiac Drift",
             primaryValue = runsUiState.latestDriftLabel,
             subtitle = formatDriftStabilitySubtitle(runsUiState.latestRun?.cardiacDrift),
-            modifier = Modifier.weight(HALF_ROW_WEIGHT),
+            modifier = Modifier
+                .weight(HALF_ROW_WEIGHT)
+                .fillMaxHeight(),
         )
     }
 }
@@ -704,6 +730,8 @@ private fun AerobicMetricTile(
                 text = title,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
+                maxLines = SINGLE_LINE_LIMIT,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = primaryValue,

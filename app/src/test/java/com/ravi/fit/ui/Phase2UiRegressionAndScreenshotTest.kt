@@ -179,7 +179,7 @@ class Phase2UiRegressionAndScreenshotTest {
     private fun assertRunsBaseBuilderHeaderAndMetricsDisplayed() {
         composeRule.onNodeWithText("60-Min Continuous Zone 2").assertIsDisplayed()
         composeRule.onNodeWithText("Suggested next long run:", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Efficiency (Z2 Pace)").assertIsDisplayed()
+        composeRule.onNodeWithText("Z2 Pace").assertIsDisplayed()
         composeRule.onNodeWithText("Cardiac Drift").assertIsDisplayed()
         composeRule.onNodeWithText("3.2%").assertIsDisplayed()
     }
@@ -206,7 +206,7 @@ class Phase2UiRegressionAndScreenshotTest {
     private fun switchToNrcStageOnRunsAndVerify100PercentEasy() {
         composeRule.onNodeWithTag("runs_stage_nrc").performScrollTo().performClick()
         composeRule.onNodeWithText(
-            "Two-Stage Aerobic Engine • Fitbit Watch Sensor + NRC Audio",
+            "Fitbit Watch Sensor + NRC Audio",
         ).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("NRC Plan 80/20 Balance").assertIsDisplayed()
         composeRule.onNodeWithText("100% Easy / 0% Hard").assertIsDisplayed()
