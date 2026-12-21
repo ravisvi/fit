@@ -42,7 +42,7 @@ class RoomSyncMapperTest {
     }
 
     @Test
-    fun coachMessage_roundTripPreservesAllFields() {
+    fun coachMessage_roundTripPreservesAllFields_andDocIdIsIndependentOfLocalPk() {
         val original = CoachMessageEntity(
             id = 42L,
             workoutKey = "run:hc-run-123",
@@ -55,11 +55,24 @@ class RoomSyncMapperTest {
         val map = RoomSyncMapper.toMap(original)
         assertNoSecretKeys(map)
         val restored = RoomSyncMapper.coachMessageFromMap(map)
-
         assertEquals(original, restored)
+
         val envelope = RoomSyncMapper.toSyncRecord(original)
-        assertEquals("42", envelope.docId)
+        assertTrue(envelope.docId.startsWith("msg_"))
+        assertFalse(envelope.docId.contains("/"))
         assertEquals(original.createdAtEpochMillis, envelope.updatedAtEpochMillis)
+
+        // Same logical message with a different local SQLite PK must yield the identical docId.
+        val differentLocalPk = original.copy(id = 1L)
+        assertEquals(envelope.docId, RoomSyncMapper.toSyncRecord(differentLocalPk).docId)
+
+        // Distinct workout with the same local SQLite PK must yield a distinct docId.
+        val otherDeviceSamePk = original.copy(id = 42L, workoutKey = "strength:sess-other")
+        assertFalse(envelope.docId == RoomSyncMapper.toSyncRecord(otherDeviceSamePk).docId)
+
+        // Omitting local PK in map safely defaults to 0L.
+        val withoutPk = RoomSyncMapper.coachMessageFromMap(map - "id")
+        assertEquals(0L, withoutPk.id)
     }
 
     @Test
@@ -182,8 +195,27 @@ class RoomSyncMapperTest {
             entity = unloggedSet,
             fallbackUpdatedAtEpochMillis = 1_734_000_600_000L,
         )
-        assertEquals("102", unloggedEnvelope.docId)
+        assertTrue(unloggedEnvelope.docId.startsWith("set_"))
+        assertFalse(unloggedEnvelope.docId.contains("/"))
         assertEquals(1_734_000_600_000L, unloggedEnvelope.updatedAtEpochMillis)
+
+        // Same logical set with a different local SQLite PK must yield the identical docId.
+        val differentLocalPk = unloggedSet.copy(setId = 1L)
+        assertEquals(
+            unloggedEnvelope.docId,
+            RoomSyncMapper.toSyncRecord(differentLocalPk, fallbackUpdatedAtEpochMillis = 1_734_000_600_000L).docId,
+        )
+
+        // Different session with the exact same local SQLite PK must yield a distinct docId.
+        val otherDeviceSamePk = unloggedSet.copy(setId = 102L, sessionId = "sess-other")
+        assertFalse(
+            unloggedEnvelope.docId ==
+                RoomSyncMapper.toSyncRecord(otherDeviceSamePk, fallbackUpdatedAtEpochMillis = 1_734_000_600_000L).docId,
+        )
+
+        // Omitting local PK in map safely defaults to 0L.
+        val withoutPk = RoomSyncMapper.sessionSetFromMap(RoomSyncMapper.toMap(unloggedSet) - "setId")
+        assertEquals(0L, withoutPk.setId)
     }
 
     @Test
