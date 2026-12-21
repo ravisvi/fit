@@ -449,7 +449,7 @@ class Phase3And4UiRegressionAndScreenshotTest {
      */
     private fun assertTodayDeduplicatedAdherenceAndCapture() {
         composeRule.onNodeWithTag("hc_banner").assertDoesNotExist()
-        composeRule.onNodeWithText("1 / 3 Workouts This Week").assertIsDisplayed()
+        composeRule.onNodeWithText("1/3 · Share ↗").assertIsDisplayed()
         capturePixelScreenshot(SHOT_01_TODAY_DEDUP_LIGHT)
     }
 
