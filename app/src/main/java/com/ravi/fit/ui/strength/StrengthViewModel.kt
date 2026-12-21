@@ -1551,7 +1551,7 @@ class StrengthViewModel(
         val repo = coachRepository ?: return
         tailorRefineJob = viewModelScope.launch {
             val settings = settingsRepository?.settingsFlow?.firstOrNull()
-            val modelId = settings?.coachModel?.modelId ?: GeminiCoachClient.DEFAULT_MODEL_ID
+            val modelId = settings?.resolveEffectiveCoachModelId() ?: GeminiCoachClient.DEFAULT_MODEL_ID
             val athleteProfileSummary = settings?.athleteProfileSummary ?: RunCoachContext.DEFAULT_ATHLETE_PROFILE
             val bundle = try {
                 repo.tailorWorkoutWithGemini(

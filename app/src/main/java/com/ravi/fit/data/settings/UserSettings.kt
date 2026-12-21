@@ -90,6 +90,17 @@ data class UserSettings(
     }
 
     /**
+     * Resolves a concise human-readable display label for the concrete effective Gemini model
+     * ([resolveEffectiveCoachModelId]), expanding `"auto"` to the active cached or fallback model label.
+     */
+    fun resolveEffectiveModelDisplayLabel(): String {
+        val effectiveId = resolveEffectiveCoachModelId()
+        return cachedCoachModels.firstOrNull { it.modelId.equals(effectiveId, ignoreCase = true) }?.displayLabel
+            ?: GeminiCoachModel.entries.firstOrNull { it.modelId.equals(effectiveId, ignoreCase = true) }?.displayLabel
+            ?: effectiveId
+    }
+
+    /**
      * Default physiological bounds and validation constants for [UserSettings].
      */
     companion object {
