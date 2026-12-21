@@ -732,6 +732,11 @@ fun TimerAlertsSettingsCard(
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
+            Text(
+                text = "Haptics-Only Timer • Zero Audio Focus — timers use haptics and visual alerts only so Spotify, podcasts, and NRC are never paused or ducked.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -379,7 +379,8 @@ class FeedbackReporterTest {
         strengthViewModel.startQuickTimer(label = "Rest Timer", durationSeconds = 90)
         awaitCondition { strengthViewModel.uiState.value.restTimer.isRunning }
 
-        // Open sticky FeedbackSheet from ActiveStrengthScreen without scrolling.
+        // Open sticky FeedbackSheet from ActiveStrengthScreen top bar without scrolling or bottom footer.
+        composeRule.onNodeWithText("Report Bug / Send Feedback").assertDoesNotExist()
         composeRule.onAllNodesWithTag("global_feedback_trigger").assertCountEquals(1)
         composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("feedback_sheet").assertIsDisplayed()
@@ -522,10 +523,11 @@ class FeedbackReporterTest {
         awaitCondition { strengthViewModel.uiState.value.templates.isNotEmpty() }
         composeRule.onNodeWithTag("nav_strength").performClick()
 
-        // 1. TemplateStudioScreen: scroll to bottom button and open sticky feedback trigger.
+        // 1. TemplateStudioScreen: scroll to bottom button and open top-bar feedback trigger (no bottom bar).
         composeRule.onNodeWithTag("open_new_template_studio_button").performClick()
         composeRule.onNodeWithTag("template_studio_screen").assertIsDisplayed()
         composeRule.onNodeWithTag("studio_open_picker_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Report Bug / Send Feedback").assertDoesNotExist()
         composeRule.onAllNodesWithTag("global_feedback_trigger").assertCountEquals(1)
         composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("feedback_sheet").assertIsDisplayed()
@@ -533,13 +535,14 @@ class FeedbackReporterTest {
         composeRule.onNodeWithTag("feedback_sheet").assertDoesNotExist()
         composeRule.onNodeWithTag("studio_back_button").performClick()
 
-        // 2. ActiveStrengthScreen (GuidedCircuitPlayerCard): scroll to bottom notes and open sticky trigger.
+        // 2. ActiveStrengthScreen (GuidedCircuitPlayerCard): scroll to bottom notes and open top-bar trigger.
         composeRule.onNodeWithTag("start_template_${StrengthSeedCatalog.TEMPLATE_HOME_CIRCUIT}")
             .performScrollTo()
             .performClick()
         awaitCondition { strengthViewModel.uiState.value.activeSession != null }
         composeRule.onNodeWithTag("guided_circuit_player_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("strength_session_notes_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Report Bug / Send Feedback").assertDoesNotExist()
         composeRule.onAllNodesWithTag("global_feedback_trigger").assertCountEquals(1)
         composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("feedback_sheet").assertIsDisplayed()

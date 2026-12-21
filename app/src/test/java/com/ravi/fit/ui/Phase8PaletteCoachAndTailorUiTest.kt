@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.os.Looper
 import android.view.View
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -23,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.lifecycle.ViewModelProvider
@@ -413,7 +416,9 @@ class Phase8PaletteCoachAndTailorUiTest {
         assertEquals(3, topSet.targetRir)
         assertNull(workingSet.rir)
         assertEquals(3, workingSet.targetRir)
-        composeRule.onAllNodes(hasText("🎯3")).onFirst().performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodes(hasText("🎯3")).assertCountEquals(ZERO_INT)
+        composeRule.onNodeWithTag("rir_${workingSet.setId}_3").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("rir_target_dot_${workingSet.setId}_3", useUnmergedTree = true).assertIsDisplayed()
 
         composeRule.onNodeWithTag("complete_set_${topSet.setId}").performScrollTo().performClick()
         awaitCondition {
@@ -1025,6 +1030,62 @@ class Phase8PaletteCoachAndTailorUiTest {
             .performScrollTo()
             .assertIsDisplayed()
         composeRule.onAllNodes(hasText("\"reply\":", substring = true)).assertCountEquals(ZERO_INT)
+    }
+
+    /**
+     * Regression test for Issue #99: verifies `CircuitPlayer` renders the full routine title
+     * without ellipsization, omits the internal `"Haptics-Only Timer • Zero Audio Focus"` active
+     * workout header, places `global_feedback_trigger` in the sticky top bar without a bottom
+     * footer, and surfaces the haptics-only / zero audio focus explanation in `SettingsScreen`.
+     */
+    @Test
+    fun circuitPlayerAndSettings_renderReadableTitleTopBarFeedbackAndSettingsTimerCopy() {
+        val nowMillis = System.currentTimeMillis()
+        val fixture = createPhase8Fixture(rawRuns = emptyList(), initialClockMillis = nowMillis)
+
+        mountPhase8FitApp(fixture = fixture, darkTheme = true)
+        composeRule.onNodeWithTag("nav_strength").performClick()
+        awaitCondition { fixture.strengthViewModel.uiState.value.templates.isNotEmpty() }
+
+        composeRule.onNodeWithTag("start_template_${StrengthSeedCatalog.TEMPLATE_HOME_CIRCUIT}")
+            .performScrollTo()
+            .performClick()
+        awaitCondition {
+            fixture.strengthViewModel.uiState.value.activeSession?.sourceTemplateId ==
+                StrengthSeedCatalog.TEMPLATE_HOME_CIRCUIT
+        }
+
+        composeRule.onNodeWithText("Home Full Body (Timed Circuit)").assertIsDisplayed()
+        val titleNode = composeRule.onNodeWithText("Home Full Body (Timed Circuit)").fetchSemanticsNode()
+        val layoutResults = mutableListOf<TextLayoutResult>()
+        val action = titleNode.config.getOrNull(SemanticsActions.GetTextLayoutResult)
+        assertTrue("Expected GetTextLayoutResult on circuit title", action?.action?.invoke(layoutResults) == true)
+        assertTrue("Expected non-empty TextLayoutResult", layoutResults.isNotEmpty())
+        layoutResults.forEach { result ->
+            assertFalse(
+                "Expected circuit top-bar title not to ellipsize",
+                (0 until result.lineCount).any(result::isLineEllipsized),
+            )
+        }
+
+        composeRule.onNodeWithText("Haptics-Only Timer • Zero Audio Focus").assertDoesNotExist()
+        composeRule.onNodeWithText("Report Bug / Send Feedback").assertDoesNotExist()
+
+        val feedbackBounds = composeRule.onNodeWithTag("global_feedback_trigger").getUnclippedBoundsInRoot()
+        val finishBounds = composeRule.onNodeWithTag("top_finish_workout_button").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected feedback trigger aligned in sticky top bar with Finish button",
+            kotlin.math.abs((feedbackBounds.top + feedbackBounds.height / 2f).value -
+                (finishBounds.top + finishBounds.height / 2f).value) <= 12f,
+        )
+
+        composeRule.onNodeWithTag("active_workout_back_button").performClick()
+        composeRule.onNodeWithTag("nav_settings").performClick()
+        composeRule.onNodeWithTag("timer_alerts_settings_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "Haptics-Only Timer • Zero Audio Focus",
+            substring = true,
+        ).performScrollTo().assertIsDisplayed()
     }
 
     private fun seedCompletedHeavySquat(

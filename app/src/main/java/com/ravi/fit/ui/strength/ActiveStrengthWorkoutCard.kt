@@ -1,5 +1,6 @@
 package com.ravi.fit.ui.strength
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,7 +12,9 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -42,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -50,6 +54,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -149,6 +155,12 @@ private val RirDashLength = 6.dp
 
 /** Inset padding keeping the dashed outline cleanly inside chip bounds. */
 private val RirDashInset = 1.dp
+
+/** Diameter of the Cobalt target indicator dot rendered below the target `RIR` digit. */
+private val RirTargetDotSize = 5.dp
+
+/** Vertical spacing between the `RIR` digit and its target dot indicator. */
+private val RirLabelDotSpacing = 2.dp
 
 private const val FLEX_WEIGHT = 1f
 private const val HALF_ROW_WEIGHT = 1f
@@ -408,13 +420,13 @@ private fun DiscardWorkoutConfirmDialog(
 }
 
 /**
- * Renders the active workout title, Zero Audio Focus caption, guided circuit player & quick
+ * Renders the optional focus cue banner, optional inline title, guided circuit player & quick
  * interval buttons, and optional inline rest countdown banner.
  *
  * @param session Active [ActiveWorkoutSession] supplying title and interval defaults.
  * @param restTimer Current [RestTimerState] driving the active countdown banner.
  * @param circuitPlayer Current [CircuitPlayerState] driving [GuidedCircuitPlayerCard].
- * @param showInlineRestBanner `true` to show [ActiveRestTimerBanner] inline; `false` when sticky in parent.
+ * @param showInlineRestBanner `true` to show inline title and [ActiveRestTimerBanner]; `false` when sticky in parent.
  * @param callbacks [StrengthLoggerCallbacks] handling quick-timer and guided-circuit actions.
  */
 @Composable
@@ -435,15 +447,8 @@ private fun ActiveWorkoutHeaderSection(
                 focusBadge = session.sessionFocusBadge,
             )
         }
-        Column(verticalArrangement = Arrangement.spacedBy(CompactGap)) {
-            if (showInlineRestBanner) {
-                Text(text = session.title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
-            }
-            Text(
-                text = "Haptics-Only Timer • Zero Audio Focus",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
+        if (showInlineRestBanner) {
+            Text(text = session.title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
         }
         if (session.isTimedCircuit) {
             GuidedCircuitPlayerCard(
@@ -2110,12 +2115,12 @@ private fun InlineExactSetEditorRow(
 
 /**
  * Compact high-contrast `Reps left` (`0..4`) chip selector rendered for non-timed working and top
- * sets, showing an honest `🎯` Cobalt dashed outline on [targetRir] only while uncompleted and
- * [selectedRir] is `null`, Coral on logged `RIR 0`, and Emerald on logged `RIR 1..4`.
+ * sets, showing a Cobalt dashed outline and centered target dot beneath [targetRir] only while
+ * uncompleted and [selectedRir] is `null`, Coral on logged `RIR 0`, and Emerald on logged `RIR 1..4`.
  *
  * @param setId Unique identifier of the set row.
  * @param selectedRir Currently logged RIR (`0..4`), or `null` if unset.
- * @param targetRir Optional prescribed target Reps-in-Reserve (`0..4`) rendered as a dashed `🎯` hint.
+ * @param targetRir Optional prescribed target Reps-in-Reserve (`0..4`) highlighted with a dashed outline and target dot.
  * @param isCompleted `true` once the set has been checked off (`Done ✓`).
  * @param onSelectRir Callback invoked with `(setId, rir)` when an RIR chip is tapped.
  */
@@ -2190,23 +2195,50 @@ private fun SetRirSelectorRow(
                 } else {
                     FilterChipDefaults.filterChipBorder(enabled = true, selected = selectedRir == rir)
                 }
+                val targetSemanticsModifier = if (isTargetHighlight) {
+                    Modifier.semantics { stateDescription = "Target" }
+                } else {
+                    Modifier
+                }
                 FilterChip(
                     selected = selectedRir == rir,
                     onClick = { onSelectRir(setId, rir) },
                     colors = chipColors,
                     border = chipBorder,
                     label = {
-                        Text(
-                            text = if (isTargetHighlight) "🎯$rir" else rir.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = SINGLE_LINE,
-                            softWrap = false,
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(RirLabelDotSpacing),
+                        ) {
+                            Text(
+                                text = rir.toString(),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isTargetHighlight || selectedRir == rir) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Medium
+                                },
+                                maxLines = SINGLE_LINE,
+                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (isTargetHighlight) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(RirTargetDotSize)
+                                        .clip(CircleShape)
+                                        .background(semantics.coachAccent)
+                                        .testTag("rir_target_dot_${setId}_$rir"),
+                                )
+                            }
+                        }
                     },
                     modifier = Modifier
                         .weight(FLEX_WEIGHT)
                         .defaultMinSize(minHeight = TouchTargetMinSize)
                         .then(dashedBorderModifier)
+                        .then(targetSemanticsModifier)
                         .testTag("rir_${setId}_$rir"),
                 )
             }

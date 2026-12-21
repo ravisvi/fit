@@ -70,7 +70,7 @@ import kotlinx.coroutines.launch
 private val ScreenPadding = 16.dp
 
 /** Horizontal padding inside the sticky top header bar. */
-private val TopBarHorizontalPadding = 8.dp
+private val TopBarHorizontalPadding = 4.dp
 
 /** Vertical padding inside the sticky top header bar. */
 private val TopBarVerticalPadding = 8.dp
@@ -79,7 +79,7 @@ private val TopBarVerticalPadding = 8.dp
 private val TopBarElevation = 2.dp
 
 /** Horizontal gap between top bar controls and titles. */
-private val TopBarGap = 8.dp
+private val TopBarGap = 4.dp
 
 /** Corner radius for the elapsed workout duration badge. */
 private val ElapsedBadgeCornerRadius = 10.dp
@@ -97,16 +97,22 @@ private val StickyTimerVerticalPadding = 8.dp
 private val TouchTargetMinSize = 48.dp
 
 /** Horizontal padding inside the compact `"✨ Tailor"` sticky bar button. */
-private val TailorButtonHorizontalPadding = 10.dp
+private val TailorButtonHorizontalPadding = 8.dp
 
 /** Vertical padding inside the compact `"✨ Tailor"` sticky bar button. */
 private val TailorButtonVerticalPadding = 4.dp
+
+/** Horizontal padding inside the sticky `"Finish"` button to preserve title room on narrow screens. */
+private val FinishButtonHorizontalPadding = 14.dp
+
+/** Vertical padding inside the sticky `"Finish"` button. */
+private val FinishButtonVerticalPadding = 4.dp
 
 /** Corner radius for the collapsed `"🎯 ..."` focus pill in the sticky top bar. */
 private val FocusPillCornerRadius = 10.dp
 
 /** Horizontal separation between `"✨ Tailor"` and `"Finish"` to prevent mis-taps. */
-private val TopBarActionSpacing = 12.dp
+private val TopBarActionSpacing = 8.dp
 
 /** Vertical gap between action row and full-width title/badge block in expanded top bar mode. */
 private val TopBarExpandedRowSpacing = 4.dp
@@ -116,7 +122,7 @@ private val FinishDialogSpacing = 12.dp
 
 private const val FULL_WEIGHT = 1f
 private const val SINGLE_LINE = 1
-private const val EXPANDED_TITLE_MAX_LINES = 2
+private const val TITLE_MAX_LINES = 2
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.15f
 private const val MILLIS_PER_SECOND = 1_000L
 private const val ZERO_SECONDS = 0L
@@ -175,6 +181,7 @@ fun ActiveStrengthScreen(
             showCollapsedFocusBadge = anySetCompleted,
             finishButtonEnabled = !viewState.showFinishTemplatePrompt,
             onBack = onBack,
+            onOpenFeedback = onOpenFeedback,
             onOpenTailor = { callbacks.onOpenTailorSheet(session.sourceTemplateId, true) },
             onFinish = callbacks.onRequestFinish,
         )
@@ -218,9 +225,6 @@ fun ActiveStrengthScreen(
                     .padding(ScreenPadding),
             )
         }
-        if (onOpenFeedback != null) {
-            StickyFeedbackFooterBar(onOpenFeedback = onOpenFeedback)
-        }
     }
 
     if (viewState.tailorSheet.isOpen && viewState.tailorSheet.isApplyToActiveSession) {
@@ -246,45 +250,28 @@ fun ActiveStrengthScreen(
 }
 
 /**
- * Slim sticky bottom bar pinned outside scroll containers on full-screen strength routes so
- * `"global_feedback_trigger"` stays reachable at any scroll offset without crowding sticky top
- * actions or overlapping interactive workout rows.
+ * Compact `48.dp` top-bar icon button opening the global in-app Feedback & Bug Reporter sheet
+ * on full-screen strength routes without consuming vertical gym-floor scrolling space.
  *
  * @param onOpenFeedback Callback opening the global in-app Feedback & Bug Reporter sheet.
- * @param modifier Optional [Modifier] applied to the outer footer container.
+ * @param modifier Optional [Modifier] applied to the icon button.
  */
 @Composable
-internal fun StickyFeedbackFooterBar(
+internal fun TopBarFeedbackIconButton(
     onOpenFeedback: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        tonalElevation = TopBarElevation,
-        color = MaterialTheme.colorScheme.surface,
-        modifier = modifier.fillMaxWidth(),
+    IconButton(
+        onClick = onOpenFeedback,
+        modifier = modifier
+            .defaultMinSize(TouchTargetMinSize, TouchTargetMinSize)
+            .testTag("global_feedback_trigger"),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider()
-            TextButton(
-                onClick = onOpenFeedback,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = TouchTargetMinSize)
-                    .testTag("global_feedback_trigger"),
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_sf_feedback),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.width(TopBarGap))
-                Text(
-                    text = "Report Bug / Send Feedback",
-                    maxLines = SINGLE_LINE,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        Icon(
+            painter = painterResource(id = R.drawable.ic_sf_feedback),
+            contentDescription = "Send feedback or report bug",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -361,6 +348,7 @@ private fun FinishTemplateChoiceDialog(
  * @param showCollapsedFocusBadge `true` once Set 1 is completed and the inline focus card collapses.
  * @param finishButtonEnabled Whether the sticky `"Finish"` button accepts taps (disabled while modal is open).
  * @param onBack Callback popping back to the Strength Hub while keeping the workout active.
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param onOpenTailor Callback opening [TailorWorkoutSheet] to adjust remaining uncompleted sets.
  * @param onFinish Callback initiating workout completion.
  */
@@ -373,6 +361,7 @@ private fun ActiveWorkoutStickyTopBar(
     showCollapsedFocusBadge: Boolean,
     finishButtonEnabled: Boolean,
     onBack: () -> Unit,
+    onOpenFeedback: (() -> Unit)?,
     onOpenTailor: () -> Unit,
     onFinish: () -> Unit,
 ) {
@@ -398,6 +387,7 @@ private fun ActiveWorkoutStickyTopBar(
                 showCollapsedFocusBadge = showCollapsedFocusBadge,
                 finishButtonEnabled = finishButtonEnabled,
                 onBack = onBack,
+                onOpenFeedback = onOpenFeedback,
                 onOpenTailor = onOpenTailor,
                 onFinish = onFinish,
                 modifier = containerModifier,
@@ -411,6 +401,7 @@ private fun ActiveWorkoutStickyTopBar(
                 showCollapsedFocusBadge = showCollapsedFocusBadge,
                 finishButtonEnabled = finishButtonEnabled,
                 onBack = onBack,
+                onOpenFeedback = onOpenFeedback,
                 onOpenTailor = onOpenTailor,
                 onFinish = onFinish,
                 modifier = containerModifier,
@@ -421,7 +412,7 @@ private fun ActiveWorkoutStickyTopBar(
 
 /**
  * Single-row sticky top bar layout used at standard font scales when at most one secondary badge
- * accompanies the elapsed timer.
+ * accompanies the elapsed timer, permitting a 2-line title so longer circuit names stay readable.
  *
  * @param title Active workout title.
  * @param elapsedSeconds Live elapsed duration in whole seconds.
@@ -430,6 +421,7 @@ private fun ActiveWorkoutStickyTopBar(
  * @param showCollapsedFocusBadge `true` once Set 1 is completed.
  * @param finishButtonEnabled Whether `"Finish"` accepts taps.
  * @param onBack Callback popping back to the Strength Hub.
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param onOpenTailor Callback opening [TailorWorkoutSheet].
  * @param onFinish Callback initiating workout completion.
  * @param modifier [Modifier] providing width and outer bar padding.
@@ -443,6 +435,7 @@ private fun CompactStickyTopBarContent(
     showCollapsedFocusBadge: Boolean,
     finishButtonEnabled: Boolean,
     onBack: () -> Unit,
+    onOpenFeedback: (() -> Unit)?,
     onOpenTailor: () -> Unit,
     onFinish: () -> Unit,
     modifier: Modifier = Modifier,
@@ -457,7 +450,7 @@ private fun CompactStickyTopBarContent(
             modifier = Modifier.weight(FULL_WEIGHT),
             verticalArrangement = Arrangement.spacedBy(ElapsedBadgeVerticalPadding),
         ) {
-            StickyTopBarTitle(title = title, maxLines = SINGLE_LINE)
+            StickyTopBarTitle(title = title, maxLines = TITLE_MAX_LINES)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(TopBarGap),
@@ -473,6 +466,7 @@ private fun CompactStickyTopBarContent(
         }
         StickyTopBarActions(
             finishButtonEnabled = finishButtonEnabled,
+            onOpenFeedback = onOpenFeedback,
             onOpenTailor = onOpenTailor,
             onFinish = onFinish,
         )
@@ -491,6 +485,7 @@ private fun CompactStickyTopBarContent(
  * @param showCollapsedFocusBadge `true` once Set 1 is completed.
  * @param finishButtonEnabled Whether `"Finish"` accepts taps.
  * @param onBack Callback popping back to the Strength Hub.
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param onOpenTailor Callback opening [TailorWorkoutSheet].
  * @param onFinish Callback initiating workout completion.
  * @param modifier [Modifier] providing width and outer bar padding.
@@ -505,6 +500,7 @@ private fun ExpandedStickyTopBarContent(
     showCollapsedFocusBadge: Boolean,
     finishButtonEnabled: Boolean,
     onBack: () -> Unit,
+    onOpenFeedback: (() -> Unit)?,
     onOpenTailor: () -> Unit,
     onFinish: () -> Unit,
     modifier: Modifier = Modifier,
@@ -522,6 +518,7 @@ private fun ExpandedStickyTopBarContent(
             Spacer(modifier = Modifier.weight(FULL_WEIGHT))
             StickyTopBarActions(
                 finishButtonEnabled = finishButtonEnabled,
+                onOpenFeedback = onOpenFeedback,
                 onOpenTailor = onOpenTailor,
                 onFinish = onFinish,
             )
@@ -532,7 +529,7 @@ private fun ExpandedStickyTopBarContent(
                 .padding(horizontal = TopBarGap),
             verticalArrangement = Arrangement.spacedBy(ElapsedBadgeVerticalPadding),
         ) {
-            StickyTopBarTitle(title = title, maxLines = EXPANDED_TITLE_MAX_LINES)
+            StickyTopBarTitle(title = title, maxLines = TITLE_MAX_LINES)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(TopBarGap),
@@ -591,16 +588,18 @@ private fun StickyTopBarTitle(
 }
 
 /**
- * Shared `"✨ Tailor"` and `"Finish"` action cluster maintaining `>= 48.dp` touch height and
- * [TopBarActionSpacing] separation to prevent accidental mis-taps.
+ * Shared optional feedback icon, `"✨ Tailor"`, and `"Finish"` action cluster maintaining
+ * `>= 48.dp` touch height and [TopBarActionSpacing] separation to prevent accidental mis-taps.
  *
  * @param finishButtonEnabled Whether `"Finish"` accepts taps.
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param onOpenTailor Callback opening [TailorWorkoutSheet].
  * @param onFinish Callback initiating workout completion.
  */
 @Composable
 private fun StickyTopBarActions(
     finishButtonEnabled: Boolean,
+    onOpenFeedback: (() -> Unit)?,
     onOpenTailor: () -> Unit,
     onFinish: () -> Unit,
 ) {
@@ -608,6 +607,9 @@ private fun StickyTopBarActions(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(TopBarActionSpacing),
     ) {
+        if (onOpenFeedback != null) {
+            TopBarFeedbackIconButton(onOpenFeedback = onOpenFeedback)
+        }
         OutlinedButton(
             onClick = onOpenTailor,
             contentPadding = PaddingValues(horizontal = TailorButtonHorizontalPadding, vertical = TailorButtonVerticalPadding),
@@ -620,6 +622,7 @@ private fun StickyTopBarActions(
         Button(
             onClick = onFinish,
             enabled = finishButtonEnabled,
+            contentPadding = PaddingValues(horizontal = FinishButtonHorizontalPadding, vertical = FinishButtonVerticalPadding),
             modifier = Modifier
                 .defaultMinSize(minHeight = TouchTargetMinSize)
                 .testTag("top_finish_workout_button"),

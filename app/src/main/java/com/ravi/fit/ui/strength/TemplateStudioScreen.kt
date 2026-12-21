@@ -12,10 +12,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,6 +50,9 @@ private val ScreenPadding = 16.dp
 
 /** Vertical padding inside the sticky top header bar. */
 private val TopBarVerticalPadding = 8.dp
+
+/** Horizontal padding inside the sticky top header bar. */
+private val TopBarHorizontalPadding = 8.dp
 
 /** Tonal elevation separating the sticky top bar from scrolling routine fields. */
 private val TopBarElevation = 2.dp
@@ -206,6 +213,7 @@ fun TemplateStudioScreen(
             isEditing = draft.editingTemplateId != null,
             canSave = draft.canSave,
             onBack = callbacks.onCloseStudio,
+            onOpenFeedback = onOpenFeedback,
             onSave = callbacks.onSaveTemplate,
         )
         HorizontalDivider()
@@ -215,9 +223,6 @@ fun TemplateStudioScreen(
             onOpenPicker = { showExercisePicker = true },
             modifier = Modifier.weight(FULL_WEIGHT).fillMaxWidth(),
         )
-        if (onOpenFeedback != null) {
-            StickyFeedbackFooterBar(onOpenFeedback = onOpenFeedback)
-        }
     }
 
     if (showExercisePicker) {
@@ -237,12 +242,13 @@ fun TemplateStudioScreen(
 }
 
 /**
- * Sticky top header inside [TemplateStudioScreen] pairing `"← Back"`, the `"New Routine"` /
- * `"Edit Routine"` title, and the `"Save"` button.
+ * Sticky top header inside [TemplateStudioScreen] pairing the back icon button, the
+ * `"New Routine"` / `"Edit Routine"` title, an optional feedback icon button, and the `"Save"` button.
  *
  * @param isEditing `true` when editing an existing template; `false` for a new routine.
  * @param canSave Whether [TemplateStudioDraft.canSave] allows saving.
  * @param onBack Callback closing the studio screen.
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param onSave Callback persisting the configured template draft.
  */
 @Composable
@@ -250,6 +256,7 @@ private fun StudioStickyTopHeader(
     isEditing: Boolean,
     canSave: Boolean,
     onBack: () -> Unit,
+    onOpenFeedback: (() -> Unit)?,
     onSave: () -> Unit,
 ) {
     Surface(
@@ -258,15 +265,20 @@ private fun StudioStickyTopHeader(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = ScreenPadding, vertical = TopBarVerticalPadding),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = TopBarHorizontalPadding, vertical = TopBarVerticalPadding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
         ) {
-            OutlinedButton(
+            IconButton(
                 onClick = onBack,
-                modifier = Modifier.defaultMinSize(minHeight = TouchTargetMinSize).testTag("studio_back_button"),
+                modifier = Modifier
+                    .defaultMinSize(TouchTargetMinSize, TouchTargetMinSize)
+                    .testTag("studio_back_button"),
             ) {
-                Text(text = "← Back")
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to Strength",
+                )
             }
             Text(
                 text = if (isEditing) "Edit Routine" else "New Routine",
@@ -276,6 +288,9 @@ private fun StudioStickyTopHeader(
                 maxLines = SINGLE_LINE,
                 modifier = Modifier.weight(FULL_WEIGHT),
             )
+            if (onOpenFeedback != null) {
+                TopBarFeedbackIconButton(onOpenFeedback = onOpenFeedback)
+            }
             Button(
                 onClick = onSave,
                 enabled = canSave,
