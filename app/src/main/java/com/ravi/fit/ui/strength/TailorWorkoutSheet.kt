@@ -1,11 +1,19 @@
 package com.ravi.fit.ui.strength
 
+import android.animation.ValueAnimator
+import android.provider.Settings
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -31,10 +39,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -82,6 +102,15 @@ private val PillCornerRadius = 16.dp
 /** Corner radius for rationale and diff cards inside the tailor sheet. */
 private val CardCornerRadius = 12.dp
 
+/** Standard hairline border stroke (`1.dp`) for rationale and diff cards. */
+private val HairlineBorderWidth = 1.dp
+
+/** Active Coach thinking border stroke (`1.5.dp`) for the Cobalt→Emerald glow. */
+private val ThinkingGlowBorderWidth = 1.5.dp
+
+/** Subtle outer aura stroke width (`4.dp`) drawn behind the rationale card while thinking. */
+private val ThinkingGlowAuraWidth = 4.dp
+
 /** Horizontal padding inside pills and badges. */
 private val PillHorizontalPadding = 10.dp
 
@@ -97,14 +126,26 @@ private val NudgeButtonPadding = PaddingValues(horizontal = 10.dp, vertical = 4.
 /** Leading check icon size inside selected readiness and time [FilterChip] pills. */
 private val ChipCheckIconSize = 16.dp
 
-/** Border width applied to selected readiness and time [FilterChip] pills. */
+/** Border width applied to readiness and time [FilterChip] pills. */
 private val SelectedChipBorderWidth = 1.dp
+
+/** Zero elevation (`0.dp`) preserving flat hairline card layering. */
+private val ZeroElevation = 0.dp
 
 private const val WEIGHT_NUDGE_LBS = 2.5
 private const val FLEX_WEIGHT = 1f
 private const val SINGLE_LINE = 1
 private const val DIFF_ARROW_TOKEN = " → "
 private const val PREVIEW_WIDTH_DP = 411
+private const val THINKING_GLOW_DURATION_MS = 1_400
+private const val THINKING_GLOW_PHASE_START = 0f
+private const val THINKING_GLOW_PHASE_END = 1f
+private const val THINKING_CONTAINER_BLEND_MAX = 0.35f
+private const val THINKING_STATIC_CONTAINER_BLEND = 0.2f
+private const val THINKING_AURA_ALPHA = 0.18f
+private const val IDLE_RATIONALE_BORDER_ALPHA = 0.55f
+private const val DEFAULT_ANIMATOR_SCALE = 1f
+private const val ZERO_ANIMATOR_SCALE = 0f
 
 /**
  * `0ms` offline-first [ModalBottomSheet] allowing the athlete to tailor a strength workout or timed
@@ -204,9 +245,8 @@ internal fun TailorWorkoutSheetBody(
         ) {
             TailorPrescriptionBody(plan = plan, onNudgeWeight = onNudgeWeight)
         }
-        HorizontalDivider()
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         TailorStickyBottomActions(
-            templateId = plan.templateId,
             isApplyToActiveSession = sheetState.isApplyToActiveSession,
             onConfirmTailored = onConfirmTailored,
             onStartRawTemplate = {
@@ -352,6 +392,7 @@ private fun ReadinessFilterChip(
         border = FilterChipDefaults.filterChipBorder(
             enabled = true,
             selected = selected,
+            borderColor = MaterialTheme.colorScheme.outlineVariant,
             selectedBorderColor = semantics.coachAccent,
             selectedBorderWidth = SelectedChipBorderWidth,
         ),
@@ -361,8 +402,28 @@ private fun ReadinessFilterChip(
 }
 
 /**
- * Cobalt rationale surface explaining why loads, sets, or circuit intervals were adjusted, plus
- * subtle Gemini background refinement status.
+ * Checks whether system animator settings allow continuous UI animations so the Cobalt→Emerald
+ * Coach thinking glow automatically degrades to a calm static frame under reduced motion.
+ */
+@Composable
+private fun isMotionEnabled(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        val scale = runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                DEFAULT_ANIMATOR_SCALE,
+            )
+        }.getOrDefault(DEFAULT_ANIMATOR_SCALE)
+        ValueAnimator.areAnimatorsEnabled() && scale > ZERO_ANIMATOR_SCALE
+    }
+}
+
+/**
+ * Cobalt hairline rationale surface explaining why loads, sets, or circuit intervals were adjusted,
+ * animating a subtle reduced-motion-safe Cobalt→Emerald thinking glow while [isRefiningWithCoach]
+ * is `true`.
  *
  * @param plan Active [TailoredWorkoutPlan].
  * @param isRefiningWithCoach `true` while the background Gemini multi-variant request is in flight.
@@ -381,11 +442,86 @@ private fun TailorRationaleBox(
     )
     if (plan.rationale.isBlank() && statusText == null) return
     val semantics = FitThemeTokens.semanticColors
+    val motionEnabled = isMotionEnabled()
+    val glowPhase = if (isRefiningWithCoach && motionEnabled) {
+        val transition = rememberInfiniteTransition(label = "tailor_coach_thinking_glow")
+        val animatedPhase by transition.animateFloat(
+            initialValue = THINKING_GLOW_PHASE_START,
+            targetValue = THINKING_GLOW_PHASE_END,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = THINKING_GLOW_DURATION_MS,
+                    easing = FastOutSlowInEasing,
+                ),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "tailor_coach_thinking_phase",
+        )
+        animatedPhase
+    } else {
+        THINKING_GLOW_PHASE_START
+    }
+
+    val containerColor = when {
+        isRefiningWithCoach && motionEnabled -> lerp(
+            semantics.coachContainer,
+            semantics.zoneContainer,
+            glowPhase * THINKING_CONTAINER_BLEND_MAX,
+        )
+        isRefiningWithCoach -> lerp(
+            semantics.coachContainer,
+            semantics.zoneContainer,
+            THINKING_STATIC_CONTAINER_BLEND,
+        )
+        else -> semantics.coachContainer
+    }
+    val borderBrush = if (isRefiningWithCoach) {
+        val startColor = lerp(semantics.coachAccent, semantics.zoneAccent, glowPhase)
+        val endColor = lerp(semantics.zoneAccent, semantics.coachAccent, glowPhase)
+        Brush.linearGradient(colors = listOf(startColor, endColor))
+    } else {
+        null
+    }
+    val borderStroke = if (borderBrush != null) {
+        BorderStroke(ThinkingGlowBorderWidth, borderBrush)
+    } else {
+        BorderStroke(HairlineBorderWidth, semantics.coachAccent.copy(alpha = IDLE_RATIONALE_BORDER_ALPHA))
+    }
+    val auraModifier = if (borderBrush != null) {
+        Modifier.drawBehind {
+            val radiusPx = CardCornerRadius.toPx()
+            drawRoundRect(
+                brush = borderBrush,
+                topLeft = Offset.Zero,
+                size = Size(size.width, size.height),
+                cornerRadius = CornerRadius(radiusPx, radiusPx),
+                alpha = THINKING_AURA_ALPHA,
+                style = Stroke(width = ThinkingGlowAuraWidth.toPx()),
+            )
+        }
+    } else {
+        Modifier
+    }
+    val thinkingSemanticsModifier = if (isRefiningWithCoach) {
+        Modifier.semantics {
+            stateDescription = if (motionEnabled) "Thinking glow active" else "Thinking static"
+        }
+    } else {
+        Modifier
+    }
+
     Surface(
         shape = RoundedCornerShape(CardCornerRadius),
-        color = semantics.coachContainer,
+        color = containerColor,
         contentColor = semantics.onCoachContainer,
-        modifier = Modifier.fillMaxWidth().testTag("tailor_rationale_box"),
+        border = borderStroke,
+        tonalElevation = ZeroElevation,
+        shadowElevation = ZeroElevation,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(auraModifier)
+            .then(thinkingSemanticsModifier)
+            .testTag("tailor_rationale_box"),
     ) {
         Column(modifier = Modifier.padding(CardInnerPadding), verticalArrangement = Arrangement.spacedBy(TightSpacing)) {
             if (plan.rationale.isNotBlank()) {
@@ -396,7 +532,11 @@ private fun TailorRationaleBox(
                     text = statusText,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = semantics.coachAccent,
+                    color = if (isRefiningWithCoach) {
+                        lerp(semantics.coachAccent, semantics.zoneAccent, glowPhase)
+                    } else {
+                        semantics.coachAccent
+                    },
                 )
             }
         }
@@ -426,7 +566,7 @@ private fun TailorPrescriptionBody(
 }
 
 /**
- * Interval-only prescription card for timed circuits showing rounds, work/transition/rest
+ * Interval-only hairline prescription card for timed circuits showing rounds, work/transition/rest
  * durations, estimated total minutes, and station names with zero `lb` or `RIR` text.
  *
  * @param spec [TailoredCircuitSpec] prescribing rounds and interval durations.
@@ -439,7 +579,10 @@ private fun TailoredCircuitSpecCard(
 ) {
     Surface(
         shape = RoundedCornerShape(CardCornerRadius),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = ZeroElevation,
+        shadowElevation = ZeroElevation,
         modifier = Modifier.fillMaxWidth().testTag("tailor_circuit_spec_card"),
     ) {
         Column(modifier = Modifier.padding(CardInnerPadding), verticalArrangement = Arrangement.spacedBy(TightSpacing)) {
@@ -465,7 +608,7 @@ private fun TailoredCircuitSpecCard(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary,
             )
-            HorizontalDivider()
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             stations.forEach { station ->
                 val stationSeconds = station.prescribedSets.firstOrNull()?.repsOrSeconds ?: spec.prescribedWorkSeconds
                 val stationSets = station.prescribedSets.size
@@ -492,8 +635,8 @@ private fun TailoredCircuitSpecCard(
 }
 
 /**
- * Single exercise diff card showing exercise name, optional Cobalt Coach swap provenance caption,
- * styled before/after summary (strikethrough old load, bold new load, and set-count delta),
+ * Single hairline exercise diff card showing exercise name, optional Cobalt Coach swap provenance
+ * caption, styled before/after summary (strikethrough old load, bold new load, and set-count delta),
  * `🎯 RIR` Cobalt badge, and `48.dp` `−2.5` / `+2.5` buttons when untimed and weighted or assisted.
  *
  * @param diff [TailoredExerciseDiff] row to display.
@@ -516,7 +659,10 @@ private fun TailoredStrengthDiffRow(
 
     Surface(
         shape = RoundedCornerShape(CardCornerRadius),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = ZeroElevation,
+        shadowElevation = ZeroElevation,
         modifier = Modifier.fillMaxWidth().testTag("tailor_diff_${diff.slotIndex}"),
     ) {
         Column(modifier = Modifier.padding(CardInnerPadding), verticalArrangement = Arrangement.spacedBy(TightSpacing)) {
@@ -629,14 +775,12 @@ private fun buildStyledDiffSummary(
  * Sticky bottom CTA bar presenting the primary Cobalt tailored launch/apply button and an optional
  * `"Use last loads instead"` fallback action.
  *
- * @param templateId Target template slug.
  * @param isApplyToActiveSession `true` when applying mid-session rather than starting fresh.
  * @param onConfirmTailored Callback starting or applying the tailored workout.
  * @param onStartRawTemplate Callback starting the raw template with previous loads.
  */
 @Composable
 private fun TailorStickyBottomActions(
-    templateId: String,
     isApplyToActiveSession: Boolean,
     onConfirmTailored: () -> Unit,
     onStartRawTemplate: () -> Unit,
@@ -693,7 +837,7 @@ private fun resolveCoachRefinementStatus(
 /**
  * Builds a sample [TailorSheetUiState] for Compose Previews.
  */
-private fun buildPreviewTailorSheetState(): TailorSheetUiState {
+private fun buildPreviewTailorSheetState(isRefining: Boolean = false): TailorSheetUiState {
     val template = StrengthSeedCatalog.defaultTemplates()
         .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT }
     val diff0 = TailoredExerciseDiff(
@@ -725,13 +869,14 @@ private fun buildPreviewTailorSheetState(): TailorSheetUiState {
         legsReadiness = LegsReadiness.NORMAL,
         timeBudget = TimeBudget.FULL,
         exerciseDiffs = listOf(diff0),
-        isCoachRefined = true,
+        isCoachRefined = !isRefining,
     )
     return TailorSheetUiState(
         isOpen = true,
         template = template,
         activePlan = plan,
-        coachAdjustedCount = 2,
+        isRefiningWithCoach = isRefining,
+        coachAdjustedCount = if (isRefining) 0 else 2,
     )
 }
 
@@ -759,12 +904,12 @@ private fun TailorWorkoutSheetLightPreview() {
 }
 
 /**
- * Dark-mode Compose Preview of [TailorWorkoutSheetBody].
+ * Dark-mode Compose Preview of [TailorWorkoutSheetBody] with active Coach thinking glow.
  */
-@Preview(name = "Tailor Workout Sheet - Dark", widthDp = PREVIEW_WIDTH_DP, showBackground = true)
+@Preview(name = "Tailor Workout Sheet - Dark Thinking", widthDp = PREVIEW_WIDTH_DP, showBackground = true)
 @Composable
 private fun TailorWorkoutSheetDarkPreview() {
-    val state = buildPreviewTailorSheetState()
+    val state = buildPreviewTailorSheetState(isRefining = true)
     FitTheme(darkTheme = true) {
         Surface {
             TailorWorkoutSheetBody(

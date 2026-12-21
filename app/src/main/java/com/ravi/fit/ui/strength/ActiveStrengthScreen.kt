@@ -13,14 +13,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -43,6 +46,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -75,8 +80,8 @@ private val TopBarHorizontalPadding = 4.dp
 /** Vertical padding inside the sticky top header bar. */
 private val TopBarVerticalPadding = 8.dp
 
-/** Tonal elevation separating the sticky top bar from scrollable exercises. */
-private val TopBarElevation = 2.dp
+/** Flat elevation (`0.dp`) preserving crisp hairline separation under the sticky top bar. */
+private val TopBarElevation = 0.dp
 
 /** Horizontal gap between top bar controls and titles. */
 private val TopBarGap = 4.dp
@@ -96,14 +101,14 @@ private val StickyTimerVerticalPadding = 8.dp
 /** Minimum touch height and width (`48.dp`) for sticky top bar actions. */
 private val TouchTargetMinSize = 48.dp
 
-/** Horizontal padding inside the compact `"✨ Tailor"` sticky bar button. */
-private val TailorButtonHorizontalPadding = 8.dp
+/** Horizontal padding inside the compact `"✨"` Tailor sticky bar button. */
+private val TailorButtonHorizontalPadding = 10.dp
 
-/** Vertical padding inside the compact `"✨ Tailor"` sticky bar button. */
+/** Vertical padding inside the compact `"✨"` Tailor sticky bar button. */
 private val TailorButtonVerticalPadding = 4.dp
 
 /** Horizontal padding inside the sticky `"Finish"` button to preserve title room on narrow screens. */
-private val FinishButtonHorizontalPadding = 14.dp
+private val FinishButtonHorizontalPadding = 12.dp
 
 /** Vertical padding inside the sticky `"Finish"` button. */
 private val FinishButtonVerticalPadding = 4.dp
@@ -111,8 +116,8 @@ private val FinishButtonVerticalPadding = 4.dp
 /** Corner radius for the collapsed `"🎯 ..."` focus pill in the sticky top bar. */
 private val FocusPillCornerRadius = 10.dp
 
-/** Horizontal separation between `"✨ Tailor"` and `"Finish"` to prevent mis-taps. */
-private val TopBarActionSpacing = 8.dp
+/** Horizontal separation between `"✨"` Tailor, `"Finish"`, and `"⋮"` to prevent mis-taps. */
+private val TopBarActionSpacing = 6.dp
 
 /** Vertical gap between action row and full-width title/badge block in expanded top bar mode. */
 private val TopBarExpandedRowSpacing = 4.dp
@@ -132,8 +137,8 @@ private const val PREVIEW_HEIGHT_DP = 891
 
 /**
  * Dedicated full-screen active workout route hiding bottom navigation so athletes get maximum
- * gym-floor visibility, a sticky minimize/elapsed/finish top bar, mid-workout `"✨ Tailor"` sheet,
- * and a sticky pinned rest timer bar that never disappears while scrolling exercises.
+ * gym-floor visibility, a sleek sticky minimize/elapsed/live-HR/tailor/finish/overflow top bar,
+ * mid-workout `"✨ Tailor"` sheet, and a sticky pinned rest timer bar that stays visible while scrolling.
  *
  * @param session Live mutable [ActiveWorkoutSession] being logged.
  * @param viewState Parent [StrengthHubViewState] supplying rest timer, circuit player, library, and finish prompt.
@@ -185,7 +190,7 @@ fun ActiveStrengthScreen(
             onOpenTailor = { callbacks.onOpenTailorSheet(session.sourceTemplateId, true) },
             onFinish = callbacks.onRequestFinish,
         )
-        HorizontalDivider()
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         if (viewState.restTimer.isRunning) {
             ActiveRestTimerBanner(
                 restTimer = viewState.restTimer,
@@ -193,7 +198,7 @@ fun ActiveStrengthScreen(
                 onSkipTimer = callbacks.onSkipTimer,
                 modifier = Modifier.padding(horizontal = ScreenPadding, vertical = StickyTimerVerticalPadding),
             )
-            HorizontalDivider()
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
         Box(
             modifier = Modifier
@@ -251,7 +256,7 @@ fun ActiveStrengthScreen(
 
 /**
  * Compact `48.dp` top-bar icon button opening the global in-app Feedback & Bug Reporter sheet
- * on full-screen strength routes without consuming vertical gym-floor scrolling space.
+ * on full-screen routes such as `TemplateStudioScreen` without consuming scrolling space.
  *
  * @param onOpenFeedback Callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param modifier Optional [Modifier] applied to the icon button.
@@ -336,10 +341,11 @@ private fun FinishTemplateChoiceDialog(
 }
 
 /**
- * Sticky top bar outside the scroll container showing a minimize/back button, workout title,
+ * Sleek sticky top bar outside the scroll container showing a minimize/back button, workout title,
  * live `mm:ss` elapsed badge, optional live watch HR pill, optional collapsed `🎯` focus pill,
- * `"✨ Tailor"`, and `"Finish"`. Adapts into a two-row layout when `fontScale > 1.15f` or when both
- * Live HR and the collapsed focus pill are active so neither title nor pills are crushed.
+ * `"✨"` Tailor, `"Finish"`, and a `⋮` overflow menu holding Feedback so `global_feedback_trigger`
+ * remains reachable without crowding the bar. Adapts to a two-row layout when `fontScale > 1.15f`
+ * or when both Live HR and the collapsed focus pill are shown simultaneously.
  *
  * @param title Active workout title.
  * @param elapsedSeconds Live elapsed duration in whole seconds.
@@ -588,8 +594,8 @@ private fun StickyTopBarTitle(
 }
 
 /**
- * Shared optional feedback icon, `"✨ Tailor"`, and `"Finish"` action cluster maintaining
- * `>= 48.dp` touch height and [TopBarActionSpacing] separation to prevent accidental mis-taps.
+ * Compact `"✨"` Tailor button, `"Finish"` button, and `⋮` overflow menu housing Feedback
+ * (`global_feedback_trigger`) so the sticky top bar stays clean and uncrowded at `48.dp` targets.
  *
  * @param finishButtonEnabled Whether `"Finish"` accepts taps.
  * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
@@ -607,17 +613,15 @@ private fun StickyTopBarActions(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(TopBarActionSpacing),
     ) {
-        if (onOpenFeedback != null) {
-            TopBarFeedbackIconButton(onOpenFeedback = onOpenFeedback)
-        }
         OutlinedButton(
             onClick = onOpenTailor,
             contentPadding = PaddingValues(horizontal = TailorButtonHorizontalPadding, vertical = TailorButtonVerticalPadding),
             modifier = Modifier
-                .defaultMinSize(minHeight = TouchTargetMinSize)
+                .defaultMinSize(minWidth = TouchTargetMinSize, minHeight = TouchTargetMinSize)
+                .semantics { contentDescription = "Tailor workout" }
                 .testTag("active_tailor_button"),
         ) {
-            Text(text = "✨ Tailor", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE)
+            Text(text = "✨", style = MaterialTheme.typography.labelLarge, maxLines = SINGLE_LINE)
         }
         Button(
             onClick = onFinish,
@@ -628,6 +632,55 @@ private fun StickyTopBarActions(
                 .testTag("top_finish_workout_button"),
         ) {
             Text(text = "Finish", maxLines = SINGLE_LINE)
+        }
+        if (onOpenFeedback != null) {
+            TopBarOverflowMenu(onOpenFeedback = onOpenFeedback)
+        }
+    }
+}
+
+/**
+ * `48.dp` `⋮` overflow button and [DropdownMenu] exposing Feedback (`global_feedback_trigger`)
+ * from the active workout top bar without consuming inline horizontal header width.
+ *
+ * @param onOpenFeedback Callback opening the global in-app Feedback & Bug Reporter sheet.
+ */
+@Composable
+private fun TopBarOverflowMenu(
+    onOpenFeedback: () -> Unit,
+) {
+    var overflowExpanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = { overflowExpanded = true },
+            modifier = Modifier
+                .defaultMinSize(TouchTargetMinSize, TouchTargetMinSize)
+                .testTag("active_workout_overflow_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = "Workout options",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(
+            expanded = overflowExpanded,
+            onDismissRequest = { overflowExpanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text(text = "Send Feedback / Report Bug") },
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_sf_feedback),
+                        contentDescription = null,
+                    )
+                },
+                onClick = {
+                    overflowExpanded = false
+                    onOpenFeedback()
+                },
+                modifier = Modifier.testTag("global_feedback_trigger"),
+            )
         }
     }
 }
@@ -673,7 +726,7 @@ private fun StickyTopBarBadgeItems(
 
 /**
  * Compact semantic pill rendering live Strength heart rate (`♥ 132`) beside [ElapsedTimeBadge]
- * without crowding `"✨ Tailor"` or `"Finish"` at `1.3x` font scale.
+ * without crowding `"✨"` or `"Finish"` at `1.3x` font scale.
  *
  * @param bpm Latest valid heart rate in beats per minute from the Pixel Watch companion.
  * @param isStale `true` when the reading is older than `15s` and rendered with muted emphasis.
@@ -856,6 +909,7 @@ private fun ActiveStrengthScreenLightPreview() {
                 ),
                 callbacks = StrengthLoggerCallbacks(),
                 onBack = {},
+                onOpenFeedback = {},
             )
         }
     }
@@ -875,6 +929,7 @@ private fun ActiveStrengthScreenDarkPreview() {
                 viewState = StrengthHubViewState(activeSession = session),
                 callbacks = StrengthLoggerCallbacks(),
                 onBack = {},
+                onOpenFeedback = {},
             )
         }
     }

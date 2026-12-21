@@ -1,5 +1,6 @@
 package com.ravi.fit.ui.strength
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -84,7 +85,19 @@ import com.ravi.fit.ui.theme.FitTheme
 import com.ravi.fit.ui.theme.FitThemeTokens
 import kotlin.math.roundToInt
 
-/** Outer padding inside the root active strength workout card. */
+/** Standard hairline border stroke (`1.dp`) used on flat banners, panels, and active set cards. */
+private val HairlineBorderWidth = 1.dp
+
+/** Zero elevation (`0.dp`) preserving calm flat canvas layering. */
+private val ZeroElevation = 0.dp
+
+/** Alpha for quiet Emerald completed-set Done pill tint. */
+private const val COMPLETED_DONE_CONTAINER_ALPHA = 0.45f
+
+/** Alpha for active-set Cobalt hairline border emphasis. */
+private const val ACTIVE_SET_BORDER_ALPHA = 0.5f
+
+/** Outer padding inside the standalone active strength workout container. */
 private val ActiveCardPadding = 12.dp
 
 /** Vertical spacing between major sections of the active workout logger. */
@@ -338,39 +351,42 @@ fun ActiveStrengthWorkoutCard(
     var showAddPicker by rememberSaveable(session.sessionId) { mutableStateOf(false) }
     var showDiscardConfirm by rememberSaveable(session.sessionId) { mutableStateOf(false) }
 
-    Card(
-        modifier = modifier.fillMaxWidth().testTag("active_strength_workout_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    val rootModifier = if (showInlineRestBanner) {
+        modifier.fillMaxWidth().padding(ActiveCardPadding)
+    } else {
+        modifier.fillMaxWidth()
+    }
+    Column(
+        modifier = rootModifier.testTag("active_strength_workout_card"),
+        verticalArrangement = Arrangement.spacedBy(SectionSpacing),
     ) {
-        Column(modifier = Modifier.padding(ActiveCardPadding), verticalArrangement = Arrangement.spacedBy(SectionSpacing)) {
-            ActiveWorkoutHeaderSection(
-                session = session,
-                restTimer = restTimer,
-                circuitPlayer = circuitPlayer,
-                showInlineRestBanner = showInlineRestBanner,
-                callbacks = callbacks,
-            )
-            ActiveExerciseGroupsList(
-                session = session,
-                availableExercises = availableExercises,
-                gymExperienceMode = gymExperienceMode,
-                exerciseCoachNotesByExerciseId = exerciseCoachNotesByExerciseId,
-                openSwapOrder = openSwapOrder,
-                onToggleSwap = { order -> openSwapOrder = if (openSwapOrder == order) NO_SWAP_EXERCISE_OPEN else order },
-                callbacks = callbacks,
-            )
-            ActiveSessionBottomControls(
-                sessionId = session.sessionId,
-                notes = session.notes,
-                availableExercises = availableExercises,
-                showAddPicker = showAddPicker,
-                onOpenAddPicker = { showAddPicker = true },
-                onDismissAddPicker = { showAddPicker = false },
-                showFinishTemplatePrompt = showFinishTemplatePrompt,
-                onRequestDiscard = { showDiscardConfirm = true },
-                callbacks = callbacks,
-            )
-        }
+        ActiveWorkoutHeaderSection(
+            session = session,
+            restTimer = restTimer,
+            circuitPlayer = circuitPlayer,
+            showInlineRestBanner = showInlineRestBanner,
+            callbacks = callbacks,
+        )
+        ActiveExerciseGroupsList(
+            session = session,
+            availableExercises = availableExercises,
+            gymExperienceMode = gymExperienceMode,
+            exerciseCoachNotesByExerciseId = exerciseCoachNotesByExerciseId,
+            openSwapOrder = openSwapOrder,
+            onToggleSwap = { order -> openSwapOrder = if (openSwapOrder == order) NO_SWAP_EXERCISE_OPEN else order },
+            callbacks = callbacks,
+        )
+        ActiveSessionBottomControls(
+            sessionId = session.sessionId,
+            notes = session.notes,
+            availableExercises = availableExercises,
+            showAddPicker = showAddPicker,
+            onOpenAddPicker = { showAddPicker = true },
+            onDismissAddPicker = { showAddPicker = false },
+            showFinishTemplatePrompt = showFinishTemplatePrompt,
+            onRequestDiscard = { showDiscardConfirm = true },
+            callbacks = callbacks,
+        )
     }
 
     if (showDiscardConfirm) {
@@ -491,6 +507,9 @@ private fun ActiveSessionFocusBanner(
         shape = RoundedCornerShape(NestedCornerRadius),
         color = semantics.coachContainer,
         contentColor = semantics.onCoachContainer,
+        border = BorderStroke(HairlineBorderWidth, semantics.coachAccent.copy(alpha = ACTIVE_SET_BORDER_ALPHA)),
+        tonalElevation = ZeroElevation,
+        shadowElevation = ZeroElevation,
         modifier = Modifier.fillMaxWidth().testTag("active_session_focus_card"),
     ) {
         Column(
@@ -615,6 +634,9 @@ fun ActiveRestTimerBanner(
         shape = RoundedCornerShape(NestedCornerRadius),
         color = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.primary.copy(alpha = ACTIVE_SET_BORDER_ALPHA)),
+        tonalElevation = ZeroElevation,
+        shadowElevation = ZeroElevation,
         modifier = modifier.fillMaxWidth().testTag("active_rest_timer_banner"),
     ) {
         Column(modifier = Modifier.padding(InlineGap), verticalArrangement = Arrangement.spacedBy(TightGap)) {
@@ -658,8 +680,11 @@ private fun ActiveExerciseGroupsList(
     callbacks: StrengthLoggerCallbacks,
 ) {
     val lastExerciseIndex = session.exerciseGroups.lastIndex
-    Column(verticalArrangement = Arrangement.spacedBy(ExerciseInnerSpacing)) {
-        session.exerciseGroups.forEach { group ->
+    Column(verticalArrangement = Arrangement.spacedBy(SectionSpacing)) {
+        session.exerciseGroups.forEachIndexed { index, group ->
+            if (index > FIRST_EXERCISE_INDEX) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
             val normalizedExerciseId = CoachingCueKeys.normalizeExerciseId(group.exerciseId.ifBlank { group.exerciseName })
             ExerciseGroupCard(
                 group = group,
@@ -724,85 +749,85 @@ private fun ExerciseGroupCard(
         buildPendingInlineSetEdit(editingSet, hideZero, weightDraft, repsDraft)
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth().testTag("exercise_group_${group.exerciseOrder}"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("exercise_group_${group.exerciseOrder}"),
+        verticalArrangement = Arrangement.spacedBy(ExerciseInnerSpacing),
     ) {
-        Column(modifier = Modifier.padding(ExerciseCardPadding), verticalArrangement = Arrangement.spacedBy(ExerciseInnerSpacing)) {
-            ExerciseGroupHeader(
+        ExerciseGroupHeader(
+            group = group,
+            lastExerciseIndex = lastExerciseIndex,
+            historicalCoachNotes = historicalCoachNotes,
+            onToggleSwap = onToggleSwap,
+            onMoveExercise = callbacks.onMoveExercise,
+        )
+        if (isSwapOpen) {
+            EquivalentSwapPicker(
                 group = group,
-                lastExerciseIndex = lastExerciseIndex,
-                historicalCoachNotes = historicalCoachNotes,
-                onToggleSwap = onToggleSwap,
-                onMoveExercise = callbacks.onMoveExercise,
-            )
-            if (isSwapOpen) {
-                EquivalentSwapPicker(
-                    group = group,
-                    availableExercises = availableExercises,
-                    gymExperienceMode = gymExperienceMode,
-                    onSelectSwap = { chosen ->
-                        callbacks.onSwapExercise(group.exerciseOrder, chosen)
-                        onToggleSwap()
-                    },
-                    onCreateAndSwapCustomExercise = { name, pattern, isTimed ->
-                        callbacks.onCreateAndSwapCustomExercise(group.exerciseOrder, name, pattern, isTimed)
-                        onToggleSwap()
-                    },
-                )
-            }
-            if (group.showEarlyRirZeroHint) {
-                EarlyRirZeroBanner(exerciseOrder = group.exerciseOrder)
-            }
-            ExerciseSetsColumn(
-                group = group,
-                isBodyweightGroup = isBodyweightGroup,
-                editingSetId = editingSetId,
-                weightDraft = weightDraft,
-                repsDraft = repsDraft,
-                revealedLoadSetIds = revealedLoadSetIds,
-                onWeightDraftChange = { weightDraft = it },
-                onRepsDraftChange = { repsDraft = it },
-                onRevealLoad = { setId -> revealedLoadSetIds = revealedLoadSetIds + setId },
-                onToggleInlineEditor = { targetSet ->
-                    if (editingSetId == targetSet.setId) {
-                        editingSetId = null
-                    } else {
-                        flushPendingInlineEditFallback(currentPendingEdit(), callbacks)
-                        weightDraft = StrengthMetrics.formatWeightLabel(targetSet.weightLbs)
-                        repsDraft = targetSet.repsOrSeconds.toString()
-                        editingSetId = targetSet.setId
-                    }
+                availableExercises = availableExercises,
+                gymExperienceMode = gymExperienceMode,
+                onSelectSwap = { chosen ->
+                    callbacks.onSwapExercise(group.exerciseOrder, chosen)
+                    onToggleSwap()
                 },
-                onApplyInlineEditor = {
+                onCreateAndSwapCustomExercise = { name, pattern, isTimed ->
+                    callbacks.onCreateAndSwapCustomExercise(group.exerciseOrder, name, pattern, isTimed)
+                    onToggleSwap()
+                },
+            )
+        }
+        if (group.showEarlyRirZeroHint) {
+            EarlyRirZeroBanner(exerciseOrder = group.exerciseOrder)
+        }
+        ExerciseSetsColumn(
+            group = group,
+            isBodyweightGroup = isBodyweightGroup,
+            editingSetId = editingSetId,
+            weightDraft = weightDraft,
+            repsDraft = repsDraft,
+            revealedLoadSetIds = revealedLoadSetIds,
+            onWeightDraftChange = { weightDraft = it },
+            onRepsDraftChange = { repsDraft = it },
+            onRevealLoad = { setId -> revealedLoadSetIds = revealedLoadSetIds + setId },
+            onToggleInlineEditor = { targetSet ->
+                if (editingSetId == targetSet.setId) {
+                    editingSetId = null
+                } else {
                     flushPendingInlineEditFallback(currentPendingEdit(), callbacks)
-                    editingSetId = null
-                },
-                onToggleSetCompleted = { setId ->
-                    val pending = currentPendingEdit()
-                    editingSetId = null
-                    dispatchToggleCompletedWithPending(setId, pending, callbacks)
-                },
-                onSelectRir = { setId, rir ->
-                    val pending = currentPendingEdit()
-                    editingSetId = null
-                    dispatchSelectRirWithPending(setId, rir, pending, callbacks)
-                },
-                callbacks = callbacks,
-            )
-            OutlinedButton(
-                onClick = {
-                    val pending = currentPendingEdit()
-                    editingSetId = null
-                    dispatchAddSetWithPending(group.exerciseOrder, pending, callbacks)
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = TouchTargetMinSize)
-                    .testTag("add_set_${group.exerciseOrder}"),
-            ) {
-                Text(text = "+ Add Set", style = MaterialTheme.typography.labelLarge)
-            }
+                    weightDraft = StrengthMetrics.formatWeightLabel(targetSet.weightLbs)
+                    repsDraft = targetSet.repsOrSeconds.toString()
+                    editingSetId = targetSet.setId
+                }
+            },
+            onApplyInlineEditor = {
+                flushPendingInlineEditFallback(currentPendingEdit(), callbacks)
+                editingSetId = null
+            },
+            onToggleSetCompleted = { setId ->
+                val pending = currentPendingEdit()
+                editingSetId = null
+                dispatchToggleCompletedWithPending(setId, pending, callbacks)
+            },
+            onSelectRir = { setId, rir ->
+                val pending = currentPendingEdit()
+                editingSetId = null
+                dispatchSelectRirWithPending(setId, rir, pending, callbacks)
+            },
+            callbacks = callbacks,
+        )
+        OutlinedButton(
+            onClick = {
+                val pending = currentPendingEdit()
+                editingSetId = null
+                dispatchAddSetWithPending(group.exerciseOrder, pending, callbacks)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = TouchTargetMinSize)
+                .testTag("add_set_${group.exerciseOrder}"),
+        ) {
+            Text(text = "+ Add Set", style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -880,6 +905,9 @@ private fun ExerciseHistoricalCoachNotesStrip(
         shape = RoundedCornerShape(NestedCornerRadius),
         color = semantics.coachContainer,
         contentColor = semantics.onCoachContainer,
+        border = BorderStroke(HairlineBorderWidth, semantics.coachAccent.copy(alpha = ACTIVE_SET_BORDER_ALPHA)),
+        tonalElevation = ZeroElevation,
+        shadowElevation = ZeroElevation,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("exercise_coach_note_$exerciseId"),
@@ -1088,6 +1116,9 @@ private fun EquivalentSwapPicker(
     Surface(
         shape = RoundedCornerShape(NestedCornerRadius),
         color = MaterialTheme.colorScheme.secondaryContainer,
+        border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = ZeroElevation,
+        shadowElevation = ZeroElevation,
         modifier = Modifier.fillMaxWidth().testTag("swap_picker_${group.exerciseOrder}"),
     ) {
         Column(modifier = Modifier.padding(SetStripVerticalPadding), verticalArrangement = Arrangement.spacedBy(TightGap)) {
@@ -1453,6 +1484,9 @@ private fun EarlyRirZeroBanner(exerciseOrder: Int) {
         shape = RoundedCornerShape(NestedCornerRadius),
         color = semantics.alertContainer,
         contentColor = semantics.onAlertContainer,
+        border = BorderStroke(HairlineBorderWidth, semantics.alertAccent.copy(alpha = ACTIVE_SET_BORDER_ALPHA)),
+        tonalElevation = ZeroElevation,
+        shadowElevation = ZeroElevation,
         modifier = Modifier.fillMaxWidth().testTag("rir_zero_hint_$exerciseOrder"),
     ) {
         Row(
@@ -1507,6 +1541,12 @@ private fun ExerciseSetsColumn(
 ) {
     val canRemoveSet = group.sets.size > MIN_SETS_PER_EXERCISE
     val isAssisted = StrengthContinuityEngine.isAssistedMovement(group.exerciseId, group.exerciseName)
+    val activeRirSetId = remember(group.sets) {
+        group.sets.firstOrNull { !it.isCompleted && !it.isTimedSet && it.setType != SetType.WARMUP }?.setId
+    }
+    var expandedCompletedRirSetId by remember(group.exerciseOrder, group.exerciseId) {
+        mutableStateOf<Long?>(null)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(CompactGap)) {
         group.sets.forEachIndexed { index, set ->
@@ -1514,11 +1554,15 @@ private fun ExerciseSetsColumn(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
             val hideZeroWeight = isSetLoadHidden(set, isBodyweightGroup, revealedLoadSetIds)
+            val isActiveRirSet = !set.isCompleted && set.setId == activeRirSetId
+            val isCompletedRirExpanded = set.isCompleted && expandedCompletedRirSetId == set.setId
             StrengthSetRow(
                 set = set,
                 canRemoveSet = canRemoveSet,
                 hideZeroWeight = hideZeroWeight,
                 isAssisted = isAssisted,
+                isActiveRirSet = isActiveRirSet,
+                isCompletedRirExpanded = isCompletedRirExpanded,
                 isInlineEditorOpen = editingSetId == set.setId,
                 weightDraft = weightDraft,
                 repsDraft = repsDraft,
@@ -1527,8 +1571,21 @@ private fun ExerciseSetsColumn(
                 onRevealLoad = { onRevealLoad(set.setId) },
                 onToggleInlineEditor = { onToggleInlineEditor(set) },
                 onApplyInlineEditor = onApplyInlineEditor,
-                onToggleSetCompleted = onToggleSetCompleted,
-                onSelectRir = onSelectRir,
+                onToggleCompletedRir = {
+                    expandedCompletedRirSetId = if (expandedCompletedRirSetId == set.setId) null else set.setId
+                },
+                onToggleSetCompleted = { setId ->
+                    if (expandedCompletedRirSetId == setId) {
+                        expandedCompletedRirSetId = null
+                    }
+                    onToggleSetCompleted(setId)
+                },
+                onSelectRir = { setId, rir ->
+                    if (expandedCompletedRirSetId == setId) {
+                        expandedCompletedRirSetId = null
+                    }
+                    onSelectRir(setId, rir)
+                },
                 callbacks = callbacks,
             )
         }
@@ -1687,12 +1744,15 @@ internal fun isBodyweightExerciseId(exerciseId: String): Boolean {
 /**
  * Flat tabular strip for a single [LoggedStrengthSet] with `48.dp` touch targets, warm-up 1RM
  * suppression, optional bodyweight `0 lb` hiding, inline decimal keypad + `2.5 lb` micro-loading,
- * and high-contrast `Reps left` (`0..4`) chips.
+ * quiet scannable completed rows, and an expanded `Reps left` (`0..4`) strip strictly on the
+ * active/current set (or when explicitly opened for editing).
  *
  * @param set [LoggedStrengthSet] state for this row.
  * @param canRemoveSet `true` when the parent exercise has more than one set.
  * @param hideZeroWeight `true` when `0 lb` should collapse into a `"Bodyweight"` + `"+ Load"` chip.
  * @param isAssisted `true` when the exercise uses counterweight assistance (`"lb assist"`).
+ * @param isActiveRirSet `true` when this uncompleted working/top set is the current active set.
+ * @param isCompletedRirExpanded `true` when a completed set's RIR chip strip was tapped open.
  * @param isInlineEditorOpen `true` when the direct keypad & `±2.5 lb` micro-load editor is expanded.
  * @param weightDraft Current text draft inside the open inline weight field.
  * @param repsDraft Current text draft inside the open inline reps/seconds field.
@@ -1701,6 +1761,7 @@ internal fun isBodyweightExerciseId(exerciseId: String): Boolean {
  * @param onRevealLoad Callback revealing weight controls for a bodyweight set.
  * @param onToggleInlineEditor Callback toggling the direct keypad editor for this set.
  * @param onApplyInlineEditor Callback committing pending edits and closing the direct keypad editor.
+ * @param onToggleCompletedRir Callback toggling the RIR strip on a completed set for edits.
  * @param onToggleSetCompleted Callback flushing open inline drafts and toggling completion.
  * @param onSelectRir Callback flushing open inline drafts and assigning/completing RIR.
  * @param callbacks [StrengthLoggerCallbacks] dispatching remaining set interactions.
@@ -1711,6 +1772,8 @@ private fun StrengthSetRow(
     canRemoveSet: Boolean,
     hideZeroWeight: Boolean,
     isAssisted: Boolean,
+    isActiveRirSet: Boolean,
+    isCompletedRirExpanded: Boolean,
     isInlineEditorOpen: Boolean,
     weightDraft: String,
     repsDraft: String,
@@ -1719,52 +1782,243 @@ private fun StrengthSetRow(
     onRevealLoad: () -> Unit,
     onToggleInlineEditor: () -> Unit,
     onApplyInlineEditor: () -> Unit,
+    onToggleCompletedRir: () -> Unit,
     onToggleSetCompleted: (Long) -> Unit,
     onSelectRir: (Long, Int) -> Unit,
     callbacks: StrengthLoggerCallbacks,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = SetStripHorizontalPadding, vertical = SetStripVerticalPadding),
-        verticalArrangement = Arrangement.spacedBy(SetRowSpacing),
+    val semantics = FitThemeTokens.semanticColors
+    val isQuietCompleted = set.isCompleted && !isInlineEditorOpen
+    val rowContent: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = SetStripHorizontalPadding, vertical = SetStripVerticalPadding),
+            verticalArrangement = Arrangement.spacedBy(SetRowSpacing),
+        ) {
+            if (isQuietCompleted) {
+                QuietCompletedSetTabularContent(
+                    set = set,
+                    canRemoveSet = canRemoveSet,
+                    hideZeroWeight = hideZeroWeight,
+                    isAssisted = isAssisted,
+                    isCompletedRirExpanded = isCompletedRirExpanded,
+                    onRevealLoad = onRevealLoad,
+                    onToggleInlineEditor = onToggleInlineEditor,
+                    onToggleCompletedRir = onToggleCompletedRir,
+                    onToggleSetCompleted = onToggleSetCompleted,
+                    onSelectRir = onSelectRir,
+                    callbacks = callbacks,
+                )
+            } else {
+                SetHeaderAndCompletionRow(
+                    set = set,
+                    canRemoveSet = canRemoveSet,
+                    onToggleSetCompleted = onToggleSetCompleted,
+                    callbacks = callbacks,
+                )
+                SetLoadAndRepsStepperRow(
+                    set = set,
+                    hideZeroWeight = hideZeroWeight,
+                    isAssisted = isAssisted,
+                    onRevealLoad = onRevealLoad,
+                    onToggleInlineEditor = onToggleInlineEditor,
+                    onAdjustWeight = callbacks.onAdjustWeight,
+                    onAdjustRepsOrSeconds = callbacks.onAdjustRepsOrSeconds,
+                )
+                if (isInlineEditorOpen) {
+                    InlineExactSetEditorRow(
+                        set = set,
+                        hideZeroWeight = hideZeroWeight,
+                        weightDraft = weightDraft,
+                        repsDraft = repsDraft,
+                        onWeightDraftChange = onWeightDraftChange,
+                        onRepsDraftChange = onRepsDraftChange,
+                        onAdjustWeight = callbacks.onAdjustWeight,
+                        onApply = onApplyInlineEditor,
+                    )
+                }
+                if (!set.isTimedSet && set.setType != SetType.WARMUP) {
+                    if (isActiveRirSet || isInlineEditorOpen) {
+                        SetRirSelectorRow(
+                            setId = set.setId,
+                            selectedRir = set.rir,
+                            targetRir = set.targetRir,
+                            isCompleted = set.isCompleted,
+                            onSelectRir = onSelectRir,
+                        )
+                    } else if (set.targetRir != null) {
+                        Text(
+                            text = "Target: RIR ${set.targetRir}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("rir_queued_target_${set.setId}"),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (isActiveRirSet) {
+        Surface(
+            shape = RoundedCornerShape(NestedCornerRadius),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            border = BorderStroke(HairlineBorderWidth, semantics.coachAccent.copy(alpha = ACTIVE_SET_BORDER_ALPHA)),
+            tonalElevation = ZeroElevation,
+            shadowElevation = ZeroElevation,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(modifier = Modifier.padding(horizontal = SetStripHorizontalPadding)) {
+                rowContent()
+            }
+        }
+    } else {
+        rowContent()
+    }
+}
+
+/**
+ * Quiet, scannable tabular row for a completed [LoggedStrengthSet] collapsing steppers and the
+ * 5-chip RIR strip while keeping load, reps, RIR, and `Done ✓` tappable at `48.dp` targets.
+ *
+ * @param set Completed [LoggedStrengthSet] to display.
+ * @param canRemoveSet Whether `"remove_set_${set.setId}"` should be shown.
+ * @param hideZeroWeight `true` when `0 lb` should render `"Bodyweight"` + `"+ Load"`.
+ * @param isAssisted `true` when counterweight assistance applies (`"lb assist"`).
+ * @param isCompletedRirExpanded `true` when the athlete tapped the RIR chip to adjust RIR.
+ * @param onRevealLoad Callback revealing load controls for a bodyweight set.
+ * @param onToggleInlineEditor Callback opening the direct keypad editor.
+ * @param onToggleCompletedRir Callback toggling the expanded RIR strip on this completed set.
+ * @param onToggleSetCompleted Callback toggling set completion.
+ * @param onSelectRir Callback assigning RIR on this set.
+ * @param callbacks [StrengthLoggerCallbacks] dispatching set-type and remove actions.
+ */
+@Composable
+private fun QuietCompletedSetTabularContent(
+    set: LoggedStrengthSet,
+    canRemoveSet: Boolean,
+    hideZeroWeight: Boolean,
+    isAssisted: Boolean,
+    isCompletedRirExpanded: Boolean,
+    onRevealLoad: () -> Unit,
+    onToggleInlineEditor: () -> Unit,
+    onToggleCompletedRir: () -> Unit,
+    onToggleSetCompleted: (Long) -> Unit,
+    onSelectRir: (Long, Int) -> Unit,
+    callbacks: StrengthLoggerCallbacks,
+) {
+    val semantics = FitThemeTokens.semanticColors
+    val weightUnit = if (isAssisted) "lb assist" else "lb"
+    val weightText = "${StrengthMetrics.formatWeightLabel(set.weightLbs)} $weightUnit"
+    val targetText = if (set.isTimedSet) "${set.repsOrSeconds}s" else "${set.repsOrSeconds} reps"
+
+    SetHeaderAndCompletionRow(
+        set = set,
+        canRemoveSet = canRemoveSet,
+        onToggleSetCompleted = onToggleSetCompleted,
+        callbacks = callbacks,
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(InlineGap),
     ) {
-        SetHeaderAndCompletionRow(
-            set = set,
-            canRemoveSet = canRemoveSet,
-            onToggleSetCompleted = onToggleSetCompleted,
-            callbacks = callbacks,
-        )
-        SetLoadAndRepsStepperRow(
-            set = set,
-            hideZeroWeight = hideZeroWeight,
-            isAssisted = isAssisted,
-            onRevealLoad = onRevealLoad,
-            onToggleInlineEditor = onToggleInlineEditor,
-            onAdjustWeight = callbacks.onAdjustWeight,
-            onAdjustRepsOrSeconds = callbacks.onAdjustRepsOrSeconds,
-        )
-        if (isInlineEditorOpen) {
-            InlineExactSetEditorRow(
-                set = set,
-                hideZeroWeight = hideZeroWeight,
-                weightDraft = weightDraft,
-                repsDraft = repsDraft,
-                onWeightDraftChange = onWeightDraftChange,
-                onRepsDraftChange = onRepsDraftChange,
-                onAdjustWeight = callbacks.onAdjustWeight,
-                onApply = onApplyInlineEditor,
-            )
-        }
-        if (!set.isTimedSet && set.setType != SetType.WARMUP) {
-            SetRirSelectorRow(
+        if (hideZeroWeight) {
+            BodyweightLoadToggleCell(
                 setId = set.setId,
-                selectedRir = set.rir,
-                targetRir = set.targetRir,
-                isCompleted = set.isCompleted,
-                onSelectRir = onSelectRir,
+                onRevealLoad = onRevealLoad,
             )
+        } else {
+            Surface(
+                onClick = onToggleInlineEditor,
+                shape = RoundedCornerShape(NestedCornerRadius),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinSize)
+                    .testTag("weight_cell_${set.setId}"),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = BadgeHorizontalPadding),
+                ) {
+                    Text(
+                        text = weightText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = SINGLE_LINE,
+                    )
+                }
+            }
         }
+        Text(
+            text = "×",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Surface(
+            onClick = onToggleInlineEditor,
+            shape = RoundedCornerShape(NestedCornerRadius),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinSize)
+                .testTag("reps_cell_${set.setId}"),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = BadgeHorizontalPadding),
+            ) {
+                Text(
+                    text = targetText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = SINGLE_LINE,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.weight(FLEX_WEIGHT))
+        if (!set.isTimedSet && set.setType != SetType.WARMUP) {
+            val rirLabel = set.rir?.let { "RIR $it" } ?: "Set RIR"
+            val rirContainer = when (set.rir) {
+                StrengthMetrics.MIN_RIR -> semantics.alertContainer
+                null -> MaterialTheme.colorScheme.surfaceContainerLow
+                else -> semantics.zoneContainer
+            }
+            val rirContent = when (set.rir) {
+                StrengthMetrics.MIN_RIR -> semantics.onAlertContainer
+                null -> MaterialTheme.colorScheme.onSurfaceVariant
+                else -> semantics.onZoneContainer
+            }
+            Surface(
+                onClick = onToggleCompletedRir,
+                shape = RoundedCornerShape(BadgeCornerRadius),
+                color = rirContainer,
+                contentColor = rirContent,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinSize)
+                    .testTag("completed_rir_badge_${set.setId}"),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = BadgeHorizontalPadding),
+                ) {
+                    Text(
+                        text = rirLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = SINGLE_LINE,
+                    )
+                }
+            }
+        }
+    }
+    if (isCompletedRirExpanded && !set.isTimedSet && set.setType != SetType.WARMUP) {
+        SetRirSelectorRow(
+            setId = set.setId,
+            selectedRir = set.rir,
+            targetRir = set.targetRir,
+            isCompleted = set.isCompleted,
+            onSelectRir = onSelectRir,
+        )
     }
 }
 
@@ -1847,12 +2101,13 @@ private fun SetCompletionAndRemoveButtons(
     val compactPadding = PaddingValues(horizontal = InlineGap, vertical = CompactButtonVerticalPadding)
     val semantics = FitThemeTokens.semanticColors
     if (set.isCompleted) {
-        Button(
+        OutlinedButton(
             onClick = { onToggleCompleted(set.setId) },
             contentPadding = compactPadding,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = semantics.zoneAccent,
-                contentColor = MaterialTheme.colorScheme.onTertiary,
+            border = BorderStroke(HairlineBorderWidth, semantics.zoneAccent),
+            colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = semantics.zoneContainer.copy(alpha = COMPLETED_DONE_CONTAINER_ALPHA),
+                contentColor = semantics.onZoneContainer,
             ),
             modifier = Modifier.defaultMinSize(minHeight = TouchTargetMinSize).testTag("complete_set_${set.setId}"),
         ) { Text(text = "Done ✓", style = MaterialTheme.typography.labelMedium) }
@@ -2065,6 +2320,9 @@ private fun InlineExactSetEditorRow(
     Surface(
         shape = RoundedCornerShape(NestedCornerRadius),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = ZeroElevation,
+        shadowElevation = ZeroElevation,
         modifier = Modifier.fillMaxWidth().testTag("inline_set_editor_${set.setId}"),
     ) {
         Column(modifier = Modifier.padding(InlineGap), verticalArrangement = Arrangement.spacedBy(InlineGap)) {

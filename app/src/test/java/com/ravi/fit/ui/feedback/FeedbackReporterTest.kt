@@ -379,8 +379,9 @@ class FeedbackReporterTest {
         strengthViewModel.startQuickTimer(label = "Rest Timer", durationSeconds = 90)
         awaitCondition { strengthViewModel.uiState.value.restTimer.isRunning }
 
-        // Open sticky FeedbackSheet from ActiveStrengthScreen top bar without scrolling or bottom footer.
+        // Open sticky FeedbackSheet from ActiveStrengthScreen top-bar overflow menu without scrolling or bottom footer.
         composeRule.onNodeWithText("Report Bug / Send Feedback").assertDoesNotExist()
+        composeRule.onNodeWithTag("active_workout_overflow_button").assertIsDisplayed().performClick()
         composeRule.onAllNodesWithTag("global_feedback_trigger").assertCountEquals(1)
         composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("feedback_sheet").assertIsDisplayed()
@@ -543,6 +544,7 @@ class FeedbackReporterTest {
         composeRule.onNodeWithTag("guided_circuit_player_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("strength_session_notes_input").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Report Bug / Send Feedback").assertDoesNotExist()
+        composeRule.onNodeWithTag("active_workout_overflow_button").assertIsDisplayed().performClick()
         composeRule.onAllNodesWithTag("global_feedback_trigger").assertCountEquals(1)
         composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("feedback_sheet").assertIsDisplayed()

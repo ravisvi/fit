@@ -1,5 +1,6 @@
 package com.ravi.fit.ui
 
+import android.provider.Settings
 import android.view.View
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.test.core.app.ApplicationProvider
 import com.ravi.fit.data.health.HealthConnectAvailability
 import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.health.HealthPermissionState
@@ -128,6 +130,138 @@ class TailorStudioSettingsUxRegressionTest {
         composeRule.onNodeWithText("0 lb assist", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("Sore").assertIsDisplayed()
         composeRule.onNodeWithText("Matched to your last session.").assertIsDisplayed()
+    }
+
+    /**
+     * Verifies `TailorRationaleBox` activates `"Thinking glow active"` when `isRefiningWithCoach`
+     * is `true` and degrades safely to `"Thinking static"` when system reduced motion is enabled.
+     */
+    @Test
+    fun tailorWorkoutSheet_thinkingGlow_respectsReducedMotion() {
+        val template = StrengthSeedCatalog.defaultTemplates()
+            .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT }
+        val plan = TailoredWorkoutPlan(
+            templateId = template.templateId,
+            templateTitle = template.title,
+            isTimedCircuit = false,
+            layoffTier = LayoffTier.NORMAL_1_10D,
+            daysSinceSameTemplate = 2,
+            contextPillText = "2d ago",
+            rationale = "Checking coach recommendations.",
+            focusBadge = template.focusBadge,
+            legsReadiness = LegsReadiness.NORMAL,
+            timeBudget = TimeBudget.FULL,
+            exerciseDiffs = emptyList(),
+        )
+        val refiningState = TailorSheetUiState(
+            isOpen = true,
+            template = template,
+            activePlan = plan,
+            isRefiningWithCoach = true,
+        )
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val previousScale = Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        )
+        try {
+            Settings.Global.putFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            )
+            composeRule.setContent {
+                FitTheme(darkTheme = true) {
+                    TailorWorkoutSheetBody(
+                        sheetState = refiningState,
+                        plan = plan,
+                        onDismiss = {},
+                        onSelectLegs = {},
+                        onSelectTime = {},
+                        onNudgeWeight = { _, _ -> },
+                        onConfirmTailored = {},
+                        onStartRawTemplate = {},
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+            val activeNode = composeRule.onNodeWithTag("tailor_rationale_box").assertIsDisplayed().fetchSemanticsNode()
+            assertEquals("Thinking glow active", activeNode.config.getOrNull(SemanticsProperties.StateDescription))
+            composeRule.onNodeWithText("Refining with Coach...").assertIsDisplayed()
+        } finally {
+            Settings.Global.putFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                previousScale,
+            )
+        }
+    }
+
+    /**
+     * Verifies `TailorRationaleBox` enters reduced-motion static thinking mode when
+     * `ANIMATOR_DURATION_SCALE` is `0f`.
+     */
+    @Test
+    fun tailorWorkoutSheet_thinkingGlow_reducedMotionShowsStaticState() {
+        val template = StrengthSeedCatalog.defaultTemplates()
+            .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_SQUAT }
+        val plan = TailoredWorkoutPlan(
+            templateId = template.templateId,
+            templateTitle = template.title,
+            isTimedCircuit = false,
+            layoffTier = LayoffTier.NORMAL_1_10D,
+            daysSinceSameTemplate = 2,
+            contextPillText = "2d ago",
+            rationale = "Checking coach recommendations.",
+            focusBadge = template.focusBadge,
+            legsReadiness = LegsReadiness.NORMAL,
+            timeBudget = TimeBudget.FULL,
+            exerciseDiffs = emptyList(),
+        )
+        val refiningState = TailorSheetUiState(
+            isOpen = true,
+            template = template,
+            activePlan = plan,
+            isRefiningWithCoach = true,
+        )
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val previousScale = Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        )
+        try {
+            Settings.Global.putFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                0f,
+            )
+            composeRule.setContent {
+                FitTheme(darkTheme = true) {
+                    TailorWorkoutSheetBody(
+                        sheetState = refiningState,
+                        plan = plan,
+                        onDismiss = {},
+                        onSelectLegs = {},
+                        onSelectTime = {},
+                        onNudgeWeight = { _, _ -> },
+                        onConfirmTailored = {},
+                        onStartRawTemplate = {},
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+            val staticNode = composeRule.onNodeWithTag("tailor_rationale_box").assertIsDisplayed().fetchSemanticsNode()
+            assertEquals("Thinking static", staticNode.config.getOrNull(SemanticsProperties.StateDescription))
+            composeRule.onNodeWithText("Refining with Coach...").assertIsDisplayed()
+        } finally {
+            Settings.Global.putFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                previousScale,
+            )
+        }
     }
 
     /**

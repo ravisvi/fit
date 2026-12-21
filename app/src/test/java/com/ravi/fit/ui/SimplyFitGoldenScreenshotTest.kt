@@ -285,8 +285,8 @@ class SimplyFitGoldenScreenshotTest {
         snapshotSuffix: String,
     ) {
         composeRule.onNodeWithTag("nav_strength").performClick()
-        composeRule.onNodeWithText("Strength & Circuits").assertIsDisplayed()
-        composeRule.onNodeWithTag("strength_top_next_focus_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("strength_hub_title").assertIsDisplayed()
+        composeRule.onNodeWithTag("strength_up_next_badge").assertIsDisplayed()
         assertScreenSemanticsInvariants("Strength ($snapshotSuffix)")
         captureSnapshot("sf_strength_$snapshotSuffix")
 
