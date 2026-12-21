@@ -57,13 +57,13 @@ import com.ravi.fit.ui.theme.FitTheme
 private val ScreenPadding = 16.dp
 
 /** Vertical gap between modular settings cards. */
-private val CardListSpacing = 16.dp
+private val CardListSpacing = 12.dp
 
 /** Internal padding inside each settings card. */
-private val CardContentPadding = 16.dp
+private val CardContentPadding = 14.dp
 
 /** Vertical spacing between elements inside a card. */
-private val CardInnerSpacing = 12.dp
+private val CardInnerSpacing = 10.dp
 
 /** Compact vertical spacing between paired labels and captions. */
 private val CompactTextSpacing = 4.dp
@@ -231,7 +231,7 @@ private fun SettingsScreenHeader() {
             color = MaterialTheme.colorScheme.onBackground,
         )
         Text(
-            text = "Configure your aerobic Zone 2 window, running mode, and Pixel Watch sync.",
+            text = "Zone 2, running stage & Watch sync.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -304,7 +304,7 @@ private fun ZoneBandCardHeader(settings: UserSettings) {
         )
         Text(
             text = "Active window: ${settings.zone2FloorBpm}–${settings.zone2CeilingBpm} BPM " +
-                "(Recovery cap: ${recoveryCeilingBpm(settings)} BPM)",
+                "· Recovery ${recoveryCeilingBpm(settings)}",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.primary,
         )
@@ -327,7 +327,7 @@ private fun ZoneResetButton(onResetZoneToDefault: () -> Unit) {
         Icon(imageVector = Icons.Default.Refresh, contentDescription = null)
         Spacer(modifier = Modifier.width(ControlInlineSpacing))
         Text(
-            text = "Reset to Default (${UserSettings.DEFAULT_FLOOR_BPM}–${UserSettings.DEFAULT_CEILING_BPM} BPM)",
+            text = "Reset (${UserSettings.DEFAULT_FLOOR_BPM}–${UserSettings.DEFAULT_CEILING_BPM} BPM)",
         )
     }
 }
@@ -426,19 +426,18 @@ fun RunningStageSettingsCard(
         ) {
             Text(text = "Aerobic Running Stage", style = MaterialTheme.typography.titleLarge)
             Text(
-                text = "Start in Base Builder until reaching 60 continuous Zone 2 minutes (< 5% drift), " +
-                    "or switch anytime to NRC Plan & 80/20 Run Log mode.",
+                text = "Build to 60m continuous Zone 2 (< 5% drift), or switch to NRC 80/20 mode.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             StageSelectionButton(
-                title = "1. Base → 60m Z2 (Aerobic Base Builder)",
+                title = "1. Base Builder (→ 60m Z2)",
                 selected = activeStage == RunningStage.BASE_BUILDER_60M,
                 testTag = "stage_base_button",
                 onClick = { onSelectRunningStage(RunningStage.BASE_BUILDER_60M) },
             )
             StageSelectionButton(
-                title = "2. NRC Plan Mode (80/20 Run Log)",
+                title = "2. NRC Plan (80/20 Run Log)",
                 selected = activeStage == RunningStage.NRC_PLAN_LOG,
                 testTag = "stage_nrc_button",
                 onClick = { onSelectRunningStage(RunningStage.NRC_PLAN_LOG) },

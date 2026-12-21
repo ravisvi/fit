@@ -767,7 +767,7 @@ class Phase8ClosedLoopEnginesTest {
      * Verifies `BUG-07` and `BUG-12`: accessory `SetType.WORKING` slots (`Romanian Deadlift`) earn
      * `+2.5 lb` at `loggedRir >= 2`, `allowProgression = false` (`"Use last loads"`) holds exact
      * prior weights, and `0 lb` `assisted_pull_ups` receives `+5.0 lb` / `+10.0 lb` counterweight
-     * assistance on `11–20d` and `21d+` layoffs with `"0 lb assist × 8"` formatting.
+     * assistance on `11–20d` and `21d+` layoffs with `"Bodyweight / Set assist × 8"` formatting.
      */
     @Test
     fun strengthContinuityEngine_progressesWorkingAccessoriesHoldsRawLoadsAndDeloadsZeroAssist() {
@@ -820,7 +820,28 @@ class Phase8ClosedLoopEnginesTest {
             completedSessions = emptyList(),
             nowEpochMillis = BASE_EPOCH_MILLIS,
         )
-        assertEquals("0 lb assist × 8", zeroAssistNormal.exerciseDiffs[1].summaryBeforeAfter)
+        assertEquals("Bodyweight / Set assist × 8", zeroAssistNormal.exerciseDiffs[1].summaryBeforeAfter)
+        assertEquals("Baseline routine loads ready.", zeroAssistNormal.rationale)
+        val priorAssistNormal = StrengthContinuityEngine.buildTailoredPlan(
+            template = squatTemplate,
+            completedSessions = listOf(
+                buildCompletedSquatSummary(
+                    sessionId = "s-zero-2d",
+                    completedAtMillis = BASE_EPOCH_MILLIS - THREE_DAYS_MILLIS,
+                    squatWeight = 185.0,
+                    squatRir = 2,
+                    assistedWeight = 0.0,
+                ),
+            ),
+            nowEpochMillis = BASE_EPOCH_MILLIS,
+        )
+        assertEquals("Matched to your last session.", priorAssistNormal.rationale)
+        val reducedToBodyweight = StrengthContinuityEngine.formatExerciseDiffSummary(
+            previousTopWeightLbs = 5.0,
+            prescribedSets = zeroAssistNormal.exerciseDiffs[1].prescribedSets,
+            isAssistedMovement = true,
+        )
+        assertEquals("5 → Bodyweight × 8", reducedToBodyweight)
 
         val zeroAssist14d = buildCompletedSquatSummary(
             sessionId = "s-zero-14d",

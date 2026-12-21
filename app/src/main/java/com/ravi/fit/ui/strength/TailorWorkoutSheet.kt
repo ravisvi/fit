@@ -294,7 +294,7 @@ private fun TailorFilterChipsSection(
             ReadinessFilterChip("Normal", legsReadiness == LegsReadiness.NORMAL, "tailor_legs_NORMAL") {
                 onSelectLegs(LegsReadiness.NORMAL)
             }
-            ReadinessFilterChip("Sore — Protect Run", legsReadiness == LegsReadiness.SORE_PROTECT_RUN, "tailor_legs_SORE_PROTECT_RUN") {
+            ReadinessFilterChip("Sore", legsReadiness == LegsReadiness.SORE_PROTECT_RUN, "tailor_legs_SORE_PROTECT_RUN") {
                 onSelectLegs(LegsReadiness.SORE_PROTECT_RUN)
             }
         }
