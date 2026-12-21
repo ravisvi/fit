@@ -7,8 +7,33 @@ rules_version = '2';
 // Single-user, offline-first Android fitness app mirroring local Room DB (v5)
 // and DataStore preferences under /users/{userId}/.
 //
+// Root Document: /users/{userId}
+//   - schemaVersion: int (optional, 1..100)
+//   - lastSyncedAtEpochMillis: int (optional, >= 0)
+//   - seededAtEpochMillis: int (optional, >= 0, immutable once set)
+//   - updatedAtEpochMillis: int (optional, >= 0)
+//   - deviceId: string (optional, 1..128 chars)
+//
+// Subcollection Sync Envelope (/users/{userId}/{collection}/{docId}):
+//   Every replicated document across all 8 subcollections uses a 4-key envelope:
+//   - docId: string (required, 1..500 chars, == document ID, immutable on update)
+//   - updatedAtEpochMillis: int (required, >= 0)
+//   - isDeleted: bool (required; true for soft-delete tombstones)
+//   - payload: map (required; <= 30 keys when isDeleted == true; domain-validated when !isDeleted)
+//
+// Subcollections:
+//   1. user_settings/{settingId} (docId "preferences")
+//   2. run_annotations/{sessionId} (payload.sessionId == sessionId, immutable)
+//   3. coach_messages/{messageId} (payload.id int >= 0, payload.createdAtEpochMillis immutable)
+//   4. exercises/{exerciseId} (payload.exerciseId == exerciseId, immutable)
+//   5. workout_templates/{templateId} (payload.templateId == templateId, immutable)
+//   6. workout_sessions/{sessionId} (payload.sessionId == sessionId, startedAtEpochMillis immutable)
+//   7. session_sets/{setId} (payload.setId int >= 0, setId & sessionId immutable)
+//   8. coaching_cues/{cueKey} (payload.cueKey == cueKey, 7 categories, immutable)
+//
 // Secrets (Gemini API key, GitHub PAT, tokens, passwords) are NEVER stored
 // in Firestore — they remain strictly encrypted in AndroidKeyStore on-device.
+// ===============================================================
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -25,29 +50,58 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    function hasRequiredFields(fields) {
-      return request.resource.data.keys().hasAll(fields);
+    function mapHasRequiredFields(mapData, fields) {
+      return mapData is map && mapData.keys().hasAll(fields);
     }
 
-    function hasOnlyAllowedFields(fields) {
-      return request.resource.data.keys().hasOnly(fields);
+    function mapHasOnlyAllowedFields(mapData, fields) {
+      return mapData is map && mapData.keys().hasOnly(fields);
     }
 
     // Defense-in-depth check ensuring secrets are never mirrored to Firestore
     function hasNoForbiddenSecretFields(data) {
-      return !data.keys().hasAny([
-        'apiKey',
-        'geminiApiKey',
-        'githubToken',
-        'pat',
-        'token',
-        'secret',
-        'password'
-      ]);
+      return data is map &&
+        !data.keys().hasAny([
+          'apikey',
+          'apiKey',
+          'api_key',
+          'geminiApiKey',
+          'gemini_api_key',
+          'githubPat',
+          'github_pat',
+          'githubToken',
+          'github_token',
+          'accessToken',
+          'access_token',
+          'authToken',
+          'auth_token',
+          'bearer',
+          'bearerToken',
+          'bearer_token',
+          'secret',
+          'clientSecret',
+          'client_secret',
+          'password',
+          'credential',
+          'credentials',
+          'keystore',
+          'keyStore',
+          'key_store',
+          'privateKey',
+          'private_key',
+          'pat',
+          'token'
+        ]);
     }
 
     function areImmutableFieldsUnchanged(fields) {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function arePayloadFieldsUnchanged(fields) {
+      return resource.data.isDeleted ||
+        request.resource.data.isDeleted ||
+        !request.resource.data.payload.diff(resource.data.payload).affectedKeys().hasAny(fields);
     }
 
     function isStringInRange(val, minLen, maxLen) {
@@ -103,26 +157,47 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------------
+    // Sync Envelope Validator
+    // ---------------------------------------------------------------
+
+    function isValidSyncEnvelope(data, expectedDocId) {
+      return data is map &&
+        hasNoForbiddenSecretFields(data) &&
+        mapHasRequiredFields(data, ['docId', 'updatedAtEpochMillis', 'isDeleted', 'payload']) &&
+        mapHasOnlyAllowedFields(data, ['docId', 'updatedAtEpochMillis', 'isDeleted', 'payload']) &&
+        isStringInRange(data.docId, 1, 500) &&
+        data.docId == expectedDocId &&
+        data.updatedAtEpochMillis is int &&
+        data.updatedAtEpochMillis >= 0 &&
+        data.isDeleted is bool &&
+        data.payload is map &&
+        hasNoForbiddenSecretFields(data.payload) &&
+        (!data.isDeleted || data.payload.size() <= 30);
+    }
+
+    // ---------------------------------------------------------------
     // Domain Validators (invoked on BOTH create and update)
     // ---------------------------------------------------------------
 
     function isValidUserRoot(data) {
       return hasNoForbiddenSecretFields(data) &&
-        hasOnlyAllowedFields([
+        mapHasOnlyAllowedFields(data, [
           'schemaVersion',
           'lastSyncedAtEpochMillis',
+          'seededAtEpochMillis',
           'updatedAtEpochMillis',
           'deviceId'
         ]) &&
         isOptionalIntInRange(data, 'schemaVersion', 1, 100) &&
         isOptionalNonNegativeInt(data, 'lastSyncedAtEpochMillis') &&
+        isOptionalNonNegativeInt(data, 'seededAtEpochMillis') &&
         isOptionalNonNegativeInt(data, 'updatedAtEpochMillis') &&
         isOptionalStringInRange(data, 'deviceId', 1, 128);
     }
 
     function isValidUserSettings(data) {
       return hasNoForbiddenSecretFields(data) &&
-        hasRequiredFields([
+        mapHasRequiredFields(data, [
           'zone2_floor_bpm',
           'zone2_ceiling_bpm',
           'weekly_goal_sessions',
@@ -132,7 +207,7 @@ service cloud.firestore {
           'timer_five_second_audio_cue_enabled',
           'gym_experience_mode'
         ]) &&
-        hasOnlyAllowedFields([
+        mapHasOnlyAllowedFields(data, [
           'zone2_floor_bpm',
           'zone2_ceiling_bpm',
           'weekly_goal_sessions',
@@ -157,9 +232,9 @@ service cloud.firestore {
 
     function isValidRunAnnotation(data, docId) {
       return hasNoForbiddenSecretFields(data) &&
-        hasRequiredFields(['sessionId', 'runTagName', 'notes', 'updatedAtEpochMillis']) &&
-        hasOnlyAllowedFields(['sessionId', 'runTagName', 'notes', 'updatedAtEpochMillis']) &&
-        isStringInRange(data.sessionId, 1, 200) &&
+        mapHasRequiredFields(data, ['sessionId', 'runTagName', 'notes', 'updatedAtEpochMillis']) &&
+        mapHasOnlyAllowedFields(data, ['sessionId', 'runTagName', 'notes', 'updatedAtEpochMillis']) &&
+        isStringInRange(data.sessionId, 1, 500) &&
         data.sessionId == docId &&
         data.runTagName in ['EASY_Z2', 'NRC_SPEED', 'NRC_LONG', 'RECOVERY'] &&
         isStringInRange(data.notes, 0, 5000) &&
@@ -168,7 +243,7 @@ service cloud.firestore {
 
     function isValidCoachMessage(data) {
       return hasNoForbiddenSecretFields(data) &&
-        hasRequiredFields([
+        mapHasRequiredFields(data, [
           'id',
           'workoutKey',
           'workoutKind',
@@ -176,7 +251,7 @@ service cloud.firestore {
           'content',
           'createdAtEpochMillis'
         ]) &&
-        hasOnlyAllowedFields([
+        mapHasOnlyAllowedFields(data, [
           'id',
           'workoutKey',
           'workoutKind',
@@ -196,8 +271,8 @@ service cloud.firestore {
 
     function isValidExercise(data, docId) {
       return hasNoForbiddenSecretFields(data) &&
-        hasRequiredFields(['exerciseId', 'name', 'movementPattern', 'isTimedDefault']) &&
-        hasOnlyAllowedFields([
+        mapHasRequiredFields(data, ['exerciseId', 'name', 'movementPattern', 'isTimedDefault']) &&
+        mapHasOnlyAllowedFields(data, [
           'exerciseId',
           'name',
           'movementPattern',
@@ -214,7 +289,7 @@ service cloud.firestore {
 
     function isValidWorkoutTemplate(data, docId) {
       return hasNoForbiddenSecretFields(data) &&
-        hasRequiredFields([
+        mapHasRequiredFields(data, [
           'templateId',
           'sortOrder',
           'title',
@@ -227,7 +302,7 @@ service cloud.firestore {
           'slotsJson',
           'isArchived'
         ]) &&
-        hasOnlyAllowedFields([
+        mapHasOnlyAllowedFields(data, [
           'templateId',
           'sortOrder',
           'title',
@@ -258,7 +333,7 @@ service cloud.firestore {
 
     function isValidWorkoutSession(data, docId) {
       return hasNoForbiddenSecretFields(data) &&
-        hasRequiredFields([
+        mapHasRequiredFields(data, [
           'sessionId',
           'sourceTemplateId',
           'title',
@@ -272,7 +347,7 @@ service cloud.firestore {
           'notes',
           'isSessionOnlyTailoring'
         ]) &&
-        hasOnlyAllowedFields([
+        mapHasOnlyAllowedFields(data, [
           'sessionId',
           'sourceTemplateId',
           'title',
@@ -309,7 +384,7 @@ service cloud.firestore {
 
     function isValidSessionSet(data) {
       return hasNoForbiddenSecretFields(data) &&
-        hasRequiredFields([
+        mapHasRequiredFields(data, [
           'setId',
           'sessionId',
           'exerciseOrder',
@@ -323,7 +398,7 @@ service cloud.firestore {
           'isTimedSet',
           'isCompleted'
         ]) &&
-        hasOnlyAllowedFields([
+        mapHasOnlyAllowedFields(data, [
           'setId',
           'sessionId',
           'exerciseOrder',
@@ -361,7 +436,7 @@ service cloud.firestore {
 
     function isValidCoachingCue(data, docId) {
       return hasNoForbiddenSecretFields(data) &&
-        hasRequiredFields([
+        mapHasRequiredFields(data, [
           'cueKey',
           'category',
           'payloadJson',
@@ -369,7 +444,7 @@ service cloud.firestore {
           'updatedAtEpochMillis',
           'isDismissed'
         ]) &&
-        hasOnlyAllowedFields([
+        mapHasOnlyAllowedFields(data, [
           'cueKey',
           'category',
           'payloadJson',
@@ -378,9 +453,17 @@ service cloud.firestore {
           'expiresAtEpochMillis',
           'isDismissed'
         ]) &&
-        isStringInRange(data.cueKey, 1, 200) &&
+        isStringInRange(data.cueKey, 1, 500) &&
         data.cueKey == docId &&
-        data.category in ['RUN_FOCUS', 'STRENGTH_FOCUS', 'BODY_NOTE', 'TAILORED_VARIANTS'] &&
+        data.category in [
+          'RUN_FOCUS',
+          'STRENGTH_FOCUS',
+          'BODY_NOTE',
+          'STRENGTH_SWAP',
+          'TAILORED_VARIANTS',
+          'EXERCISE_NOTES',
+          'RUN_THREAD_META'
+        ] &&
         isStringInRange(data.payloadJson, 0, 50000) &&
         isStringInRange(data.sourceWorkoutKey, 0, 250) &&
         data.updatedAtEpochMillis is int && data.updatedAtEpochMillis >= 0 &&
@@ -395,76 +478,112 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isOwner(userId);
       allow create: if isOwner(userId) && isValidUserRoot(request.resource.data);
-      allow update: if isOwner(userId) && isValidUserRoot(request.resource.data);
+      allow update: if isOwner(userId) &&
+        isValidUserRoot(request.resource.data) &&
+        (!('seededAtEpochMillis' in resource.data) ||
+          areImmutableFieldsUnchanged(['seededAtEpochMillis']));
       allow delete: if isOwner(userId);
 
-      match /settings/{settingId} {
+      match /user_settings/{settingId} {
         allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidUserSettings(request.resource.data);
-        allow update: if isOwner(userId) && isValidUserSettings(request.resource.data);
+        allow create: if isOwner(userId) &&
+          isValidSyncEnvelope(request.resource.data, settingId) &&
+          (request.resource.data.isDeleted || isValidUserSettings(request.resource.data.payload));
+        allow update: if isOwner(userId) &&
+          isValidSyncEnvelope(request.resource.data, settingId) &&
+          areImmutableFieldsUnchanged(['docId']) &&
+          (request.resource.data.isDeleted || isValidUserSettings(request.resource.data.payload));
         allow delete: if isOwner(userId);
       }
 
       match /run_annotations/{sessionId} {
         allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidRunAnnotation(request.resource.data, sessionId);
+        allow create: if isOwner(userId) &&
+          isValidSyncEnvelope(request.resource.data, sessionId) &&
+          (request.resource.data.isDeleted || isValidRunAnnotation(request.resource.data.payload, sessionId));
         allow update: if isOwner(userId) &&
-          isValidRunAnnotation(request.resource.data, sessionId) &&
-          areImmutableFieldsUnchanged(['sessionId']);
+          isValidSyncEnvelope(request.resource.data, sessionId) &&
+          areImmutableFieldsUnchanged(['docId']) &&
+          (request.resource.data.isDeleted || isValidRunAnnotation(request.resource.data.payload, sessionId)) &&
+          arePayloadFieldsUnchanged(['sessionId']);
         allow delete: if isOwner(userId);
       }
 
       match /coach_messages/{messageId} {
         allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidCoachMessage(request.resource.data);
+        allow create: if isOwner(userId) &&
+          isValidSyncEnvelope(request.resource.data, messageId) &&
+          (request.resource.data.isDeleted || isValidCoachMessage(request.resource.data.payload));
         allow update: if isOwner(userId) &&
-          isValidCoachMessage(request.resource.data) &&
-          areImmutableFieldsUnchanged(['id', 'createdAtEpochMillis']);
+          isValidSyncEnvelope(request.resource.data, messageId) &&
+          areImmutableFieldsUnchanged(['docId']) &&
+          (request.resource.data.isDeleted || isValidCoachMessage(request.resource.data.payload)) &&
+          arePayloadFieldsUnchanged(['id', 'createdAtEpochMillis']);
         allow delete: if isOwner(userId);
       }
 
       match /exercises/{exerciseId} {
         allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidExercise(request.resource.data, exerciseId);
+        allow create: if isOwner(userId) &&
+          isValidSyncEnvelope(request.resource.data, exerciseId) &&
+          (request.resource.data.isDeleted || isValidExercise(request.resource.data.payload, exerciseId));
         allow update: if isOwner(userId) &&
-          isValidExercise(request.resource.data, exerciseId) &&
-          areImmutableFieldsUnchanged(['exerciseId']);
+          isValidSyncEnvelope(request.resource.data, exerciseId) &&
+          areImmutableFieldsUnchanged(['docId']) &&
+          (request.resource.data.isDeleted || isValidExercise(request.resource.data.payload, exerciseId)) &&
+          arePayloadFieldsUnchanged(['exerciseId']);
         allow delete: if isOwner(userId);
       }
 
       match /workout_templates/{templateId} {
         allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidWorkoutTemplate(request.resource.data, templateId);
+        allow create: if isOwner(userId) &&
+          isValidSyncEnvelope(request.resource.data, templateId) &&
+          (request.resource.data.isDeleted || isValidWorkoutTemplate(request.resource.data.payload, templateId));
         allow update: if isOwner(userId) &&
-          isValidWorkoutTemplate(request.resource.data, templateId) &&
-          areImmutableFieldsUnchanged(['templateId']);
+          isValidSyncEnvelope(request.resource.data, templateId) &&
+          areImmutableFieldsUnchanged(['docId']) &&
+          (request.resource.data.isDeleted || isValidWorkoutTemplate(request.resource.data.payload, templateId)) &&
+          arePayloadFieldsUnchanged(['templateId']);
         allow delete: if isOwner(userId);
       }
 
       match /workout_sessions/{sessionId} {
         allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidWorkoutSession(request.resource.data, sessionId);
+        allow create: if isOwner(userId) &&
+          isValidSyncEnvelope(request.resource.data, sessionId) &&
+          (request.resource.data.isDeleted || isValidWorkoutSession(request.resource.data.payload, sessionId));
         allow update: if isOwner(userId) &&
-          isValidWorkoutSession(request.resource.data, sessionId) &&
-          areImmutableFieldsUnchanged(['sessionId', 'startedAtEpochMillis']);
+          isValidSyncEnvelope(request.resource.data, sessionId) &&
+          areImmutableFieldsUnchanged(['docId']) &&
+          (request.resource.data.isDeleted || isValidWorkoutSession(request.resource.data.payload, sessionId)) &&
+          arePayloadFieldsUnchanged(['sessionId', 'startedAtEpochMillis']);
         allow delete: if isOwner(userId);
       }
 
       match /session_sets/{setId} {
         allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidSessionSet(request.resource.data);
+        allow create: if isOwner(userId) &&
+          isValidSyncEnvelope(request.resource.data, setId) &&
+          (request.resource.data.isDeleted || isValidSessionSet(request.resource.data.payload));
         allow update: if isOwner(userId) &&
-          isValidSessionSet(request.resource.data) &&
-          areImmutableFieldsUnchanged(['setId', 'sessionId']);
+          isValidSyncEnvelope(request.resource.data, setId) &&
+          areImmutableFieldsUnchanged(['docId']) &&
+          (request.resource.data.isDeleted || isValidSessionSet(request.resource.data.payload)) &&
+          arePayloadFieldsUnchanged(['setId', 'sessionId']);
         allow delete: if isOwner(userId);
       }
 
       match /coaching_cues/{cueKey} {
         allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidCoachingCue(request.resource.data, cueKey);
+        allow create: if isOwner(userId) &&
+          isValidSyncEnvelope(request.resource.data, cueKey) &&
+          (request.resource.data.isDeleted || isValidCoachingCue(request.resource.data.payload, cueKey));
         allow update: if isOwner(userId) &&
-          isValidCoachingCue(request.resource.data, cueKey) &&
-          areImmutableFieldsUnchanged(['cueKey']);
+          isValidSyncEnvelope(request.resource.data, cueKey) &&
+          areImmutableFieldsUnchanged(['docId']) &&
+          (request.resource.data.isDeleted || isValidCoachingCue(request.resource.data.payload, cueKey)) &&
+          arePayloadFieldsUnchanged(['cueKey']);
         allow delete: if isOwner(userId);
       }
     }
