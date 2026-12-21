@@ -19,6 +19,7 @@ import com.ravi.fit.domain.coach.ApiKeyVaultStatus
 import com.ravi.fit.domain.coach.CoachRole
 import com.ravi.fit.domain.coach.CoachingCueKeys
 import com.ravi.fit.domain.coach.CrossModalBodyNote
+import com.ravi.fit.domain.coach.GeminiModelOption
 import com.ravi.fit.domain.coach.ParsedCoachTurn
 import com.ravi.fit.domain.coach.ProposedStrengthSwap
 import com.ravi.fit.domain.coach.RunCoachContext
@@ -675,6 +676,137 @@ class GeminiCoachClientTest {
     }
 
     /**
+     * Verifies [GeminiCoachClient.fetchAvailableModels] returns fallback options without network I/O
+     * when [apiKey] is blank, and parses, filters (`generateContent` + Gemini only), and sorts
+     * newest / Pro / Flash models first when `/v1beta/models` responds with 200 OK.
+     */
+    @Test
+    fun fetchAvailableModels_filtersAndSortsGenerateContentGeminiModelsAndHandlesUnconfiguredFallback() = runTest {
+        val vault = FakeApiKeyVault(activeKey = null)
+        val offlineTransport = RecordingCoachHttpTransport()
+        val offlineClient = GeminiCoachClient(apiKeyVault = vault, transport = offlineTransport)
+
+        val unconfigured = offlineClient.fetchAvailableModels(apiKey = "")
+        assertTrue(unconfigured is GeminiModelsResult.Fallback)
+        assertEquals(0, offlineTransport.callCount)
+        assertTrue(unconfigured.models.first().isAuto)
+
+        val fakeSecret = "test_models_api_key_9012"
+        val modelsPayload = """
+            {
+              "models": [
+                {
+                  "name": "models/embedding-001",
+                  "displayName": "Embedding 001",
+                  "supportedGenerationMethods": ["embedContent"]
+                },
+                {
+                  "name": "models/aqa",
+                  "displayName": "AQA",
+                  "supportedGenerationMethods": ["generateAnswer"]
+                },
+                {
+                  "name": "models/gemini-1.5-flash",
+                  "displayName": "Gemini 1.5 Flash",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/gemini-2.5-flash",
+                  "displayName": "Gemini 2.5 Flash",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/gemini-2.5-pro",
+                  "displayName": "Gemini 2.5 Pro",
+                  "supportedGenerationMethods": ["generateContent", "countTokens"]
+                },
+                {
+                  "name": "models/gemini-3.1-pro-preview",
+                  "displayName": "Gemini 3.1 Pro Preview",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/gemini-3-flash-preview",
+                  "displayName": "Gemini 3 Flash Preview",
+                  "supportedGenerationMethods": ["generateContent"]
+                }
+              ]
+            }
+        """.trimIndent()
+        val transport = RecordingCoachHttpTransport(responseCode = HTTP_OK, responseBody = modelsPayload)
+        val client = GeminiCoachClient(apiKeyVault = vault, transport = transport)
+
+        val result = client.fetchAvailableModels(apiKey = fakeSecret)
+        assertTrue(result is GeminiModelsResult.Success)
+        assertEquals(GeminiCoachClient.GEMINI_API_BASE_URL, transport.lastEndpointUrl)
+        assertEquals(fakeSecret, transport.lastApiKeyHeader)
+        assertFalse(transport.lastEndpointUrl.contains(fakeSecret))
+
+        val ids = result.models.map { it.modelId }
+        assertEquals(
+            listOf(
+                GeminiModelOption.AUTO_MODEL_ID,
+                "gemini-3.1-pro-preview",
+                "gemini-3-flash-preview",
+                "gemini-2.5-pro",
+                "gemini-2.5-flash",
+                "gemini-1.5-flash",
+            ),
+            ids,
+        )
+    }
+
+    /**
+     * Verifies [GeminiCoachClient.fetchAvailableModels] degrades gracefully when offline or rejected
+     * without leaking secrets, and [GeminiCoachClient.generateCoachReply] supports arbitrary dynamic
+     * model IDs while resolving `"auto"` to [GeminiCoachClient.DEFAULT_MODEL_ID].
+     */
+    @Test
+    fun fetchAvailableModels_handlesOfflineFallbackAndSupportsDynamicAndAutoModelRequests() = runTest {
+        val fakeSecret = "test_secret_models_offline_7777"
+        val vault = FakeApiKeyVault(activeKey = fakeSecret)
+        val failingTransport = RecordingCoachHttpTransport(
+            failure = UnknownHostException("Unable to resolve host generativelanguage.googleapis.com with $fakeSecret"),
+        )
+        val failingClient = GeminiCoachClient(
+            apiKeyVault = vault,
+            transport = failingTransport,
+            transientRetryDelayMillis = 0L,
+        )
+
+        val fallback = failingClient.fetchAvailableModels(apiKey = fakeSecret)
+        assertTrue(fallback is GeminiModelsResult.Fallback)
+        val reason = (fallback as GeminiModelsResult.Fallback).reason
+        assertFalse(reason.contains(fakeSecret))
+        assertTrue(fallback.models.first().isAuto)
+        assertEquals(2, failingTransport.callCount)
+
+        val dynamicTransport = RecordingCoachHttpTransport(
+            responseCode = HTTP_OK,
+            responseBody = buildGeminiJsonReply("Dynamic model ok"),
+        )
+        val dynamicClient = GeminiCoachClient(apiKeyVault = vault, transport = dynamicTransport)
+
+        val dynamicResult = dynamicClient.generateCoachReply(
+            context = sampleRunContext(),
+            conversationHistory = emptyList(),
+            userPrompt = "Check splits",
+            modelId = "gemini-3.1-pro-preview",
+        )
+        assertTrue(dynamicResult is GeminiCoachResult.Success)
+        assertTrue(dynamicTransport.lastEndpointUrl.endsWith("/gemini-3.1-pro-preview:generateContent"))
+
+        val autoResult = dynamicClient.generateCoachReply(
+            context = sampleRunContext(),
+            conversationHistory = emptyList(),
+            userPrompt = "Check splits",
+            modelId = GeminiModelOption.AUTO_MODEL_ID,
+        )
+        assertTrue(autoResult is GeminiCoachResult.Success)
+        assertTrue(dynamicTransport.lastEndpointUrl.endsWith("/${GeminiCoachClient.DEFAULT_MODEL_ID}:generateContent"))
+    }
+
+    /**
      * Wraps [text] inside a valid Gemini `generateContent` JSON candidate envelope.
      *
      * @param text Assistant reply text.
@@ -913,6 +1045,17 @@ private class RecordingCoachHttpTransport(
         lastEndpointUrl = endpointUrl
         lastApiKeyHeader = apiKey
         lastRequestJson = requestJsonBody
+        failure?.let { throw it }
+        return responseCode to responseBody
+    }
+
+    override suspend fun getJson(
+        endpointUrl: String,
+        apiKey: String,
+    ): Pair<Int, String> {
+        callCount += 1
+        lastEndpointUrl = endpointUrl
+        lastApiKeyHeader = apiKey
         failure?.let { throw it }
         return responseCode to responseBody
     }

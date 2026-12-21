@@ -2,6 +2,8 @@ package com.ravi.fit.ui.settings
 
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.ravi.fit.data.ai.ApiKeyVault
+import com.ravi.fit.data.ai.CoachHttpTransport
+import com.ravi.fit.data.ai.GeminiCoachClient
 import com.ravi.fit.data.ai.SecureApiKeyStore
 import com.ravi.fit.data.health.HealthConnectAvailability
 import com.ravi.fit.data.health.HealthConnectGateway
@@ -13,8 +15,11 @@ import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.settings.adjustCeilingBpm
 import com.ravi.fit.data.settings.adjustFloorBpm
 import com.ravi.fit.data.settings.adjustWeeklyGoal
+import com.ravi.fit.data.settings.sanitizeDynamicModelId
 import com.ravi.fit.domain.coach.ApiKeySource
 import com.ravi.fit.domain.coach.ApiKeyVaultStatus
+import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.GeminiModelOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +39,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TestWatcher
 import org.junit.runner.Description
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * JUnit rule substituting [Dispatchers.Main] with an [UnconfinedTestDispatcher] for deterministic ViewModel tests.
@@ -69,6 +77,8 @@ class MainDispatcherRule(
  * Health Connect permission updates, and `ViewModelProvider.Factory` construction.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class SettingsViewModelTest {
 
     /** Installs an [UnconfinedTestDispatcher] as `Dispatchers.Main` for `viewModelScope` launches. */
@@ -270,6 +280,67 @@ class SettingsViewModelTest {
     }
 
     /**
+     * Verifies [SettingsViewModel.refreshAvailableModels] updates cached options from `/v1beta/models`,
+     * [SettingsViewModel.selectCoachModelId] persists arbitrary dynamic model IDs, and missing key
+     * or offline error degrades gracefully without clearing defaults.
+     */
+    @Test
+    fun refreshAvailableModels_andSelectCoachModelId_updateStateAndDegradeGracefully() {
+        val vault = FakeSettingsApiKeyVault()
+        val transport = object : CoachHttpTransport {
+            var response: Pair<Int, String> = 200 to """
+                {
+                  "models": [
+                    {"name": "models/gemini-2.5-pro", "displayName": "Gemini 2.5 Pro", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "supportedGenerationMethods": ["generateContent"]}
+                  ]
+                }
+            """.trimIndent()
+
+            override suspend fun postGenerateContent(endpointUrl: String, apiKey: String, requestJsonBody: String) = 200 to "{}"
+            override suspend fun getJson(endpointUrl: String, apiKey: String): Pair<Int, String> = response
+        }
+        val repository = FakeSettingsRepository()
+        val viewModel = SettingsViewModel(
+            settingsRepository = repository,
+            healthConnectManager = HealthConnectManager(FakeSettingsHealthConnectGateway()),
+            apiKeyVault = vault,
+            ioDispatcher = mainDispatcherRule.testDispatcher,
+            geminiCoachClient = GeminiCoachClient(apiKeyVault = vault, transport = transport),
+        )
+
+        // Unconfigured key: shows friendly notice and keeps defaults
+        viewModel.refreshAvailableModels()
+        assertFalse(viewModel.uiState.value.availableModels.isRefreshing)
+        assertTrue(viewModel.uiState.value.availableModels.statusMessage?.contains("API key") == true)
+        assertEquals(GeminiModelOption.AUTO_MODEL_ID, viewModel.uiState.value.availableModels.selectedModelId)
+
+        // Configure key & refresh: populates live models + persists cache
+        vault.saveUserApiKey("fake_models_refresh_key_4321")
+        viewModel.refreshAvailableModels()
+        val afterRefresh = viewModel.uiState.value.availableModels
+        assertFalse(afterRefresh.isRefreshing)
+        assertEquals(
+            listOf(GeminiModelOption.AUTO_MODEL_ID, "gemini-2.5-pro", "gemini-2.5-flash"),
+            afterRefresh.options.map { it.modelId },
+        )
+        assertTrue(afterRefresh.statusMessage?.contains("2") == true)
+
+        viewModel.selectCoachModelId("gemini-2.5-flash")
+        assertEquals("gemini-2.5-flash", viewModel.uiState.value.settings.selectedCoachModelId)
+        assertEquals("gemini-2.5-flash", viewModel.uiState.value.availableModels.selectedModelId)
+
+        // Server error preserves existing cached models while surfacing safe notice
+        transport.response = 503 to "{}"
+        viewModel.refreshAvailableModels()
+        assertEquals(
+            listOf(GeminiModelOption.AUTO_MODEL_ID, "gemini-2.5-pro", "gemini-2.5-flash"),
+            viewModel.uiState.value.availableModels.options.map { it.modelId },
+        )
+        assertTrue(viewModel.uiState.value.availableModels.statusMessage?.contains("503") == true)
+    }
+
+    /**
      * Builds an isolated [ViewModelFixture] for a single unit test scenario.
      *
      * @param initialSettings Starting [UserSettings] emitted by [FakeSettingsRepository].
@@ -376,6 +447,27 @@ internal class FakeSettingsRepository(
      */
     override suspend fun updateRunningStage(stage: RunningStage) {
         state.update { current -> current.copy(runningStage = stage) }
+    }
+
+    override suspend fun updateCoachModel(model: GeminiCoachModel) {
+        state.update { current ->
+            current.copy(coachModel = model, selectedCoachModelId = model.modelId)
+        }
+    }
+
+    override suspend fun updateSelectedCoachModelId(modelId: String) {
+        val cleaned = sanitizeDynamicModelId(modelId)
+        state.update { current ->
+            current.copy(
+                selectedCoachModelId = cleaned,
+                coachModel = GeminiCoachModel.fromModelId(cleaned),
+            )
+        }
+    }
+
+    override suspend fun updateCachedCoachModels(models: List<GeminiModelOption>) {
+        val filtered = models.filterNot { it.isAuto }.distinctBy { it.modelId }
+        state.update { current -> current.copy(cachedCoachModels = filtered) }
     }
 }
 

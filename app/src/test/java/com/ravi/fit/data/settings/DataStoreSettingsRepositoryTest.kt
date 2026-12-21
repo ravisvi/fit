@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.GeminiModelOption
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -241,6 +243,44 @@ class DataStoreSettingsRepositoryTest {
         assertEquals(126, emissions[0].zone2FloorBpm)
         assertEquals(128, emissions[1].zone2FloorBpm)
         assertEquals(RunningStage.NRC_PLAN_LOG, emissions[2].runningStage)
+    }
+
+    /**
+     * Verifies dynamic Gemini model IDs and cached `/v1beta/models` options persist across
+     * DataStore mutations in pure JVM tests (including special characters and auto filtering).
+     */
+    @Test
+    fun updateSelectedCoachModelId_andUpdateCachedCoachModels_persistRoundTripSafely() = runTest {
+        val fixture = createFixture(backgroundScope)
+
+        val discovered = listOf(
+            GeminiModelOption.AUTO,
+            GeminiModelOption(
+                modelId = "gemini-3.1-pro-preview",
+                displayLabel = "Gemini 3.1 Pro\tPreview",
+                description = "Line 1\nLine 2 \\ slash",
+            ),
+            GeminiModelOption(
+                modelId = "gemini-2.5-flash",
+                displayLabel = "Gemini 2.5 Flash",
+                description = "Fast model",
+            ),
+        )
+        fixture.repository.updateCachedCoachModels(discovered)
+        fixture.repository.updateSelectedCoachModelId("gemini-2.5-flash")
+
+        val loaded = fixture.repository.settingsFlow.first()
+        assertEquals("gemini-2.5-flash", loaded.selectedCoachModelId)
+        assertEquals(GeminiCoachModel.GEMINI_2_5_FLASH, loaded.coachModel)
+        assertEquals(2, loaded.cachedCoachModels.size)
+        assertEquals("gemini-3.1-pro-preview", loaded.cachedCoachModels[0].modelId)
+        assertEquals("Gemini 3.1 Pro\tPreview", loaded.cachedCoachModels[0].displayLabel)
+        assertEquals("Line 1\nLine 2 \\ slash", loaded.cachedCoachModels[0].description)
+
+        fixture.repository.updateSelectedCoachModelId(GeminiModelOption.AUTO_MODEL_ID)
+        val afterAuto = fixture.repository.settingsFlow.first()
+        assertEquals(GeminiModelOption.AUTO_MODEL_ID, afterAuto.selectedCoachModelId)
+        assertEquals("gemini-3.1-pro-preview", afterAuto.resolveEffectiveCoachModelId())
     }
 
     /**
