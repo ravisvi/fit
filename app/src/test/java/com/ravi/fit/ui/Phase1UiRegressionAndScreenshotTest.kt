@@ -120,8 +120,8 @@ class Phase1UiRegressionAndScreenshotTest {
         selectNrcStageAndIncrementGoalInSettings(viewModel)
 
         composeRule.onNodeWithTag("nav_today").performClick()
-        composeRule.onNodeWithText("0 / 4 Workouts This Week").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("today_adherence_ring").assertIsDisplayed()
+        composeRule.onNodeWithText("0/4 · Share ↗").assertIsDisplayed()
+        composeRule.onNodeWithTag("today_share_weekly_snapshot_card").assertIsDisplayed()
         composeRule.onNodeWithTag("today_streak_badge").assertIsDisplayed()
     }
 

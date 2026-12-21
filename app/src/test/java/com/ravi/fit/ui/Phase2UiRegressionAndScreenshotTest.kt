@@ -85,7 +85,7 @@ class Phase2UiRegressionAndScreenshotTest {
         mountPhase2FitApp(fixture = fixture, darkTheme = false)
 
         composeRule.onNodeWithTag("hc_banner").assertDoesNotExist()
-        composeRule.onNodeWithText("2 / 3 Workouts This Week").assertIsDisplayed()
+        composeRule.onNodeWithText("2/3 · Share ↗").assertIsDisplayed()
         saveScreenInspection("01_phase2_today_light_populated")
 
         composeRule.onNodeWithTag("today_open_nrc_button").performScrollTo().performClick()

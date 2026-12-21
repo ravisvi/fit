@@ -19,8 +19,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -109,6 +109,7 @@ import com.ravi.fit.ui.strength.TemplateStudioCallbacks
 import com.ravi.fit.ui.strength.TemplateStudioScreen
 import com.ravi.fit.ui.theme.FitTheme
 import com.ravi.fit.ui.theme.FitThemeTokens
+import com.ravi.fit.ui.theme.HairlineBorderWidth
 import com.ravi.fit.ui.today.TodayScreen
 import kotlinx.coroutines.launch
 
@@ -587,7 +588,6 @@ fun FitAppShell(
                 FitBottomNavigationBar(
                     currentRoute = currentRoute,
                     onSelectTab = { tab -> navigateToTopLevelTab(navController, tab) },
-                    onOpenFeedback = openFeedbackSheet,
                 )
             }
         },
@@ -622,8 +622,6 @@ fun FitAppShell(
                 }
             },
             onDismissWorkoutSnackbar = { snackbarHostState.currentSnackbarData?.dismiss() },
-            showGlobalHubFeedbackTrigger = false,
-            onOpenFeedback = openFeedbackSheet,
         )
     }
 
@@ -706,8 +704,6 @@ private fun buildFeedbackAppContext(
  * @param clockMillis Clock provider returning current UTC epoch milliseconds.
  * @param onWorkoutFinishedSnackbar Callback displaying the post-finish `"Undo"` snackbar for `sessionId`.
  * @param onDismissWorkoutSnackbar Callback dismissing any visible workout snackbar when resuming.
- * @param showGlobalHubFeedbackTrigger Whether to render the subtle top-end feedback trigger on hub tabs.
- * @param onOpenFeedback Callback opening the global in-app Feedback & Bug Reporter sheet.
  */
 @Composable
 private fun FitShellBody(
@@ -729,73 +725,51 @@ private fun FitShellBody(
     clockMillis: () -> Long,
     onWorkoutFinishedSnackbar: (String) -> Unit,
     onDismissWorkoutSnackbar: () -> Unit,
-    showGlobalHubFeedbackTrigger: Boolean,
-    onOpenFeedback: () -> Unit,
 ) {
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(innerPadding),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            if (!isFullScreenRoute && !uiState.healthPermissions.allPermissionsGranted) {
-                HealthConnectBanner(
-                    healthPermissions = uiState.healthPermissions,
-                    onActionClick = onHealthConnectAction,
-                )
-            }
-            FitNavHost(
-                navController = navController,
-                uiState = uiState,
-                runsUiState = runsUiState,
-                onAdjustFloorBpm = onAdjustFloorBpm,
-                onAdjustCeilingBpm = onAdjustCeilingBpm,
-                onResetZoneToDefault = onResetZoneToDefault,
-                onSelectRunningStage = onSelectRunningStage,
-                onAdjustWeeklyGoal = onAdjustWeeklyGoal,
-                onHealthConnectAction = onHealthConnectAction,
-                onLaunchNrc = onLaunchNrc,
-                onSyncRuns = onSyncRuns,
-                onSaveRunAnnotation = onSaveRunAnnotation,
-                coachCallbacks = coachCallbacks,
-                clockMillis = clockMillis,
-                onWorkoutFinishedSnackbar = onWorkoutFinishedSnackbar,
-                onDismissWorkoutSnackbar = onDismissWorkoutSnackbar,
-                modifier = Modifier.weight(CONTENT_FILL_WEIGHT),
+        if (!isFullScreenRoute && !uiState.healthPermissions.allPermissionsGranted) {
+            HealthConnectBanner(
+                healthPermissions = uiState.healthPermissions,
+                onActionClick = onHealthConnectAction,
             )
         }
-        if (!isFullScreenRoute && showGlobalHubFeedbackTrigger) {
-            IconButton(
-                onClick = onOpenFeedback,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = BannerVerticalMargin, end = BannerVerticalMargin)
-                    .defaultMinSize(minWidth = DialogButtonMinHeight, minHeight = DialogButtonMinHeight)
-                    .testTag("global_feedback_trigger"),
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_sf_feedback),
-                    contentDescription = "Send feedback or report bug",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        FitNavHost(
+            navController = navController,
+            uiState = uiState,
+            runsUiState = runsUiState,
+            onAdjustFloorBpm = onAdjustFloorBpm,
+            onAdjustCeilingBpm = onAdjustCeilingBpm,
+            onResetZoneToDefault = onResetZoneToDefault,
+            onSelectRunningStage = onSelectRunningStage,
+            onAdjustWeeklyGoal = onAdjustWeeklyGoal,
+            onHealthConnectAction = onHealthConnectAction,
+            onLaunchNrc = onLaunchNrc,
+            onSyncRuns = onSyncRuns,
+            onSaveRunAnnotation = onSaveRunAnnotation,
+            coachCallbacks = coachCallbacks,
+            clockMillis = clockMillis,
+            onWorkoutFinishedSnackbar = onWorkoutFinishedSnackbar,
+            onDismissWorkoutSnackbar = onDismissWorkoutSnackbar,
+            modifier = Modifier.weight(CONTENT_FILL_WEIGHT),
+        )
     }
 }
 
 /**
- * Persistent Material 3 bottom navigation bar rendering all four [TopLevelTab] entries plus a
- * compact trailing `48dp` feedback trigger accessible from every top-level hub tab.
+ * Persistent Material 3 bottom navigation bar rendering the balanced 4-tab [TopLevelTab]
+ * destinations (`Today`, `Runs`, `Strength`, `Settings`) beneath a crisp `1.dp` hairline divider.
  *
  * @param currentRoute Currently active Navigation Compose destination route.
  * @param onSelectTab Callback invoked when the user taps a bottom navigation item.
- * @param onOpenFeedback Callback opening the global in-app Feedback & Bug Reporter sheet.
  */
 @Composable
 private fun FitBottomNavigationBar(
     currentRoute: String,
     onSelectTab: (TopLevelTab) -> Unit,
-    onOpenFeedback: () -> Unit,
 ) {
     val semantics = FitThemeTokens.semanticColors
     val navItemColors = NavigationBarItemDefaults.colors(
@@ -803,30 +777,22 @@ private fun FitBottomNavigationBar(
         selectedIconColor = semantics.coachAccent,
         selectedTextColor = semantics.coachAccent,
     )
-    NavigationBar {
-        TopLevelTab.entries.forEach { tab ->
-            NavigationBarItem(
-                selected = currentRoute == tab.route,
-                onClick = { onSelectTab(tab) },
-                icon = { TopLevelTabIcon(tab = tab) },
-                label = { Text(text = tab.label, maxLines = 1) },
-                colors = navItemColors,
-                modifier = Modifier.testTag("nav_${tab.route}"),
-            )
-        }
-        IconButton(
-            onClick = onOpenFeedback,
-            modifier = Modifier
-                .align(Alignment.CenterVertically)
-                .padding(end = BannerVerticalMargin)
-                .defaultMinSize(minWidth = DialogButtonMinHeight, minHeight = DialogButtonMinHeight)
-                .testTag("global_feedback_trigger"),
-        ) {
-            Icon(
-                painter = painterResource(id = R.drawable.ic_sf_feedback),
-                contentDescription = "Send feedback or report bug",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    Column {
+        HorizontalDivider(
+            thickness = HairlineBorderWidth,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+        NavigationBar {
+            TopLevelTab.entries.forEach { tab ->
+                NavigationBarItem(
+                    selected = currentRoute == tab.route,
+                    onClick = { onSelectTab(tab) },
+                    icon = { TopLevelTabIcon(tab = tab) },
+                    label = { Text(text = tab.label, maxLines = 1) },
+                    colors = navItemColors,
+                    modifier = Modifier.testTag("nav_${tab.route}"),
+                )
+            }
         }
     }
 }
@@ -1456,6 +1422,7 @@ private fun TodayDestination(
         analyzedRuns = runsUiState.analyzedRuns,
         completedStrengthSessions = strengthState.completedSessions,
         clockMillis = clockMillis,
+        onOpenFeedback = coachCallbacks.onOpenFeedback,
     )
 }
 

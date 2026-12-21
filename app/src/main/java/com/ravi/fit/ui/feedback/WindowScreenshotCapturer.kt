@@ -1,5 +1,6 @@
 package com.ravi.fit.ui.feedback
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -34,6 +35,9 @@ object WindowScreenshotCapturer {
      *
      * @param view Active root or Compose [View] currently attached to the window.
      */
+    // View.draw fallback (@UiThread) and in-memory ByteArrayOutputStream PNG compression (@WorkerThread)
+    // run inline in the caller's coroutine so openFeedbackSheet captures deterministically before opening.
+    @SuppressLint("ThreadConstraint")
     suspend fun capturePngBytes(view: View): ByteArray? {
         if (view.width < MIN_VIEW_DIMENSION_PX || view.height < MIN_VIEW_DIMENSION_PX) return null
         val rawBitmap = captureWithPixelCopyOrFallback(view) ?: return null

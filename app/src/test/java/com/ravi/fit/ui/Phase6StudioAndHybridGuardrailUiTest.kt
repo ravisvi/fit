@@ -249,6 +249,16 @@ class Phase6StudioAndHybridGuardrailUiTest {
 
         composeRule.onNodeWithTag("today_run_coach_focus_line").assertIsDisplayed()
         assertNoTextVisualOverflow("today_run_coach_focus_line")
+        val initialNrcBounds = composeRule.onNodeWithTag("today_open_nrc_button").getUnclippedBoundsInRoot()
+        val secondaryStartBounds = composeRule.onNodeWithTag("today_start_next_lift_button").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected >= 48.dp height on secondary lift CTA, was ${secondaryStartBounds.bottom - secondaryStartBounds.top}",
+            (secondaryStartBounds.bottom - secondaryStartBounds.top) >= MIN_TOUCH_TARGET_DP,
+        )
+        assertTrue("Expected NRC CTA above 891.dp fold, bottom=${initialNrcBounds.bottom}", initialNrcBounds.bottom <= VIEWPORT_HEIGHT_DP.dp)
+
+        composeRule.onNodeWithTag("today_mode_lift_button").performClick()
+        composeRule.waitForIdle()
 
         val tierExpectations = listOf(
             LayoffTier.NORMAL_1_10D to "Start Next Lift",
@@ -384,9 +394,8 @@ class Phase6StudioAndHybridGuardrailUiTest {
      * `today_fatigue_guardrail_card` strictly above `today_open_nrc_button`, and `Heavy Deadlift Based`.
      */
     private fun assertHybridTodayCardAndGuardrailOrder() {
-        composeRule.onNodeWithTag("today_adherence_ring").assertIsDisplayed()
-        composeRule.onNodeWithText("2 / 3 Workouts This Week").assertIsDisplayed()
-        composeRule.onNodeWithText("1 Fitbit run • 1 strength session").assertIsDisplayed()
+        composeRule.onNodeWithTag("today_share_weekly_snapshot_card").assertIsDisplayed()
+        composeRule.onNodeWithText("2/3 · Share ↗").assertIsDisplayed()
         composeRule.onNodeWithTag("today_streak_badge").assertIsDisplayed()
         composeRule.onNodeWithText("Streak: 2 wks • Gate 2/3").assertIsDisplayed()
         composeRule.onNodeWithTag("today_fatigue_guardrail_card").assertIsDisplayed()
