@@ -256,14 +256,16 @@ class SimplyFitGoldenScreenshotTest {
         captureSnapshot("sf_today_$snapshotSuffix")
 
         composeRule.onNodeWithTag("nav_runs").performClick()
+        composeRule.onNodeWithTag("runs_stage_dropdown_pill").assertIsDisplayed()
         composeRule.onNodeWithTag("runs_zone2_target_pill").assertIsDisplayed()
-        composeRule.onNodeWithTag("runs_top_next_focus_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("runs_aerobic_engine_card").assertIsDisplayed()
         assertScreenSemanticsInvariants("Runs ($snapshotSuffix)")
         captureSnapshot("sf_runs_$snapshotSuffix")
 
         composeRule.onNodeWithTag("run_card_$PRIMARY_RUN_ID").performScrollTo().performClick()
         composeRule.onNodeWithTag("run_detail_scroll_column").assertIsDisplayed()
         composeRule.onNodeWithTag("run_detail_back_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("run_detail_segmented_tabs").assertIsDisplayed()
         assertScreenSemanticsInvariants("RunDetail ($snapshotSuffix)")
         captureSnapshot("sf_run_detail_$snapshotSuffix")
 

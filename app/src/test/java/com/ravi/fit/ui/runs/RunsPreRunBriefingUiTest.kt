@@ -1,19 +1,26 @@
 package com.ravi.fit.ui.runs
 
+import android.content.Context
+import android.provider.Settings
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import com.ravi.fit.data.health.HealthConnectAvailability
 import com.ravi.fit.data.health.HealthConnectPermissions
 import com.ravi.fit.data.health.HealthPermissionState
@@ -24,8 +31,14 @@ import com.ravi.fit.domain.aerobic.BaseBuilderProgress
 import com.ravi.fit.domain.aerobic.CardiacDriftResult
 import com.ravi.fit.domain.aerobic.RunTag
 import com.ravi.fit.domain.aerobic.ZoneBreakdown
-import com.ravi.fit.domain.coach.PreRunBriefing
+import com.ravi.fit.domain.coach.ApiKeySource
+import com.ravi.fit.domain.coach.ApiKeyVaultStatus
+import com.ravi.fit.domain.coach.CoachWorkoutKind
+import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.RunCoachContext
+import com.ravi.fit.ui.coach.WorkoutCoachCard
 import com.ravi.fit.ui.theme.FitTheme
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,80 +50,160 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Focused Robolectric Compose UI regression tests verifying that [RunsScreen]'s Next Run Focus
- * briefing strip renders the full `openingPaceChip` without ellipsis or visual overflow at both
- * `1.0x` and `1.3x` font scales on a `411dp × 891dp` viewport while keeping the first synced run
- * card above the fold.
+ * Focused Robolectric Compose UI regression tests covering PR #3 (`RunsScreen` hairline header,
+ * stage dropdown pill, unified Aerobic Engine 3-stat strip, above-the-fold synced run cards with
+ * mini Zone 2 bars, subtle `Open NRC ↗` link, `global_feedback_trigger`, `RunDetailScreen` 3-tab
+ * segmented control & `2×3` grid, and `WorkoutCoachCard` Gemini Thinking Glow + dynamic model label).
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class RunsPreRunBriefingUiTest {
 
-    /** Compose rule driving [RunsScreen] under Robolectric Skia rendering. */
+    /** Compose rule driving UI under Robolectric Skia rendering. */
     @get:Rule
     val composeRule = createComposeRule()
 
+    private var savedAnimatorScale: Float? = null
+
+    /** Restores any modified `ANIMATOR_DURATION_SCALE` after reduced-motion tests. */
+    @After
+    fun restoreAnimatorScale() {
+        val original = savedAnimatorScale ?: return
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        runCatching {
+            Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, original)
+        }
+        savedAnimatorScale = null
+    }
+
     /**
-     * Verifies `openingPaceChip` renders completely with `hasVisualOverflow == false`, does not
-     * overlap `"Open NRC"`, and keeps the first synced run card above `891dp` at `1.0x` dark theme.
+     * Verifies `RunsScreen` omits the duplicate Pre-Run Briefing card, renders the stage dropdown
+     * pill (`Base → 60m Z2`), Aerobic Engine 3-stat strip, `Open NRC ↗` link, and keeps the first
+     * synced run card + mini Zone 2 bar above the `891dp` fold at `1.0x` dark theme.
      */
     @Test
-    fun runsScreen_openingPaceChipRendersWithoutOverflowAtDefaultFontScale() {
-        assertOpeningPaceAndAboveFold(
+    fun runsScreen_hairlineLayoutAndFirstRunCardStayAboveFoldAtDefaultFontScale() {
+        assertRunsHairlineAboveFold(
             darkTheme = true,
             fontScale = DEFAULT_FONT_SCALE,
         )
     }
 
     /**
-     * Verifies `openingPaceChip` renders completely with `hasVisualOverflow == false`, does not
-     * overlap `"Open NRC"`, and keeps the first synced run card above `891dp` at `1.3x` light theme.
+     * Verifies `RunsScreen` renders untruncated header controls, `Open NRC ↗`, unified Aerobic
+     * Engine 3-stat strip, and keeps the first synced run card above `891dp` at `1.3x` light theme.
      */
     @Test
-    fun runsScreen_openingPaceChipRendersWithoutOverflowAtLargeFontScale() {
-        assertOpeningPaceAndAboveFold(
+    fun runsScreen_hairlineLayoutAndFirstRunCardStayAboveFoldAtLargeFontScale() {
+        assertRunsHairlineAboveFold(
             darkTheme = false,
             fontScale = LARGE_FONT_SCALE,
         )
     }
 
     /**
-     * Mounts [RunsScreen] with the specified theme and [fontScale], then validates the briefing
-     * strip layout, `hasVisualOverflow == false`, non-overlap with the CTA, and fold position.
-     *
-     * @param darkTheme Whether dark Material 3 styling is applied.
-     * @param fontScale Accessibility font-scale multiplier applied via [LocalDensity].
+     * Verifies `WorkoutCoachCard` exposes the animated Gemini Thinking Glow when `isLoading == true`,
+     * renders dynamic model labels without stale `2.5` copy, and remains reduced-motion safe when
+     * `ANIMATOR_DURATION_SCALE == 0f`.
      */
-    private fun assertOpeningPaceAndAboveFold(
+    @Test
+    fun workoutCoachCard_thinkingGlow_dynamicModelLabel_andReducedMotionSafe() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        savedAnimatorScale = runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrNull()
+        runCatching {
+            Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+        }
+        composeRule.mainClock.autoAdvance = false
+
+        val runContext = RunCoachContext(
+            run = buildSampleRun(),
+            zone2FloorBpm = 126,
+            zone2CeilingBpm = 144,
+            runningStage = RunningStage.BASE_BUILDER_60M,
+            baseBuilderProgress = BaseBuilderProgress(),
+        )
+        composeRule.setContent {
+            FitTheme(darkTheme = true) {
+                Surface {
+                    WorkoutCoachCard(
+                        context = runContext,
+                        messages = emptyList(),
+                        isLoading = true,
+                        errorMessage = null,
+                        apiKeyStatus = ApiKeyVaultStatus(ApiKeySource.ENCRYPTED_ON_DEVICE, "••••9A1F"),
+                        activeModel = GeminiCoachModel.GEMINI_2_5_PRO,
+                        activeModelLabel = "Gemini 4 Carbon (Thinking)",
+                        onAskCoach = {},
+                    )
+                }
+            }
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("coach_thinking_glow").assertIsDisplayed()
+        composeRule.onNodeWithTag("workout_coach_card").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Gemini Coach Thinking"),
+        )
+        composeRule.onNodeWithText("Gemini 4 Carbon").assertIsDisplayed()
+        composeRule.onNodeWithText("2.5", substring = true).assertDoesNotExist()
+        assertEquals(CoachWorkoutKind.RUN, runContext.workoutKind)
+    }
+
+    /**
+     * Mounts [RunsScreen] with the specified theme and [fontScale], verifies duplicate briefing
+     * removal, stage dropdown switching, `Open NRC ↗` non-overlap/non-clipping, feedback trigger,
+     * mini Zone 2 bar, and above-the-fold first run card.
+     */
+    private fun assertRunsHairlineAboveFold(
         darkTheme: Boolean,
         fontScale: Float,
     ) {
-        val briefing = buildSampleBriefing()
+        var selectedStage = RunningStage.BASE_BUILDER_60M
+        var feedbackClicked = 0
         mountRunsScreen(
-            briefing = briefing,
             darkTheme = darkTheme,
             fontScale = fontScale,
+            onSelectRunningStage = { updated -> selectedStage = updated },
+            onOpenFeedback = { feedbackClicked += 1 },
         )
 
-        composeRule.onNodeWithText("Cap ≤ ${briefing.wholeRunCapBpm} BPM").assertIsDisplayed()
-        composeRule.onNodeWithTag("runs_opening_pace_chip").assertIsDisplayed()
-        assertOpeningPaceHasNoVisualOverflow(expectedText = briefing.openingPaceChip)
-        assertStripDoesNotOverlapNrcButton()
+        composeRule.onNodeWithTag("runs_top_next_focus_card").assertDoesNotExist()
+        composeRule.onNodeWithTag("runs_stage_dropdown_pill").assertIsDisplayed()
+        composeRule.onNodeWithText("Base → 60m Z2").assertIsDisplayed()
+        composeRule.onNodeWithTag("runs_zone2_target_pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("runs_open_nrc_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Open NRC ↗").assertIsDisplayed()
+        composeRule.onNodeWithTag("runs_aerobic_engine_card").assertIsDisplayed()
+        composeRule.onNodeWithText("42 / 60 min").assertIsDisplayed()
+        composeRule.onNodeWithText("Z2 Pace").assertIsDisplayed()
+        composeRule.onNodeWithText("Drift").assertIsDisplayed()
+        composeRule.onNodeWithText("Week Z2").assertIsDisplayed()
+        composeRule.onNodeWithText("78m").assertIsDisplayed()
+        composeRule.onNodeWithTag("run_mini_zone_bar_$PRIMARY_RUN_ID", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed().performClick()
+        assertEquals(1, feedbackClicked)
+
+        composeRule.onNodeWithTag("runs_stage_dropdown_pill").performClick()
+        composeRule.onNodeWithTag("runs_stage_nrc").performClick()
+        assertEquals(RunningStage.NRC_PLAN_LOG, selectedStage)
+
+        assertOpenNrcLinkHasNoClipOrOverlap()
         assertFirstRunCardAboveFold()
     }
 
     /**
-     * Renders [RunsScreen] with realistic synced-run and [PreRunBriefing] fixtures.
-     *
-     * @param briefing Sample [PreRunBriefing] displayed in `RunsTopNextFocusCard`.
-     * @param darkTheme Whether dark Material 3 styling is applied.
-     * @param fontScale Accessibility font-scale multiplier applied via [LocalDensity].
+     * Renders [RunsScreen] with realistic synced-run fixtures at [fontScale].
      */
     private fun mountRunsScreen(
-        briefing: PreRunBriefing,
         darkTheme: Boolean,
         fontScale: Float,
+        onSelectRunningStage: (RunningStage) -> Unit,
+        onOpenFeedback: () -> Unit,
     ) {
         composeRule.setContent {
             val baseDensity = LocalDensity.current
@@ -128,10 +221,10 @@ class RunsPreRunBriefingUiTest {
                                 availability = HealthConnectAvailability.AVAILABLE,
                                 grantedPermissions = HealthConnectPermissions.REQUIRED_PERMISSIONS,
                             ),
-                            onSelectRunningStage = {},
+                            onSelectRunningStage = onSelectRunningStage,
                             onHealthConnectAction = {},
                             runsUiState = buildSampleRunsUiState(),
-                            preRunBriefing = briefing,
+                            onOpenFeedback = onOpenFeedback,
                         )
                     }
                 }
@@ -141,57 +234,27 @@ class RunsPreRunBriefingUiTest {
     }
 
     /**
-     * Inspects `SemanticsActions.GetTextLayoutResult` on `runs_opening_pace_chip` and asserts
-     * zero visual overflow, zero line ellipsizing, and full text equality.
-     *
-     * @param expectedText Full opening pace chip string expected to render untruncated.
+     * Verifies `"Open NRC ↗"` sits strictly to the right of `runs_zone2_target_pill` with zero
+     * horizontal overlap or line clipping.
      */
-    private fun assertOpeningPaceHasNoVisualOverflow(expectedText: String) {
-        val node = composeRule.onNodeWithTag("runs_opening_pace_chip").fetchSemanticsNode()
+    private fun assertOpenNrcLinkHasNoClipOrOverlap() {
+        val pillBounds = composeRule.onNodeWithTag("runs_zone2_target_pill").getUnclippedBoundsInRoot()
+        val linkBounds = composeRule.onNodeWithTag("runs_open_nrc_button").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected Zone 2 pill right (${pillBounds.right}) <= Open NRC left (${linkBounds.left})",
+            pillBounds.right <= linkBounds.left + BOUNDARY_EPSILON_DP.dp,
+        )
+        val textNode = composeRule.onNodeWithText("Open NRC ↗", useUnmergedTree = true).fetchSemanticsNode()
         val layoutResults = mutableListOf<TextLayoutResult>()
-        val action = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)
-        assertTrue("Expected GetTextLayoutResult on runs_opening_pace_chip", action?.action?.invoke(layoutResults) == true)
-        assertTrue("Expected at least one TextLayoutResult", layoutResults.isNotEmpty())
-
-        val result = layoutResults.first()
-        val lineWidths = (0 until result.lineCount).map { line ->
-            result.getLineRight(line) - result.getLineLeft(line)
+        val action = textNode.config.getOrNull(SemanticsActions.GetTextLayoutResult)
+        if (action?.action?.invoke(layoutResults) == true && layoutResults.isNotEmpty()) {
+            val result = layoutResults.first()
+            assertFalse(result.didOverflowHeight)
+            for (line in 0 until result.lineCount) {
+                assertFalse(result.isLineEllipsized(line))
+                assertTrue(result.layoutInput.overflow != TextOverflow.Ellipsis)
+            }
         }
-        val diagnostics = "lineCount=${result.lineCount}, size=${result.size}, " +
-            "lineWidths=$lineWidths, didOverflowHeight=${result.didOverflowHeight}, " +
-            "constraints=${result.layoutInput.constraints}"
-        assertEquals(expectedText, result.layoutInput.text.text)
-        assertTrue(
-            "Expected non-ellipsizing overflow policy ($diagnostics)",
-            result.layoutInput.overflow != TextOverflow.Ellipsis,
-        )
-        assertFalse("Expected didOverflowHeight == false for '$expectedText' ($diagnostics)", result.didOverflowHeight)
-        assertTrue(
-            "Expected measured width ${result.size.width} <= maxWidth ${result.layoutInput.constraints.maxWidth}",
-            result.size.width <= result.layoutInput.constraints.maxWidth,
-        )
-        // Compose 1.7 TextLayoutResult.didOverflowWidth compares size.width against multiParagraph.width
-        // (constraints.maxWidth) when unwrapped text is narrower than maxWidth, so check actual line widths.
-        for (line in 0 until result.lineCount) {
-            assertFalse("Line $line of '$expectedText' should not ellipsize ($diagnostics)", result.isLineEllipsized(line))
-            assertTrue(
-                "Line $line width ${lineWidths[line]} exceeded layout width ${result.size.width} ($diagnostics)",
-                lineWidths[line] <= result.size.width + LINE_WIDTH_EPSILON_PX,
-            )
-        }
-    }
-
-    /**
-     * Verifies `runs_pre_run_briefing_strip` sits strictly to the left of `runs_open_nrc_button`
-     * without horizontal overlap.
-     */
-    private fun assertStripDoesNotOverlapNrcButton() {
-        val stripBounds = composeRule.onNodeWithTag("runs_pre_run_briefing_strip").getUnclippedBoundsInRoot()
-        val buttonBounds = composeRule.onNodeWithTag("runs_open_nrc_button").getUnclippedBoundsInRoot()
-        assertTrue(
-            "Expected briefing strip right (${stripBounds.right}) <= Open NRC left (${buttonBounds.left})",
-            stripBounds.right <= buttonBounds.left + BOUNDARY_EPSILON_DP.dp,
-        )
     }
 
     /**
@@ -207,58 +270,10 @@ class RunsPreRunBriefingUiTest {
     }
 
     /**
-     * Builds the deterministic [PreRunBriefing] matching the `sf_runs_*` golden scenario.
-     *
-     * @return Sample [PreRunBriefing] with an opening Km 1–2 pace target.
-     */
-    private fun buildSampleBriefing(): PreRunBriefing = PreRunBriefing(
-        wholeRunCapBpm = SAMPLE_CAP_BPM,
-        capReasonLine = "Heavy Squat 25h ago",
-        sourceBadge = "Auto cue · Sat, Nov 28",
-        openingPaceChip = SAMPLE_OPENING_PACE_CHIP,
-        durabilityGoalChip = "Goal: 46m continuous",
-        summaryLine = "Strong aerobic control last run; nudge continuous Zone 2 minutes upward safely.",
-        isPeakSoreness = true,
-        sourceSessionId = PRIMARY_RUN_ID,
-    )
-
-    /**
      * Builds deterministic [RunsUiState] containing a synced Fitbit run and progression metrics.
-     *
-     * @return Sample [RunsUiState] with a primary synced run card.
      */
     private fun buildSampleRunsUiState(): RunsUiState = RunsUiState(
-        analyzedRuns = listOf(
-            AnalyzedRun(
-                sessionId = PRIMARY_RUN_ID,
-                displayTitle = "Morning Zone 2 Build",
-                startTimeEpochMillis = SAMPLE_RUN_START_MILLIS,
-                durationSeconds = SAMPLE_RUN_DURATION_SECONDS,
-                distanceMeters = SAMPLE_RUN_DISTANCE_METERS,
-                avgPaceSecondsPerKm = SAMPLE_RUN_PACE_SECONDS_PER_KM,
-                avgHeartRateBpm = SAMPLE_RUN_AVG_BPM,
-                maxHeartRateBpm = SAMPLE_RUN_MAX_BPM,
-                zoneBreakdown = ZoneBreakdown(
-                    belowZoneSeconds = 0L,
-                    inZone2Seconds = SAMPLE_RUN_DURATION_SECONDS,
-                    aboveZoneSeconds = 0L,
-                ),
-                efficiencyFactor = SAMPLE_RUN_EF,
-                cardiacDrift = CardiacDriftResult(
-                    firstHalfEf = SAMPLE_RUN_EF,
-                    secondHalfEf = SAMPLE_RUN_EF,
-                    firstHalfAvgBpm = SAMPLE_RUN_AVG_BPM,
-                    secondHalfAvgBpm = SAMPLE_RUN_AVG_BPM,
-                    firstHalfPaceSecondsPerKm = SAMPLE_RUN_PACE_SECONDS_PER_KM,
-                    secondHalfPaceSecondsPerKm = SAMPLE_RUN_PACE_SECONDS_PER_KM,
-                    driftPercent = 0.0,
-                    isAerobicallyStable = true,
-                ),
-                longestContinuousZone2Seconds = SAMPLE_RUN_DURATION_SECONDS,
-                runTag = RunTag.EASY_Z2,
-                notes = "",
-            ),
-        ),
+        analyzedRuns = listOf(buildSampleRun()),
         baseBuilderProgress = BaseBuilderProgress(
             longestZone2Minutes = SAMPLE_LONGEST_Z2_MINUTES,
             suggestedNextLongRunMinutes = SAMPLE_NEXT_LONG_RUN_MINUTES,
@@ -267,15 +282,45 @@ class RunsPreRunBriefingUiTest {
         currentWeekRunCount = 2,
     )
 
+    /**
+     * Builds a realistic [AnalyzedRun] fixture for `RunsScreen` and `WorkoutCoachCard` tests.
+     */
+    private fun buildSampleRun(): AnalyzedRun = AnalyzedRun(
+        sessionId = PRIMARY_RUN_ID,
+        displayTitle = "Morning Zone 2 Build",
+        startTimeEpochMillis = SAMPLE_RUN_START_MILLIS,
+        durationSeconds = SAMPLE_RUN_DURATION_SECONDS,
+        distanceMeters = SAMPLE_RUN_DISTANCE_METERS,
+        avgPaceSecondsPerKm = SAMPLE_RUN_PACE_SECONDS_PER_KM,
+        avgHeartRateBpm = SAMPLE_RUN_AVG_BPM,
+        maxHeartRateBpm = SAMPLE_RUN_MAX_BPM,
+        zoneBreakdown = ZoneBreakdown(
+            belowZoneSeconds = 120L,
+            inZone2Seconds = SAMPLE_RUN_DURATION_SECONDS - 120L,
+            aboveZoneSeconds = 0L,
+        ),
+        efficiencyFactor = SAMPLE_RUN_EF,
+        cardiacDrift = CardiacDriftResult(
+            firstHalfEf = SAMPLE_RUN_EF,
+            secondHalfEf = SAMPLE_RUN_EF,
+            firstHalfAvgBpm = SAMPLE_RUN_AVG_BPM,
+            secondHalfAvgBpm = SAMPLE_RUN_AVG_BPM,
+            firstHalfPaceSecondsPerKm = SAMPLE_RUN_PACE_SECONDS_PER_KM,
+            secondHalfPaceSecondsPerKm = SAMPLE_RUN_PACE_SECONDS_PER_KM,
+            driftPercent = 0.0,
+            isAerobicallyStable = true,
+        ),
+        longestContinuousZone2Seconds = SAMPLE_RUN_DURATION_SECONDS - 120L,
+        runTag = RunTag.EASY_Z2,
+        notes = "",
+    )
+
     private companion object {
         const val DEFAULT_FONT_SCALE: Float = 1.0f
         const val LARGE_FONT_SCALE: Float = 1.3f
         const val VIEWPORT_HEIGHT_DP: Int = 891
         const val BOUNDARY_EPSILON_DP: Float = 0.5f
-        const val LINE_WIDTH_EPSILON_PX: Float = 1.0f
         const val PRIMARY_RUN_ID: String = "runs_briefing_primary"
-        const val SAMPLE_CAP_BPM: Int = 139
-        const val SAMPLE_OPENING_PACE_CHIP: String = "Open Km 1–2 ~8:05/km"
         const val SAMPLE_RUN_START_MILLIS: Long = 1_764_316_800_000L
         const val SAMPLE_RUN_DURATION_SECONDS: Long = 2_520L
         const val SAMPLE_RUN_DISTANCE_METERS: Double = 5_200.0

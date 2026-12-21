@@ -162,6 +162,7 @@ class Phase3And4UiRegressionAndScreenshotTest {
         )
         mountPhase3And4FitApp(fixture = fixture, darkTheme = false)
         composeRule.onNodeWithTag("today_latest_run_card").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_tab_AI_COACH").performClick()
         composeRule.onNodeWithTag("workout_coach_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("coach_analyze_button").performScrollTo().assertIsDisplayed()
 
@@ -195,6 +196,7 @@ class Phase3And4UiRegressionAndScreenshotTest {
 
         composeRule.onNodeWithTag("run_detail_back_button").performClick()
         composeRule.onNodeWithTag("today_latest_run_card").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_tab_AI_COACH").performClick()
         composeRule.onNodeWithTag("workout_coach_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("coach_error_banner").assertDoesNotExist()
     }
@@ -469,18 +471,21 @@ class Phase3And4UiRegressionAndScreenshotTest {
     }
 
     /**
-     * Scrolls to `run_walk_durability_card` and `run_splits_card` on `RunDetailScreen`, verifies
-     * per-kilometer split rows render, and captures `02_phase3_run_detail_splits_durability_light.png`.
+     * Checks `run_walk_durability_card` on `Overview`, switches to `Km Splits` to verify
+     * `run_splits_card` and per-kilometer split rows, returns to `Overview`, and captures
+     * `02_phase3_run_detail_splits_durability_light.png`.
      */
     private fun assertDurabilityAndSplitsCardsAndCapture() {
         composeRule.onNodeWithTag("run_walk_durability_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Run vs. Walk Durability").assertIsDisplayed()
+        composeRule.onNodeWithTag("run_detail_tab_KM_SPLITS").performClick()
         composeRule.onNodeWithTag("run_splits_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("split_row_1").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("129 / 134 BPM").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("split_row_4").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("split_row_5").performScrollTo().assertIsDisplayed()
         capturePixelScreenshot(SHOT_02_RUN_DETAIL_SPLITS_LIGHT)
+        composeRule.onNodeWithTag("run_detail_tab_OVERVIEW").performClick()
     }
 
     /**
@@ -520,6 +525,7 @@ class Phase3And4UiRegressionAndScreenshotTest {
      */
     private fun verifyMissingKeyBannerAndShareBriefOnRunDetail(fixture: Phase3And4UiFixture) {
         composeRule.onNodeWithTag("today_latest_run_card").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_tab_AI_COACH").performClick()
         composeRule.onNodeWithTag("workout_coach_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("coach_analyze_button").performScrollTo().performClick()
 
@@ -583,6 +589,7 @@ class Phase3And4UiRegressionAndScreenshotTest {
     private fun reopenRunDetailVerifyCoachDiagnosisAndFollowUpDark(fixture: Phase3And4UiFixture) {
         composeRule.onNodeWithTag("nav_runs").performClick()
         composeRule.onNodeWithTag("run_card_$FITBIT_CANONICAL_SESSION_ID").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_tab_AI_COACH").performClick()
         composeRule.onNodeWithTag("coach_analyze_button").performScrollTo().performClick()
 
         composeRule.onNodeWithTag("coach_error_banner").assertDoesNotExist()

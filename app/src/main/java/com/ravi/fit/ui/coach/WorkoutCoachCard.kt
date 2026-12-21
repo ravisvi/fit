@@ -1,5 +1,14 @@
 package com.ravi.fit.ui.coach
 
+import android.provider.Settings
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -41,17 +50,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ravi.fit.R
@@ -91,6 +113,12 @@ private val CardInnerPadding = 16.dp
 private val ItemSpacing = 12.dp
 private val CompactGap = 4.dp
 private val InlineGap = 8.dp
+private val HairlineCardRadius = 16.dp
+private val HairlineBorderWidth = 1.dp
+private val GlowBorderWidth = 2.dp
+private val GlowInnerHaloWidth = 5.dp
+private val GlowOuterHaloWidth = 10.dp
+private val ZeroCardElevation = 0.dp
 private val BubbleCornerRadius = 12.dp
 private val BubblePadding = 12.dp
 private val PillRadius = 16.dp
@@ -100,6 +128,18 @@ private val ChipVPad = 6.dp
 private val AccentBarWidth = 4.dp
 private val AccentBarCorner = 2.dp
 private val TouchTargetMinHeight = 48.dp
+private val GeminiSkyGlowColor = Color(0xFF38BDF8)
+private const val GLOW_ROTATION_DURATION_MS = 2200
+private const val GLOW_PULSE_DURATION_MS = 1100
+private const val ZERO_DEGREES = 0f
+private const val FULL_ROTATION_DEGREES = 360f
+private const val GLOW_HALO_MIN_ALPHA = 0.14f
+private const val GLOW_HALO_MAX_ALPHA = 0.34f
+private const val GLOW_REDUCED_MOTION_ALPHA = 0.22f
+private const val GLOW_OUTER_HALO_ALPHA_FACTOR = 0.42f
+private const val DEFAULT_ANIMATOR_DURATION_SCALE = 1f
+private const val ZERO_ANIMATOR_DURATION_SCALE = 0f
+private const val SINGLE_LINE_LIMIT = 1
 private const val CLEAN_ANALYZE_BUBBLE_TEXT = "Analyze this workout"
 private const val FLEX_WEIGHT = 1f
 private const val QUESTION_MAX_LINES = 3
@@ -180,6 +220,7 @@ private enum class DeltaActionState {
  * @param acceptedSwapsByTemplateId Currently persisted [ProposedStrengthSwap]s keyed by normalized template ID.
  * @param activeBodyNote Currently active 7-day [CrossModalBodyNote], used to reload body-note delta states.
  * @param isRunCueDismissed `true` when the athlete dismissed the active pre-run cue on Today/Runs.
+ * @param activeModelLabel Optional dynamic model display label fetched from backend settings (overrides preset label).
  * @param modifier Optional [Modifier] applied to the card container.
  */
 @Composable
@@ -204,6 +245,7 @@ fun WorkoutCoachCard(
     acceptedSwapsByTemplateId: Map<String, ProposedStrengthSwap> = emptyMap(),
     activeBodyNote: CrossModalBodyNote? = null,
     isRunCueDismissed: Boolean = false,
+    activeModelLabel: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val latestOnDismissError by rememberUpdatedState(onDismissError)
@@ -212,44 +254,183 @@ fun WorkoutCoachCard(
             latestOnDismissError?.invoke()
         }
     }
-    Card(
-        modifier = modifier.fillMaxWidth().testTag("workout_coach_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
-        Column(
-            modifier = Modifier.padding(CardInnerPadding),
-            verticalArrangement = Arrangement.spacedBy(ItemSpacing),
+    GeminiThinkingGlowContainer(
+        isThinking = isLoading,
+        modifier = modifier.fillMaxWidth(),
+    ) { glowCardModifier ->
+        Card(
+            modifier = glowCardModifier
+                .fillMaxWidth()
+                .semantics {
+                    stateDescription = if (isLoading) "Gemini Coach Thinking" else "Gemini Coach Ready"
+                }
+                .testTag("workout_coach_card"),
+            shape = RoundedCornerShape(HairlineCardRadius),
+            border = if (isLoading) {
+                null
+            } else {
+                BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant)
+            },
+            elevation = CardDefaults.cardElevation(defaultElevation = ZeroCardElevation),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         ) {
-            CoachCardHeader(context = context, activeModel = activeModel, apiKeyStatus = apiKeyStatus)
-            QuickCoachPromptRow(workoutKind = context.workoutKind, enabled = !isLoading, onSelectPrompt = onAskCoach)
-            CoachPrimaryActionsRow(
-                workoutKind = context.workoutKind,
-                hasMessages = messages.isNotEmpty(),
-                isLoading = isLoading,
-                onAnalyzeClick = { onAskCoach(CoachPromptBuilder.DEFAULT_INITIAL_ANALYSIS_PROMPT) },
-                onShareClick = { onShareToGeminiApp(CoachPromptBuilder.buildShareableGeminiAppPrompt(context)) },
-                onClearClick = onClearThread,
-            )
-            CoachStatusAndThreadBody(
-                context = context,
-                messages = messages,
-                isLoading = isLoading,
-                errorMessage = errorMessage,
-                showSettingsAction = !apiKeyStatus.isConfigured,
-                onOpenSettings = onOpenSettings,
-                onRetryLastPrompt = onRetryLastPrompt,
-                onDismissError = onDismissError,
-                onAskCoach = onAskCoach,
-                onAcceptProposedRunFocus = onAcceptProposedRunFocus,
-                onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
-                onSaveBodyNote = onSaveBodyNote,
-                activeRunFocusCue = activeRunFocusCue,
-                strengthFocusByTemplateId = strengthFocusByTemplateId,
-                acceptedSwapsByTemplateId = acceptedSwapsByTemplateId,
-                activeBodyNote = activeBodyNote,
-                isRunCueDismissed = isRunCueDismissed,
+            Column(
+                modifier = Modifier.padding(CardInnerPadding),
+                verticalArrangement = Arrangement.spacedBy(ItemSpacing),
+            ) {
+                CoachCardHeader(
+                    context = context,
+                    activeModel = activeModel,
+                    activeModelLabel = activeModelLabel,
+                    apiKeyStatus = apiKeyStatus,
+                )
+                QuickCoachPromptRow(workoutKind = context.workoutKind, enabled = !isLoading, onSelectPrompt = onAskCoach)
+                CoachPrimaryActionsRow(
+                    workoutKind = context.workoutKind,
+                    hasMessages = messages.isNotEmpty(),
+                    isLoading = isLoading,
+                    onAnalyzeClick = { onAskCoach(CoachPromptBuilder.DEFAULT_INITIAL_ANALYSIS_PROMPT) },
+                    onShareClick = { onShareToGeminiApp(CoachPromptBuilder.buildShareableGeminiAppPrompt(context)) },
+                    onClearClick = onClearThread,
+                )
+                CoachStatusAndThreadBody(
+                    context = context,
+                    messages = messages,
+                    isLoading = isLoading,
+                    errorMessage = errorMessage,
+                    showSettingsAction = !apiKeyStatus.isConfigured,
+                    onOpenSettings = onOpenSettings,
+                    onRetryLastPrompt = onRetryLastPrompt,
+                    onDismissError = onDismissError,
+                    onAskCoach = onAskCoach,
+                    onAcceptProposedRunFocus = onAcceptProposedRunFocus,
+                    onAcceptProposedStrengthSwap = onAcceptProposedStrengthSwap,
+                    onSaveBodyNote = onSaveBodyNote,
+                    activeRunFocusCue = activeRunFocusCue,
+                    strengthFocusByTemplateId = strengthFocusByTemplateId,
+                    acceptedSwapsByTemplateId = acceptedSwapsByTemplateId,
+                    activeBodyNote = activeBodyNote,
+                    isRunCueDismissed = isRunCueDismissed,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Wraps [content] with an animated Cobalt→Sky→Emerald `Brush.sweepGradient` border and subtle
+ * ambient halo while [isThinking] is `true`, honoring the Android system animator duration scale
+ * (`Settings.Global.ANIMATOR_DURATION_SCALE == 0f`) for reduced-motion accessibility.
+ *
+ * @param isThinking `true` while awaiting a Cloud Gemini API response.
+ * @param modifier [Modifier] applied to the outer halo container.
+ * @param content Inner card receiving the animated foreground border modifier when [isThinking] is `true`.
+ */
+@Composable
+private fun GeminiThinkingGlowContainer(
+    isThinking: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable (cardModifier: Modifier) -> Unit,
+) {
+    if (!isThinking) {
+        Box(modifier = modifier) {
+            content(Modifier)
+        }
+        return
+    }
+    val semantic = FitThemeTokens.semanticColors
+    val glowColors = remember(semantic.coachAccent, semantic.zoneAccent) {
+        listOf(semantic.coachAccent, GeminiSkyGlowColor, semantic.zoneAccent, semantic.coachAccent)
+    }
+    val reducedMotion = rememberIsReducedMotionEnabled()
+    val glowRotation: Float
+    val haloAlpha: Float
+    if (reducedMotion) {
+        glowRotation = ZERO_DEGREES
+        haloAlpha = GLOW_REDUCED_MOTION_ALPHA
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "gemini_thinking_glow")
+        val animatedRotation by infiniteTransition.animateFloat(
+            initialValue = ZERO_DEGREES,
+            targetValue = FULL_ROTATION_DEGREES,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = GLOW_ROTATION_DURATION_MS, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "gemini_glow_rotation",
+        )
+        val animatedHaloAlpha by infiniteTransition.animateFloat(
+            initialValue = GLOW_HALO_MIN_ALPHA,
+            targetValue = GLOW_HALO_MAX_ALPHA,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = GLOW_PULSE_DURATION_MS, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "gemini_glow_halo_alpha",
+        )
+        glowRotation = animatedRotation
+        haloAlpha = animatedHaloAlpha
+    }
+
+    val haloModifier = modifier
+        .testTag("coach_thinking_glow")
+        .drawBehind {
+            val radiusPx = HairlineCardRadius.toPx()
+            val sweepBrush = Brush.sweepGradient(colors = glowColors, center = center)
+            rotate(degrees = glowRotation, pivot = center) {
+                drawRoundRect(
+                    brush = sweepBrush,
+                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                    alpha = haloAlpha * GLOW_OUTER_HALO_ALPHA_FACTOR,
+                    style = Stroke(width = GlowOuterHaloWidth.toPx()),
+                )
+                drawRoundRect(
+                    brush = sweepBrush,
+                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                    alpha = haloAlpha,
+                    style = Stroke(width = GlowInnerHaloWidth.toPx()),
+                )
+            }
+        }
+    val borderModifier = Modifier.drawWithContent {
+        drawContent()
+        val strokePx = GlowBorderWidth.toPx()
+        val halfStroke = strokePx / 2f
+        val radiusPx = (HairlineCardRadius.toPx() - halfStroke).coerceAtLeast(0f)
+        val sweepBrush = Brush.sweepGradient(colors = glowColors, center = center)
+        rotate(degrees = glowRotation, pivot = center) {
+            drawRoundRect(
+                brush = sweepBrush,
+                topLeft = Offset(halfStroke, halfStroke),
+                size = Size(
+                    width = (size.width - strokePx).coerceAtLeast(0f),
+                    height = (size.height - strokePx).coerceAtLeast(0f),
+                ),
+                cornerRadius = CornerRadius(radiusPx, radiusPx),
+                style = Stroke(width = strokePx),
             )
         }
+    }
+    Box(modifier = haloModifier) {
+        content(borderModifier)
+    }
+}
+
+/**
+ * Checks Android's system animator duration scale so [GeminiThinkingGlowContainer] omits infinite
+ * motion when the user enabled reduced animations (`ANIMATOR_DURATION_SCALE == 0f`).
+ */
+@Composable
+private fun rememberIsReducedMotionEnabled(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                DEFAULT_ANIMATOR_DURATION_SCALE,
+            ) == ZERO_ANIMATOR_DURATION_SCALE
+        }.getOrDefault(false)
     }
 }
 
@@ -385,12 +566,14 @@ private fun CoachKeySetupInfoCard(
  *
  * @param context Active [WorkoutCoachContext] describing the workout modality.
  * @param activeModel Currently selected [GeminiCoachModel].
+ * @param activeModelLabel Optional dynamic model label fetched from backend settings.
  * @param apiKeyStatus Current [ApiKeyVaultStatus] indicating whether the encrypted key is ready.
  */
 @Composable
 private fun CoachCardHeader(
     context: WorkoutCoachContext,
     activeModel: GeminiCoachModel,
+    activeModelLabel: String?,
     apiKeyStatus: ApiKeyVaultStatus,
 ) {
     val subtitle = when (context.workoutKind) {
@@ -418,6 +601,7 @@ private fun CoachCardHeader(
             ModelStatusBadge(
                 label = resolveModelStatusBadgeLabel(
                     activeModel = activeModel,
+                    activeModelLabel = activeModelLabel,
                     isConfigured = apiKeyStatus.isConfigured,
                 ),
             )
@@ -431,24 +615,37 @@ private fun CoachCardHeader(
 }
 
 /**
- * Maps the active [GeminiCoachModel] and vault configuration state to a concise athlete-facing pill label.
+ * Resolves the active dynamic Gemini model display label or key-setup prompt for [ModelStatusBadge].
  *
- * @param activeModel Currently selected [GeminiCoachModel].
+ * @param activeModel Currently selected [GeminiCoachModel] fallback preset.
+ * @param activeModelLabel Optional dynamic backend model label from Settings.
  * @param isConfigured Whether an API key is available on device.
  */
 private fun resolveModelStatusBadgeLabel(
     activeModel: GeminiCoachModel,
+    activeModelLabel: String?,
     isConfigured: Boolean,
 ): String {
     if (!isConfigured) return "Setup Key"
-    return when (activeModel) {
-        GeminiCoachModel.GEMINI_2_5_PRO -> "Pro Coach"
-        GeminiCoachModel.GEMINI_2_5_FLASH -> "Fast Coach"
-    }
+    val dynamicLabel = activeModelLabel?.trim().orEmpty()
+    val rawLabel = dynamicLabel.ifEmpty { activeModel.displayLabel }
+    return formatConciseModelBadgeLabel(rawLabel)
 }
 
 /**
- * Compact Cobalt badge highlighting the active Gemini model preset or key setup prompt.
+ * Formats a model display label into a concise pill string, preserving `"Auto (Latest)"` while
+ * stripping verbose parenthetical descriptions like `" (Deep Coach)"`.
+ *
+ * @param rawLabel Full model display label string.
+ */
+private fun formatConciseModelBadgeLabel(rawLabel: String): String {
+    val trimmed = rawLabel.trim()
+    if (trimmed.equals("Auto (Latest)", ignoreCase = true)) return "Auto (Latest)"
+    return trimmed.substringBefore(" (").trim().ifEmpty { trimmed }
+}
+
+/**
+ * Compact Cobalt hairline badge highlighting the active Gemini model or key setup prompt.
  *
  * @param label Short pill text.
  */
@@ -459,10 +656,13 @@ private fun ModelStatusBadge(label: String) {
         shape = RoundedCornerShape(PillRadius),
         color = semantic.coachContainer,
         contentColor = semantic.onCoachContainer,
+        border = BorderStroke(HairlineBorderWidth, semantic.coachAccent.copy(alpha = 0.28f)),
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
+            maxLines = SINGLE_LINE_LIMIT,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = PillHPad, vertical = PillVPad),
         )
     }

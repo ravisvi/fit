@@ -229,6 +229,7 @@ class Phase8PaletteCoachAndTailorUiTest {
 
         composeRule.onNodeWithTag("nav_runs").performClick()
         composeRule.onNodeWithTag("run_card_$QUALIFYING_RUN_ID").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_tab_AI_COACH").performClick()
         composeRule.onNodeWithTag("workout_coach_card").performScrollTo().assertIsDisplayed()
 
         composeRule.onNodeWithTag("coach_analyze_button").performClick()
@@ -704,6 +705,7 @@ class Phase8PaletteCoachAndTailorUiTest {
 
         composeRule.onNodeWithTag("nav_runs").performClick()
         composeRule.onNodeWithTag("run_card_$QUALIFYING_RUN_ID").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_tab_AI_COACH").performClick()
         composeRule.onNodeWithTag("coach_analyze_button").performScrollTo().performClick()
         awaitCondition {
             fixture.coachViewModel.uiState.value.threadsByWorkoutKey["run:$QUALIFYING_RUN_ID"].orEmpty().size >= TWO_MESSAGES &&
@@ -730,6 +732,7 @@ class Phase8PaletteCoachAndTailorUiTest {
 
         composeRule.onNodeWithTag("nav_runs").performClick()
         composeRule.onNodeWithTag("run_card_$QUALIFYING_RUN_ID").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_tab_AI_COACH").performClick()
         composeRule.onNodeWithText("Note saved ✓").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Superseded").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Active on Today ✓").assertDoesNotExist()

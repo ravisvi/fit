@@ -724,7 +724,7 @@ class Phase7UxPolishAndCircuitPlayerUiTest {
         private const val TRANSITION_COUNTDOWN_TEXT: String = "00:30"
         private const val CIRCUIT_TRANSITION_SECONDS: Int = 30
 
-        private const val PRO_COACH_BADGE_LABEL: String = "Pro Coach"
+        private const val PRO_COACH_BADGE_LABEL: String = "Gemini 4 Hydrogen"
         private const val ANALYZE_LIFT_LABEL: String = "Analyze Lift & RIR"
         private const val CONCISE_ANALYZE_USER_BUBBLE: String = "Analyze this workout"
         private const val EXPECTED_COACH_MESSAGES: Int = 2
