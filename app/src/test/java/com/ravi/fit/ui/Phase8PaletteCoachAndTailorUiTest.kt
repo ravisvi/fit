@@ -417,8 +417,9 @@ class Phase8PaletteCoachAndTailorUiTest {
         assertNull(workingSet.rir)
         assertEquals(3, workingSet.targetRir)
         composeRule.onAllNodes(hasText("🎯3")).assertCountEquals(ZERO_INT)
-        composeRule.onNodeWithTag("rir_${workingSet.setId}_3").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("rir_target_dot_${workingSet.setId}_3", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("rir_${topSet.setId}_3").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("rir_target_dot_${topSet.setId}_3", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("rir_${workingSet.setId}_3").assertDoesNotExist()
 
         composeRule.onNodeWithTag("complete_set_${topSet.setId}").performScrollTo().performClick()
         awaitCondition {
@@ -431,7 +432,10 @@ class Phase8PaletteCoachAndTailorUiTest {
         composeRule.onNodeWithTag("active_session_focus_card").assertDoesNotExist()
         composeRule.onNodeWithTag("active_collapsed_focus_chip").assertIsDisplayed()
         composeRule.onNodeWithTag("active_rest_timer_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("rir_${topSet.setId}_3").assertDoesNotExist()
+        composeRule.onNodeWithTag("completed_rir_badge_${topSet.setId}").assertIsDisplayed()
         composeRule.onNodeWithTag("rir_${workingSet.setId}_3").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("rir_target_dot_${workingSet.setId}_3", useUnmergedTree = true).assertIsDisplayed()
         capturePixelScreenshot(SHOT_ACTIVE_RIR_TARGET_LIGHT)
 
         composeRule.onNodeWithTag("timer_skip_button").performClick()
@@ -444,6 +448,8 @@ class Phase8PaletteCoachAndTailorUiTest {
                 updatedWorking.rir == 2 &&
                 fixture.strengthViewModel.uiState.value.restTimer.isRunning
         }
+        composeRule.onNodeWithTag("rir_${workingSet.setId}_2").assertDoesNotExist()
+        composeRule.onNodeWithTag("completed_rir_badge_${workingSet.setId}").assertIsDisplayed()
         composeRule.onNodeWithTag("active_rest_timer_banner").assertIsDisplayed()
     }
 
@@ -1071,14 +1077,18 @@ class Phase8PaletteCoachAndTailorUiTest {
         composeRule.onNodeWithText("Haptics-Only Timer • Zero Audio Focus").assertDoesNotExist()
         composeRule.onNodeWithText("Report Bug / Send Feedback").assertDoesNotExist()
 
-        val feedbackBounds = composeRule.onNodeWithTag("global_feedback_trigger").getUnclippedBoundsInRoot()
+        val overflowBounds = composeRule.onNodeWithTag("active_workout_overflow_button").getUnclippedBoundsInRoot()
         val finishBounds = composeRule.onNodeWithTag("top_finish_workout_button").getUnclippedBoundsInRoot()
         assertTrue(
-            "Expected feedback trigger aligned in sticky top bar with Finish button",
-            kotlin.math.abs((feedbackBounds.top + feedbackBounds.height / 2f).value -
+            "Expected overflow trigger aligned in sticky top bar with Finish button",
+            kotlin.math.abs((overflowBounds.top + overflowBounds.height / 2f).value -
                 (finishBounds.top + finishBounds.height / 2f).value) <= 12f,
         )
-
+        composeRule.onNodeWithTag("active_workout_overflow_button").performClick()
+        composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("feedback_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("feedback_dismiss_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("feedback_sheet").assertDoesNotExist()
         composeRule.onNodeWithTag("active_workout_back_button").performClick()
         composeRule.onNodeWithTag("nav_settings").performClick()
         composeRule.onNodeWithTag("timer_alerts_settings_card").performScrollTo().assertIsDisplayed()

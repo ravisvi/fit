@@ -362,7 +362,8 @@ class Phase6StudioAndHybridGuardrailUiTest {
      * @param fixture Active [Phase6UiFixture] tracking Room template streams.
      */
     private fun verifyArchiveAndRestoreRoutine(fixture: Phase6UiFixture) {
-        composeRule.onNodeWithTag("archive_template_$STUDIO_ROUTINE_SLUG").performScrollTo().performClick()
+        composeRule.onNodeWithTag("template_menu_$STUDIO_ROUTINE_SLUG").performScrollTo().performClick()
+        composeRule.onNodeWithTag("archive_template_$STUDIO_ROUTINE_SLUG").performClick()
         awaitCondition {
             fixture.strengthViewModel.uiState.value.archivedTemplates.any {
                 it.templateId == STUDIO_ROUTINE_SLUG

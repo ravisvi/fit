@@ -98,7 +98,7 @@ class Phase1UiRegressionAndScreenshotTest {
         saveScreenInspection("06_runs_dark_granted")
 
         composeRule.onNodeWithTag("nav_strength").performClick()
-        composeRule.onNodeWithText("Strength & Circuits").assertIsDisplayed()
+        composeRule.onNodeWithTag("strength_hub_title").assertIsDisplayed()
         saveScreenInspection("07_strength_dark")
 
         composeRule.onNodeWithTag("nav_settings").performClick()
@@ -213,7 +213,7 @@ class Phase1UiRegressionAndScreenshotTest {
         composeRule.onNodeWithTag("nav_today").performClick()
         composeRule.onNodeWithTag("today_open_strength_hub_button").performScrollTo().performClick()
         composeRule.onNodeWithTag("nav_strength").assertIsSelected()
-        composeRule.onNodeWithText("Strength & Circuits").assertIsDisplayed()
+        composeRule.onNodeWithTag("strength_hub_title").assertIsDisplayed()
         EXPECTED_STRENGTH_ROUTINES.forEach { routineTitle ->
             composeRule.onNodeWithText(routineTitle).assertExists()
         }

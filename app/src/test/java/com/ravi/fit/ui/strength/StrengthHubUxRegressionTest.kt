@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import com.ravi.fit.data.strength.StrengthSeedCatalog
@@ -53,11 +54,11 @@ class StrengthHubUxRegressionTest {
     val composeRule = createComposeRule()
 
     /**
-     * Verifies `move_template_up_*` and `move_template_down_*` reorder buttons have actual layout
-     * `boundsInRoot` of at least `48.dp × 48.dp` at `1.3x` accessibility font scale.
+     * Verifies `template_menu_*` `⋮` overflow buttons meet `>= 48.dp × 48.dp` visual bounds at `1.3x`
+     * accessibility font scale and tuck `↑`, `↓`, `Edit`, `Copy`, and `Archive` inside the menu.
      */
     @Test
-    fun reorderButtons_meet48DpVisualBoundsAtLargeFontScale() {
+    fun templateOverflowMenu_meets48DpBoundsAndHousesCrudActionsAtLargeFontScale() {
         val templates = StrengthSeedCatalog.defaultTemplates().take(2)
         val viewState = StrengthHubViewState(templates = templates)
 
@@ -65,24 +66,91 @@ class StrengthHubUxRegressionTest {
 
         val density = composeRule.density.density
         templates.forEach { template ->
+            val menuTag = "template_menu_${template.templateId}"
+            composeRule.onNodeWithTag(menuTag).performScrollTo()
+            val bounds = composeRule.onNodeWithTag(menuTag).fetchSemanticsNode().boundsInRoot
+            val widthDp = bounds.width / density
+            val heightDp = bounds.height / density
+            assertTrue(
+                "Expected $menuTag width >= $MIN_TOUCH_TARGET_DP dp, got $widthDp dp",
+                widthDp >= MIN_TOUCH_TARGET_DP - BOUNDS_EPSILON_DP,
+            )
+            assertTrue(
+                "Expected $menuTag height >= $MIN_TOUCH_TARGET_DP dp, got $heightDp dp",
+                heightDp >= MIN_TOUCH_TARGET_DP - BOUNDS_EPSILON_DP,
+            )
+
+            composeRule.onNodeWithTag(menuTag).performClick()
             listOf(
                 "move_template_up_${template.templateId}",
                 "move_template_down_${template.templateId}",
-            ).forEach { tag ->
-                composeRule.onNodeWithTag(tag).performScrollTo()
-                val bounds = composeRule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
-                val widthDp = bounds.width / density
-                val heightDp = bounds.height / density
+                "edit_template_${template.templateId}",
+                "duplicate_template_${template.templateId}",
+                "archive_template_${template.templateId}",
+            ).forEach { itemTag ->
+                composeRule.onNodeWithTag(itemTag).assertIsDisplayed()
+                val itemBounds = composeRule.onNodeWithTag(itemTag).fetchSemanticsNode().boundsInRoot
+                val itemHeightDp = itemBounds.height / density
                 assertTrue(
-                    "Expected $tag width >= $MIN_TOUCH_TARGET_DP dp, got $widthDp dp",
-                    widthDp >= MIN_TOUCH_TARGET_DP - BOUNDS_EPSILON_DP,
-                )
-                assertTrue(
-                    "Expected $tag height >= $MIN_TOUCH_TARGET_DP dp, got $heightDp dp",
-                    heightDp >= MIN_TOUCH_TARGET_DP - BOUNDS_EPSILON_DP,
+                    "Expected $itemTag height >= $MIN_TOUCH_TARGET_DP dp, got $itemHeightDp dp",
+                    itemHeightDp >= MIN_TOUCH_TARGET_DP - BOUNDS_EPSILON_DP,
                 )
             }
+            composeRule.onNodeWithTag("edit_template_${template.templateId}").performClick()
         }
+    }
+
+    /**
+     * Verifies `StrengthHubScreen` renders the calm header (`"Strength"`, `"+ New"`, and optional
+     * `global_feedback_trigger`), highlights the `"Up Next"` routine directly without a duplicate
+     * `strength_top_next_focus_card`, and promotes the next rotation slot after a logged workout.
+     */
+    @Test
+    fun strengthHub_headerAndUpNextHighlight_removeDuplicateFocusCard() {
+        val templates = StrengthSeedCatalog.defaultTemplates().take(2)
+        val bench = templates[0]
+        val squat = templates[1]
+        val completedBench = CompletedStrengthWorkoutSummary(
+            sessionId = "s-bench-prev",
+            sourceTemplateId = bench.templateId,
+            title = bench.title,
+            isTimedCircuit = false,
+            startedAtEpochMillis = BASE_EPOCH_MILLIS - ONE_DAY_MILLIS - WORKOUT_DURATION_MILLIS,
+            completedAtEpochMillis = BASE_EPOCH_MILLIS - ONE_DAY_MILLIS,
+            durationSeconds = WORKOUT_DURATION_SECONDS,
+            completedSetCount = 4,
+            totalVolumeLbs = 2800.0,
+            notes = "",
+            coachContext = StrengthCoachContext(
+                sessionId = "s-bench-prev",
+                templateTitle = bench.title,
+                durationSeconds = WORKOUT_DURATION_SECONDS,
+                exercises = emptyList(),
+            ),
+        )
+        var feedbackOpened = false
+        renderStrengthHub(
+            viewState = StrengthHubViewState(
+                templates = templates,
+                completedSessions = listOf(completedBench),
+            ),
+            fontScale = DEFAULT_FONT_SCALE,
+            onOpenFeedback = { feedbackOpened = true },
+        )
+
+        composeRule.onNodeWithText("Strength").assertIsDisplayed()
+        composeRule.onNodeWithText("+ New").assertIsDisplayed()
+        composeRule.onNodeWithTag("open_new_template_studio_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("strength_top_next_focus_card").assertDoesNotExist()
+        composeRule.onNodeWithTag("global_feedback_trigger").assertIsDisplayed().performClick()
+        assertTrue(feedbackOpened)
+
+        composeRule.onNode(
+            hasTestTag("strength_up_next_badge") and hasAnyAncestor(hasTestTag("template_card_${squat.templateId}")),
+        ).assertIsDisplayed()
+        composeRule.onNode(
+            hasTestTag("strength_up_next_badge") and hasAnyAncestor(hasTestTag("template_card_${bench.templateId}")),
+        ).assertDoesNotExist()
     }
 
     /**
@@ -305,6 +373,7 @@ class StrengthHubUxRegressionTest {
     private fun renderStrengthHub(
         viewState: StrengthHubViewState,
         fontScale: Float,
+        onOpenFeedback: (() -> Unit)? = null,
     ) {
         composeRule.setContent {
             val baseDensity = LocalDensity.current
@@ -315,6 +384,7 @@ class StrengthHubUxRegressionTest {
                     StrengthHubScreen(
                         viewState = viewState,
                         callbacks = StrengthLoggerCallbacks(),
+                        onOpenFeedback = onOpenFeedback,
                     )
                 }
             }

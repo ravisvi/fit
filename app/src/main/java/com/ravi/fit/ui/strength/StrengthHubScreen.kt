@@ -1,8 +1,11 @@
 package com.ravi.fit.ui.strength
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -15,11 +18,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -28,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -37,6 +45,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -57,27 +66,42 @@ import kotlinx.coroutines.launch
 private val ScreenPadding = 16.dp
 
 /** Vertical gap between routine cards and sections on the Strength Hub screen. */
-private val CardSpacing = 14.dp
+private val CardSpacing = 12.dp
 
-/** Internal padding inside each strength routine and completed session card. */
+/** Internal padding inside the highlighted `"Up Next"` routine and completed session cards. */
 private val CardPadding = 16.dp
 
-/** Vertical spacing between items inside a routine or session card. */
+/** Compact internal padding inside secondary hairline routine cards. */
+private val CompactCardPadding = 14.dp
+
+/** Vertical spacing between items inside a highlighted routine or session card. */
 private val CardInnerSpacing = 10.dp
 
-/** Compact vertical gap between header title and subtitle. */
+/** Tighter vertical spacing inside compact secondary hairline routine cards. */
+private val CompactCardInnerSpacing = 8.dp
+
+/** Compact vertical gap between header title and subtitle lines. */
 private val HeaderTextSpacing = 4.dp
 
 /** Horizontal gap between leading icons, labels, and action buttons. */
 private val InlineSpacing = 8.dp
 
-/** Corner radius for the movement-focus badge pill. */
+/** Corner radius for movement-focus and continuity pill badges. */
 private val BadgeCornerRadius = 16.dp
 
-/** Horizontal padding inside the movement-focus badge pill. */
+/** Corner radius for hairline routine and session cards. */
+private val HairlineCardCornerRadius = 16.dp
+
+/** Standard hairline border stroke width (`1.dp`) for secondary cards. */
+private val HairlineBorderWidth = 1.dp
+
+/** Emphasized hairline border stroke width (`1.5.dp`) for the `"Up Next"` Cobalt routine card. */
+private val UpNextBorderWidth = 1.5.dp
+
+/** Horizontal padding inside movement-focus and continuity badge pills. */
 private val BadgeHorizontalPadding = 10.dp
 
-/** Vertical padding inside the movement-focus badge pill. */
+/** Vertical padding inside movement-focus and continuity badge pills. */
 private val BadgeVerticalPadding = 4.dp
 
 /** Horizontal padding inside the compact `"Coach Review"` button. */
@@ -86,23 +110,20 @@ private val ReviewButtonHorizontalPadding = 12.dp
 /** Vertical padding inside the compact `"Coach Review"` button. */
 private val ReviewButtonVerticalPadding = 6.dp
 
-/** Compact horizontal gap between inline management action buttons. */
+/** Horizontal padding inside the compact header `"+ New"` button. */
+private val HeaderNewButtonHorizontalPadding = 14.dp
+
+/** Vertical padding inside the compact header `"+ New"` button. */
+private val HeaderNewButtonVerticalPadding = 6.dp
+
+/** Compact horizontal/vertical gap between action controls and badges. */
 private val CompactActionGap = 4.dp
 
 /** Minimum height (`48.dp`) for primary and management action touch targets. */
 private val TouchTargetMinHeight = 48.dp
 
-/** Minimum width (`48.dp`) for arrow reorder buttons (`↑` / `↓`) meeting accessibility targets. */
-private val CompactArrowMinWidth = 48.dp
-
-/** Horizontal padding inside routine management row buttons. */
-private val ManagementButtonHorizontalPadding = 8.dp
-
 /** Maximum elapsed age (`24h`) during which a completed workout can be reopened directly. */
 private const val RECENT_RESUME_WINDOW_MILLIS = 86_400_000L
-
-/** Vertical padding inside routine management row buttons. */
-private val ManagementButtonVerticalPadding = 4.dp
 
 /** Full layout weight assigned to expanding summary text columns. */
 private const val FLEX_TEXT_WEIGHT = 1f
@@ -113,14 +134,20 @@ private const val FIRST_TEMPLATE_INDEX = 0
 /** Relative reorder offset (`-1` up, `+1` down). */
 private const val TEMPLATE_REORDER_STEP = 1
 
-/** Single-line constraint preventing management button labels from wrapping on `411dp`. */
+/** Single-line constraint preventing compact button labels from wrapping on `411dp`. */
 private const val SINGLE_LINE = 1
+
+/** Maximum movement summary lines rendered on compact secondary routine cards. */
+private const val COMPACT_MOVEMENTS_MAX_LINES = 2
 
 /** Single completed-set count threshold used for singular vs. plural grammar. */
 private const val SINGLE_SET_COUNT = 1
 
 /** Initial Y scroll offset (`0 px`) recorded before the AI Coach section is laid out. */
 private const val INITIAL_COACH_OFFSET_Y = 0
+
+/** Zero shadow elevation (`0.dp`) preserving calm flat hairline card hierarchy. */
+private val ZeroCardElevation = 0.dp
 
 /** Pixel phone viewport width in dp used by Compose Previews. */
 private const val PREVIEW_WIDTH_DP = 411
@@ -173,9 +200,9 @@ private val DefaultStrengthRoutines: List<StrengthRoutineSummary> = listOf(
 )
 
 /**
- * Phase 5–7 (`V0-05..V0-07`) Strength & Timed-Circuit Hub rendering a resume banner when a live
- * workout is in progress, reusable [WorkoutTemplate] cards, archived routines, recent completed
- * workout summaries, and the unified Cloud Gemini Strength AI Coach slot.
+ * Calm hairline Strength & Timed-Circuit Hub surfacing a single `"Up Next"` Cobalt-bordered
+ * routine card (without duplicating a separate focus card), compact hairline cards for remaining
+ * routines with `⋮` overflow CRUD menus, recent completed sessions, and the Strength AI Coach.
  *
  * @param viewState Unidirectional [StrengthHubViewState] driving templates, active session status, and history.
  * @param callbacks [StrengthLoggerCallbacks] dispatching logger, timer, template, and coach actions.
@@ -183,6 +210,7 @@ private val DefaultStrengthRoutines: List<StrengthRoutineSummary> = listOf(
  * @param onResumeActiveWorkout Callback opening the full-screen active workout route when resuming.
  * @param onReopenCompletedWorkout Callback reopening a recently completed session by `sessionId`.
  * @param coachNotesBySessionId Optional saved AI Coach takeaway snippets indexed by strength `sessionId`.
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param modifier Optional [Modifier] applied to the scrollable root container.
  */
 @Composable
@@ -193,6 +221,7 @@ fun StrengthHubScreen(
     onResumeActiveWorkout: () -> Unit = {},
     onReopenCompletedWorkout: (String) -> Unit = {},
     coachNotesBySessionId: Map<String, String> = emptyMap(),
+    onOpenFeedback: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -208,7 +237,10 @@ fun StrengthHubScreen(
             .testTag("strength_hub_scroll_column"),
         verticalArrangement = Arrangement.spacedBy(CardSpacing),
     ) {
-        StrengthHubHeader()
+        StrengthHubHeader(
+            onOpenNewTemplate = callbacks.studioCallbacks.onOpenNewTemplate,
+            onOpenFeedback = onOpenFeedback,
+        )
         StrengthPrimaryContent(
             viewState = viewState,
             callbacks = callbacks,
@@ -250,6 +282,58 @@ fun StrengthHubScreen(
             onConfirmTailored = callbacks.onConfirmTailoredWorkout,
             onStartRawTemplate = callbacks.onStartRawTemplate,
         )
+    }
+}
+
+/**
+ * Clean single-row Strength Hub header pairing the `"Strength"` title with a compact `"+ New"`
+ * template studio trigger and optional muted top-right feedback icon.
+ *
+ * @param onOpenNewTemplate Callback opening `TemplateStudioScreen` for a new routine.
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
+ */
+@Composable
+private fun StrengthHubHeader(
+    onOpenNewTemplate: () -> Unit,
+    onOpenFeedback: (() -> Unit)?,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+    ) {
+        Text(
+            text = "Strength",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.weight(FLEX_TEXT_WEIGHT).testTag("strength_hub_title"),
+        )
+        FilledTonalButton(
+            onClick = onOpenNewTemplate,
+            contentPadding = PaddingValues(
+                horizontal = HeaderNewButtonHorizontalPadding,
+                vertical = HeaderNewButtonVerticalPadding,
+            ),
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("open_new_template_studio_button"),
+        ) {
+            Text(text = "+ New", maxLines = SINGLE_LINE)
+        }
+        if (onOpenFeedback != null) {
+            IconButton(
+                onClick = onOpenFeedback,
+                modifier = Modifier
+                    .defaultMinSize(TouchTargetMinHeight, TouchTargetMinHeight)
+                    .testTag("global_feedback_trigger"),
+            ) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_sf_feedback),
+                    contentDescription = "Send feedback or report bug",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -297,13 +381,9 @@ private fun StrengthPrimaryContent(
             onResume = onResumeActiveWorkout,
         )
     }
-    StrengthTopNextFocusCard(
-        templates = viewState.templates,
-        completedSessions = viewState.completedSessions,
-        continuityByTemplateId = viewState.continuityByTemplateId,
-    )
     StrengthTemplatesSection(
         templates = viewState.templates,
+        completedSessions = viewState.completedSessions,
         continuityByTemplateId = viewState.continuityByTemplateId,
         callbacks = callbacks,
     )
@@ -312,98 +392,6 @@ private fun StrengthPrimaryContent(
             archivedTemplates = viewState.archivedTemplates,
             onRestoreTemplate = callbacks.studioCallbacks.onRestoreTemplate,
         )
-    }
-}
-
-/**
- * Top-of-tab Next Lift Focus & Last-Session Recap card giving the athlete an immediate recap of
- * the last similar strength workout and actionable Coach/continuity instructions before starting.
- *
- * @param templates Ordered active [WorkoutTemplate] routines.
- * @param completedSessions Recent completed strength summaries used to pick the next queued routine.
- * @param continuityByTemplateId Pre-computed [TemplateContinuityStatus] map keyed by `templateId`.
- */
-@Composable
-private fun StrengthTopNextFocusCard(
-    templates: List<WorkoutTemplate>,
-    completedSessions: List<CompletedStrengthWorkoutSummary>,
-    continuityByTemplateId: Map<String, TemplateContinuityStatus>,
-) {
-    val nextTemplate = selectNextQueuedTemplate(
-        templates = templates,
-        completedSessions = completedSessions,
-    )
-    val status = nextTemplate?.let { continuityByTemplateId[it.templateId] }
-    val semantic = FitThemeTokens.semanticColors
-    val hasCoachCue = !status?.coachFocusHeadline.isNullOrBlank()
-    val badgeText = when {
-        hasCoachCue -> "Coach cue ✨"
-        status != null -> status.badgeLabel
-        else -> "Next in rotation"
-    }
-    val badgeBg = if (hasCoachCue) semantic.coachContainer else semantic.zoneContainer
-    val badgeFg = if (hasCoachCue) semantic.onCoachContainer else semantic.onZoneContainer
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("strength_top_next_focus_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-    ) {
-        Column(
-            modifier = Modifier.padding(CardPadding),
-            verticalArrangement = Arrangement.spacedBy(HeaderTextSpacing),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-            ) {
-                Text(
-                    text = "Next Lift Focus",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(FLEX_TEXT_WEIGHT),
-                )
-                Surface(
-                    shape = RoundedCornerShape(BadgeCornerRadius),
-                    color = badgeBg,
-                    contentColor = badgeFg,
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = SINGLE_LINE,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(
-                            horizontal = BadgeHorizontalPadding,
-                            vertical = BadgeVerticalPadding,
-                        ),
-                    )
-                }
-            }
-            Text(
-                text = "Up next: ${nextTemplate?.title ?: DefaultStrengthRoutines.first().title}",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = SINGLE_LINE,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = status?.lastWorkoutRecapLine
-                    ?: "No prior session for this routine yet — baseline loads ready.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.testTag("strength_top_last_recap_line"),
-            )
-            val focusText = resolveStrengthTopFocusLine(nextTemplate, status)
-            Text(
-                text = focusText,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (hasCoachCue) semantic.coachAccent else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.testTag("strength_top_focus_instruction"),
-            )
-        }
     }
 }
 
@@ -426,13 +414,13 @@ private fun selectNextQueuedTemplate(
 }
 
 /**
- * Builds the primary actionable focus sentence shown inside [StrengthTopNextFocusCard].
+ * Builds the primary actionable focus sentence shown inside the highlighted `"Up Next"` routine card.
  *
- * @param template Next queued [WorkoutTemplate], or `null` in zero-state previews.
+ * @param template Next queued [WorkoutTemplate].
  * @param status Optional [TemplateContinuityStatus] carrying Coach headline and load/RIR plan.
  */
 private fun resolveStrengthTopFocusLine(
-    template: WorkoutTemplate?,
+    template: WorkoutTemplate,
     status: TemplateContinuityStatus?,
 ): String {
     val headline = status?.coachFocusHeadline
@@ -441,16 +429,14 @@ private fun resolveStrengthTopFocusLine(
         !headline.isNullOrBlank() && summary != null -> "$headline · $summary"
         !headline.isNullOrBlank() -> headline
         status != null && status.defaultSafePlan.rationale.isNotBlank() -> status.defaultSafePlan.rationale
-        template != null && template.isTimedCircuit ->
-            "Focus: ${template.focusBadge} — keep steady round pacing."
-        template != null -> "Focus: ${template.focusBadge} — aim for RIR 1–2 on working sets."
-        else -> "Log a strength session and tap Coach Review to unlock next-session focus cues."
+        template.isTimedCircuit -> "Focus: ${template.focusBadge} — keep steady round pacing."
+        else -> "Focus: ${template.focusBadge} — aim for RIR 1–2 on working sets."
     }
 }
 
 /**
- * High-emphasis card shown at the top of [StrengthHubScreen] when an active workout has been
- * minimized, offering a 1-tap `"Resume Workout"` shortcut back into the full-screen logger.
+ * High-emphasis hairline card shown at the top of [StrengthHubScreen] when an active workout has
+ * been minimized, offering a 1-tap `"Resume Workout"` shortcut back into the full-screen logger.
  *
  * @param session Currently active [ActiveWorkoutSession] running in the background.
  * @param onResume Callback navigating back to the full-screen active workout route.
@@ -460,13 +446,19 @@ private fun ResumeActiveWorkoutCard(
     session: ActiveWorkoutSession,
     onResume: () -> Unit,
 ) {
+    val semantics = FitThemeTokens.semanticColors
     val totalSets = session.exerciseGroups.sumOf { group -> group.sets.size }
     val completedSets = session.exerciseGroups.sumOf { group ->
         group.sets.count { set -> set.isCompleted }
     }
     Card(
-        modifier = Modifier.fillMaxWidth().testTag("resume_active_workout_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("resume_active_workout_card"),
+        shape = RoundedCornerShape(HairlineCardCornerRadius),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        border = BorderStroke(UpNextBorderWidth, semantics.zoneAccent),
+        elevation = CardDefaults.cardElevation(defaultElevation = ZeroCardElevation),
     ) {
         Column(modifier = Modifier.padding(CardPadding), verticalArrangement = Arrangement.spacedBy(CardInnerSpacing)) {
             RoutineFocusBadge(focusBadge = "Workout in Progress")
@@ -494,60 +486,49 @@ private fun ResumeActiveWorkoutCard(
 }
 
 /**
- * Title and sports-science subtitle at the top of [StrengthHubScreen].
- */
-@Composable
-private fun StrengthHubHeader() {
-    Column(verticalArrangement = Arrangement.spacedBy(HeaderTextSpacing)) {
-        Text(
-            text = "Strength & Circuits",
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Text(
-            text = "Personal routines • RIR autoregulation & haptics-only rest timers",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-/**
- * Renders the `"+ New Template"` entry CTA followed by saved [WorkoutTemplate] cards
- * (or [DefaultStrengthRoutines] fallback when [templates] is empty).
+ * Renders the highlighted `"Up Next"` [WorkoutTemplate] card with Cobalt hairline framing first,
+ * followed by compact hairline cards for remaining routines (or [DefaultStrengthRoutines] fallback).
  *
- * @param templates Master [WorkoutTemplate] list loaded from persistence.
+ * @param templates Master [WorkoutTemplate] list loaded from persistence in rotation order.
+ * @param completedSessions Completed workout summaries ordered newest first.
  * @param continuityByTemplateId Pre-computed [TemplateContinuityStatus] map keyed by `templateId`.
  * @param callbacks [StrengthLoggerCallbacks] handling launch, safe-default, tailor, and studio actions.
  */
 @Composable
 private fun StrengthTemplatesSection(
     templates: List<WorkoutTemplate>,
+    completedSessions: List<CompletedStrengthWorkoutSummary>,
     continuityByTemplateId: Map<String, TemplateContinuityStatus>,
     callbacks: StrengthLoggerCallbacks,
 ) {
-    val studioCallbacks = callbacks.studioCallbacks
-    FilledTonalButton(
-        onClick = studioCallbacks.onOpenNewTemplate,
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = TouchTargetMinHeight)
-            .testTag("open_new_template_studio_button"),
-    ) {
-        Text(text = "+ New Template")
-    }
     if (templates.isEmpty()) {
-        DefaultStrengthRoutines.forEach { routine ->
-            StrengthRoutineCard(routine = routine)
+        DefaultStrengthRoutines.forEachIndexed { index, routine ->
+            StrengthRoutineCard(
+                routine = routine,
+                isUpNext = index == FIRST_TEMPLATE_INDEX,
+            )
         }
         return
     }
+    val nextTemplate = selectNextQueuedTemplate(
+        templates = templates,
+        completedSessions = completedSessions,
+    )
+    val orderedTemplates = if (nextTemplate != null) {
+        listOf(nextTemplate) + templates.filter { it.templateId != nextTemplate.templateId }
+    } else {
+        templates
+    }
     val lastTemplateIndex = templates.lastIndex
-    templates.forEachIndexed { index, template ->
+    orderedTemplates.forEach { template ->
+        val masterIndex = templates.indexOfFirst { it.templateId == template.templateId }
+            .coerceAtLeast(FIRST_TEMPLATE_INDEX)
+        val isUpNext = template.templateId == nextTemplate?.templateId
         WorkoutTemplateCard(
             template = template,
             continuityStatus = continuityByTemplateId[template.templateId],
-            templateIndex = index,
+            isUpNext = isUpNext,
+            templateIndex = masterIndex,
             lastTemplateIndex = lastTemplateIndex,
             callbacks = callbacks,
         )
@@ -555,61 +536,88 @@ private fun StrengthTemplatesSection(
 }
 
 /**
- * Material 3 card presenting a persisted [WorkoutTemplate], continuity badge & summary line,
- * management action strip, primary launch CTA (`"Start Workout"` / `"Start Re-Entry"` /
- * `"Start Ramp-Back"`), `"✨ Customize"`, and optional `"Use last loads"` fallback.
+ * Hairline routine card presenting a persisted [WorkoutTemplate] with `"Up Next"` Cobalt highlight
+ * when queued next, a top-right `⋮` overflow menu housing `↑`, `↓`, `Edit`, `Copy`, `Archive`,
+ * and primary `"Start Workout"` / `"✨ Customize"` actions.
  *
  * @param template Master [WorkoutTemplate] blueprint to render.
  * @param continuityStatus Optional [TemplateContinuityStatus] evaluating layoff tier and last session.
- * @param templateIndex 0-based order of [template] in the active templates list.
- * @param lastTemplateIndex Last 0-based index in the active templates list.
+ * @param isUpNext `true` when this routine is next in the athlete's rotation and highlighted with Cobalt framing.
+ * @param templateIndex 0-based order of [template] in the master active templates list.
+ * @param lastTemplateIndex Last 0-based index in the master active templates list.
  * @param callbacks [StrengthLoggerCallbacks] dispatching start, tailor, and studio actions.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WorkoutTemplateCard(
     template: WorkoutTemplate,
     continuityStatus: TemplateContinuityStatus?,
+    isUpNext: Boolean,
     templateIndex: Int,
     lastTemplateIndex: Int,
     callbacks: StrengthLoggerCallbacks,
 ) {
+    val semantic = FitThemeTokens.semanticColors
+    val borderStroke = if (isUpNext) {
+        BorderStroke(UpNextBorderWidth, semantic.coachAccent)
+    } else {
+        BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant)
+    }
+    val innerPadding = if (isUpNext) CardPadding else CompactCardPadding
+    val innerSpacing = if (isUpNext) CardInnerSpacing else CompactCardInnerSpacing
+
     Card(
-        modifier = Modifier.fillMaxWidth().testTag("template_card_${template.templateId}"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("template_card_${template.templateId}"),
+        shape = RoundedCornerShape(HairlineCardCornerRadius),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        border = borderStroke,
+        elevation = CardDefaults.cardElevation(defaultElevation = ZeroCardElevation),
     ) {
-        Column(modifier = Modifier.padding(CardPadding), verticalArrangement = Arrangement.spacedBy(CardInnerSpacing)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RoutineFocusBadge(focusBadge = template.focusBadge)
-                if (continuityStatus != null) {
-                    ContinuityStatusBadge(status = continuityStatus)
-                }
-            }
-            RoutineTitleRow(title = template.title)
-            val summaryLine = continuityStatus?.lastSummaryLine?.trim()
-            if (!summaryLine.isNullOrEmpty() && !summaryLine.equals(template.focusBadge.trim(), ignoreCase = true)) {
-                Text(
-                    text = summaryLine,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text(
-                text = formatTemplateMovementsSummary(template),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TemplateManagementActionRow(
-                templateId = template.templateId,
+        Column(
+            modifier = Modifier.padding(innerPadding),
+            verticalArrangement = Arrangement.spacedBy(innerSpacing),
+        ) {
+            TemplateCardTopBadgeAndMenuRow(
+                template = template,
+                continuityStatus = continuityStatus,
+                isUpNext = isUpNext,
                 templateIndex = templateIndex,
                 lastTemplateIndex = lastTemplateIndex,
                 studioCallbacks = callbacks.studioCallbacks,
             )
+            if (isUpNext) {
+                RoutineTitleRow(title = template.title)
+                UpNextRecapAndFocusBlock(
+                    template = template,
+                    continuityStatus = continuityStatus,
+                )
+            } else {
+                Text(
+                    text = template.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                val summaryLine = continuityStatus?.lastSummaryLine?.trim()
+                if (!summaryLine.isNullOrEmpty() && !summaryLine.equals(template.focusBadge.trim(), ignoreCase = true)) {
+                    Text(
+                        text = summaryLine,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text(
+                text = formatTemplateMovementsSummary(template),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = if (isUpNext) Int.MAX_VALUE else COMPACT_MOVEMENTS_MAX_LINES,
+                overflow = if (isUpNext) TextOverflow.Clip else TextOverflow.Ellipsis,
+            )
             TemplatePrimaryActionRow(
                 templateId = template.templateId,
+                isUpNext = isUpNext,
                 continuityStatus = continuityStatus,
                 callbacks = callbacks,
             )
@@ -618,8 +626,216 @@ private fun WorkoutTemplateCard(
 }
 
 /**
- * Semantic continuity badge indicating layoff tier (`Re-entry`, `Ramp-back`), recent same-template
- * cadence, or `"New routine"`.
+ * Top header strip inside [WorkoutTemplateCard] pairing wrapped semantic badges (`"Up Next"`,
+ * movement focus, optional Coach cue / layoff badge) with the top-right `⋮` overflow menu.
+ *
+ * @param template Target [WorkoutTemplate] supplying title/focus tags and ID.
+ * @param continuityStatus Optional [TemplateContinuityStatus] driving continuity badges.
+ * @param isUpNext `true` when this routine is highlighted as `"Up Next"`.
+ * @param templateIndex 0-based order of [template] in the master templates list.
+ * @param lastTemplateIndex Last 0-based index in the master templates list.
+ * @param studioCallbacks [TemplateStudioCallbacks] dispatching reorder, edit, copy, and archive actions.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TemplateCardTopBadgeAndMenuRow(
+    template: WorkoutTemplate,
+    continuityStatus: TemplateContinuityStatus?,
+    isUpNext: Boolean,
+    templateIndex: Int,
+    lastTemplateIndex: Int,
+    studioCallbacks: TemplateStudioCallbacks,
+) {
+    val hasCoachCue = !continuityStatus?.coachFocusHeadline.isNullOrBlank()
+    val showContinuityBadge = continuityStatus != null &&
+        (continuityStatus.layoffTier != LayoffTier.NORMAL_1_10D || continuityStatus.daysSinceSameTemplate != null)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+    ) {
+        FlowRow(
+            modifier = Modifier.weight(FLEX_TEXT_WEIGHT),
+            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+            verticalArrangement = Arrangement.spacedBy(CompactActionGap),
+        ) {
+            if (isUpNext) {
+                UpNextPillBadge()
+            }
+            RoutineFocusBadge(focusBadge = template.focusBadge)
+            if (isUpNext && hasCoachCue) {
+                CoachCuePillBadge()
+            } else if (showContinuityBadge) {
+                ContinuityStatusBadge(status = checkNotNull(continuityStatus))
+            }
+        }
+        TemplateOverflowMenuButton(
+            templateId = template.templateId,
+            templateIndex = templateIndex,
+            lastTemplateIndex = lastTemplateIndex,
+            studioCallbacks = studioCallbacks,
+        )
+    }
+}
+
+/**
+ * Cobalt `"Up Next"` pill badge identifying the next queued strength routine in rotation.
+ */
+@Composable
+private fun UpNextPillBadge() {
+    val semantic = FitThemeTokens.semanticColors
+    Surface(
+        shape = RoundedCornerShape(BadgeCornerRadius),
+        color = semantic.coachContainer,
+        contentColor = semantic.onCoachContainer,
+        modifier = Modifier.testTag("strength_up_next_badge"),
+    ) {
+        Text(
+            text = "Up Next",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = SINGLE_LINE,
+            modifier = Modifier.padding(horizontal = BadgeHorizontalPadding, vertical = BadgeVerticalPadding),
+        )
+    }
+}
+
+/**
+ * Cobalt `"Coach cue ✨"` pill badge displayed on the `"Up Next"` routine when an accepted
+ * Coach focus cue is active for this template.
+ */
+@Composable
+private fun CoachCuePillBadge() {
+    val semantic = FitThemeTokens.semanticColors
+    Surface(
+        shape = RoundedCornerShape(BadgeCornerRadius),
+        color = semantic.coachContainer,
+        contentColor = semantic.onCoachContainer,
+    ) {
+        Text(
+            text = "Coach cue ✨",
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = SINGLE_LINE,
+            modifier = Modifier.padding(horizontal = BadgeHorizontalPadding, vertical = BadgeVerticalPadding),
+        )
+    }
+}
+
+/**
+ * Last-session recap and actionable Coach/continuity focus lines rendered directly inside the
+ * highlighted `"Up Next"` routine card.
+ *
+ * @param template Next queued [WorkoutTemplate].
+ * @param continuityStatus Optional [TemplateContinuityStatus] carrying prior recap and Coach cues.
+ */
+@Composable
+private fun UpNextRecapAndFocusBlock(
+    template: WorkoutTemplate,
+    continuityStatus: TemplateContinuityStatus?,
+) {
+    val semantic = FitThemeTokens.semanticColors
+    val hasCoachCue = !continuityStatus?.coachFocusHeadline.isNullOrBlank()
+    Column(verticalArrangement = Arrangement.spacedBy(HeaderTextSpacing)) {
+        Text(
+            text = continuityStatus?.lastWorkoutRecapLine
+                ?: "No prior session for this routine yet — baseline loads ready.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("strength_top_last_recap_line"),
+        )
+        Text(
+            text = resolveStrengthTopFocusLine(template = template, status = continuityStatus),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (hasCoachCue) semantic.coachAccent else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.testTag("strength_top_focus_instruction"),
+        )
+    }
+}
+
+/**
+ * Top-right `48.dp` `⋮` overflow icon button and [DropdownMenu] tucking `Move Up`, `Move Down`,
+ * `Edit`, `Copy`, and `Archive` actions cleanly off the routine card surface.
+ *
+ * @param templateId Identifier of the parent [WorkoutTemplate].
+ * @param templateIndex 0-based index of the template in the master active list.
+ * @param lastTemplateIndex Last 0-based index in the master active list.
+ * @param studioCallbacks [TemplateStudioCallbacks] dispatching template mutations.
+ */
+@Composable
+private fun TemplateOverflowMenuButton(
+    templateId: String,
+    templateIndex: Int,
+    lastTemplateIndex: Int,
+    studioCallbacks: TemplateStudioCallbacks,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = { menuExpanded = true },
+            modifier = Modifier
+                .defaultMinSize(TouchTargetMinHeight, TouchTargetMinHeight)
+                .testTag("template_menu_$templateId"),
+        ) {
+            Icon(
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = "Routine options",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text(text = "↑ Move Up") },
+                enabled = templateIndex > FIRST_TEMPLATE_INDEX,
+                onClick = {
+                    menuExpanded = false
+                    studioCallbacks.onMoveTemplate(templateId, -TEMPLATE_REORDER_STEP)
+                },
+                modifier = Modifier.testTag("move_template_up_$templateId"),
+            )
+            DropdownMenuItem(
+                text = { Text(text = "↓ Move Down") },
+                enabled = templateIndex < lastTemplateIndex,
+                onClick = {
+                    menuExpanded = false
+                    studioCallbacks.onMoveTemplate(templateId, TEMPLATE_REORDER_STEP)
+                },
+                modifier = Modifier.testTag("move_template_down_$templateId"),
+            )
+            DropdownMenuItem(
+                text = { Text(text = "Edit") },
+                onClick = {
+                    menuExpanded = false
+                    studioCallbacks.onOpenEditTemplate(templateId)
+                },
+                modifier = Modifier.testTag("edit_template_$templateId"),
+            )
+            DropdownMenuItem(
+                text = { Text(text = "Copy") },
+                onClick = {
+                    menuExpanded = false
+                    studioCallbacks.onDuplicateTemplate(templateId)
+                },
+                modifier = Modifier.testTag("duplicate_template_$templateId"),
+            )
+            DropdownMenuItem(
+                text = { Text(text = "Archive") },
+                onClick = {
+                    menuExpanded = false
+                    studioCallbacks.onArchiveTemplate(templateId)
+                },
+                modifier = Modifier.testTag("archive_template_$templateId"),
+            )
+        }
+    }
+}
+
+/**
+ * Semantic continuity badge indicating layoff tier (`Re-entry`, `Ramp-back`) or recent
+ * same-template cadence.
  *
  * @param status [TemplateContinuityStatus] evaluated for this template.
  */
@@ -650,12 +866,14 @@ private fun ContinuityStatusBadge(status: TemplateContinuityStatus) {
  * `"✨ Customize"` and an optional `"Use last loads"` action on layoff tiers.
  *
  * @param templateId Target [WorkoutTemplate] identifier.
+ * @param isUpNext `true` when this card is the primary `"Up Next"` routine receiving solid primary fill.
  * @param continuityStatus Optional [TemplateContinuityStatus] determining layoff-aware primary CTA.
  * @param callbacks [StrengthLoggerCallbacks] dispatching start, safe-default, and tailor sheet actions.
  */
 @Composable
 private fun TemplatePrimaryActionRow(
     templateId: String,
+    isUpNext: Boolean,
     continuityStatus: TemplateContinuityStatus?,
     callbacks: StrengthLoggerCallbacks,
 ) {
@@ -678,14 +896,26 @@ private fun TemplatePrimaryActionRow(
             horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Button(
-                onClick = onPrimaryClick,
-                modifier = Modifier
-                    .weight(FLEX_TEXT_WEIGHT)
-                    .defaultMinSize(minHeight = TouchTargetMinHeight)
-                    .testTag("start_template_$templateId"),
-            ) {
-                Text(text = primaryLabel, maxLines = SINGLE_LINE)
+            if (isUpNext || tier != LayoffTier.NORMAL_1_10D) {
+                Button(
+                    onClick = onPrimaryClick,
+                    modifier = Modifier
+                        .weight(FLEX_TEXT_WEIGHT)
+                        .defaultMinSize(minHeight = TouchTargetMinHeight)
+                        .testTag("start_template_$templateId"),
+                ) {
+                    Text(text = primaryLabel, maxLines = SINGLE_LINE)
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = onPrimaryClick,
+                    modifier = Modifier
+                        .weight(FLEX_TEXT_WEIGHT)
+                        .defaultMinSize(minHeight = TouchTargetMinHeight)
+                        .testTag("start_template_$templateId"),
+                ) {
+                    Text(text = primaryLabel, maxLines = SINGLE_LINE)
+                }
             }
             OutlinedButton(
                 onClick = { callbacks.onOpenTailorSheet(templateId, false) },
@@ -707,68 +937,6 @@ private fun TemplatePrimaryActionRow(
                 Text(text = "Use last loads", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE)
             }
         }
-    }
-}
-
-/**
- * Compact horizontal management strip on [WorkoutTemplateCard] providing `↑`, `↓`, `Edit`,
- * `Copy`, and `Archive` actions.
- *
- * @param templateId Identifier of the parent [WorkoutTemplate].
- * @param templateIndex 0-based index of the template in the active list.
- * @param lastTemplateIndex Last 0-based index in the active list.
- * @param studioCallbacks [TemplateStudioCallbacks] dispatching template mutations.
- */
-@Composable
-private fun TemplateManagementActionRow(
-    templateId: String,
-    templateIndex: Int,
-    lastTemplateIndex: Int,
-    studioCallbacks: TemplateStudioCallbacks,
-) {
-    val compactPadding = PaddingValues(horizontal = ManagementButtonHorizontalPadding, vertical = ManagementButtonVerticalPadding)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(CompactActionGap),
-    ) {
-        OutlinedButton(
-            onClick = { studioCallbacks.onMoveTemplate(templateId, -TEMPLATE_REORDER_STEP) },
-            enabled = templateIndex > FIRST_TEMPLATE_INDEX,
-            contentPadding = compactPadding,
-            modifier = Modifier
-                .defaultMinSize(CompactArrowMinWidth, TouchTargetMinHeight)
-                .testTag("move_template_up_$templateId"),
-        ) { Text(text = "↑", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
-        OutlinedButton(
-            onClick = { studioCallbacks.onMoveTemplate(templateId, TEMPLATE_REORDER_STEP) },
-            enabled = templateIndex < lastTemplateIndex,
-            contentPadding = compactPadding,
-            modifier = Modifier
-                .defaultMinSize(CompactArrowMinWidth, TouchTargetMinHeight)
-                .testTag("move_template_down_$templateId"),
-        ) { Text(text = "↓", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
-        TextButton(
-            onClick = { studioCallbacks.onOpenEditTemplate(templateId) },
-            contentPadding = compactPadding,
-            modifier = Modifier
-                .defaultMinSize(minHeight = TouchTargetMinHeight)
-                .testTag("edit_template_$templateId"),
-        ) { Text(text = "Edit", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
-        TextButton(
-            onClick = { studioCallbacks.onDuplicateTemplate(templateId) },
-            contentPadding = compactPadding,
-            modifier = Modifier
-                .defaultMinSize(minHeight = TouchTargetMinHeight)
-                .testTag("duplicate_template_$templateId"),
-        ) { Text(text = "Copy", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
-        TextButton(
-            onClick = { studioCallbacks.onArchiveTemplate(templateId) },
-            contentPadding = compactPadding,
-            modifier = Modifier
-                .defaultMinSize(minHeight = TouchTargetMinHeight)
-                .testTag("archive_template_$templateId"),
-        ) { Text(text = "Archive", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE) }
     }
 }
 
@@ -799,7 +967,7 @@ private fun ArchivedTemplatesSection(
 }
 
 /**
- * Compact card displaying an archived [WorkoutTemplate] paired with a `"Restore"` action.
+ * Compact hairline card displaying an archived [WorkoutTemplate] paired with a `"Restore"` action.
  *
  * @param template Archived [WorkoutTemplate] snapshot.
  * @param onRestore Callback invoked when `"Restore"` is tapped.
@@ -811,10 +979,13 @@ private fun ArchivedTemplateCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = RoundedCornerShape(HairlineCardCornerRadius),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = ZeroCardElevation),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(CardPadding),
+            modifier = Modifier.fillMaxWidth().padding(CompactCardPadding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
         ) {
@@ -927,8 +1098,8 @@ private fun isRecentSessionEligibleForResume(
 ): Boolean = !hasActiveSession && summary.completedAtEpochMillis >= nowEpochMillis - RECENT_RESUME_WINDOW_MILLIS
 
 /**
- * Summary card for a single [CompletedStrengthWorkoutSummary] displaying sets, volume, duration,
- * optional notes, `"Coach Review"`, and a `"Resume Workout"` action for eligible recent lifts.
+ * Hairline summary card for a single [CompletedStrengthWorkoutSummary] displaying sets, volume,
+ * duration, optional notes, `"Coach Review"`, and a `"Resume Workout"` action for recent lifts.
  *
  * @param summary Completed workout snapshot to render.
  * @param isSelectedForCoach `true` when this workout is currently active in the AI Coach card.
@@ -948,7 +1119,10 @@ private fun CompletedStrengthSessionCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().testTag("completed_session_${summary.sessionId}"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = RoundedCornerShape(HairlineCardCornerRadius),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = ZeroCardElevation),
     ) {
         Column(modifier = Modifier.padding(CardPadding), verticalArrangement = Arrangement.spacedBy(HeaderTextSpacing)) {
             CompletedSessionMainRow(
@@ -980,7 +1154,8 @@ private fun CompletedStrengthSessionCard(
 }
 
 /**
- * Compact Cobalt-tinted banner surfacing the saved AI Coach takeaway beneath a completed strength card.
+ * Compact Cobalt-tinted hairline banner surfacing the saved AI Coach takeaway beneath a completed
+ * strength card.
  *
  * @param sessionId Completed strength session ID used for deterministic test tagging.
  * @param snippet Saved Coach headline or takeaway line.
@@ -1100,25 +1275,43 @@ private fun CoachReviewButton(
 }
 
 /**
- * Material 3 card presenting a static fallback [StrengthRoutineSummary] when no saved templates are supplied.
+ * Hairline card presenting a static fallback [StrengthRoutineSummary] when no saved templates are supplied.
  *
  * @param routine Routine metadata and movement summary to render.
+ * @param isUpNext `true` when this fallback routine is highlighted as `"Up Next"`.
  */
 @Composable
-private fun StrengthRoutineCard(routine: StrengthRoutineSummary) {
+private fun StrengthRoutineCard(
+    routine: StrengthRoutineSummary,
+    isUpNext: Boolean = false,
+) {
+    val semantic = FitThemeTokens.semanticColors
+    val borderStroke = if (isUpNext) {
+        BorderStroke(UpNextBorderWidth, semantic.coachAccent)
+    } else {
+        BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant)
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = RoundedCornerShape(HairlineCardCornerRadius),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        border = borderStroke,
+        elevation = CardDefaults.cardElevation(defaultElevation = ZeroCardElevation),
     ) {
         Column(
-            modifier = Modifier.padding(CardPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+            modifier = Modifier.padding(if (isUpNext) CardPadding else CompactCardPadding),
+            verticalArrangement = Arrangement.spacedBy(if (isUpNext) CardInnerSpacing else CompactCardInnerSpacing),
         ) {
-            RoutineFocusBadge(focusBadge = routine.focusBadge)
+            Row(horizontalArrangement = Arrangement.spacedBy(InlineSpacing)) {
+                if (isUpNext) {
+                    UpNextPillBadge()
+                }
+                RoutineFocusBadge(focusBadge = routine.focusBadge)
+            }
             RoutineTitleRow(title = routine.title)
             Text(
                 text = routine.movementsSummary,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -1149,17 +1342,20 @@ private fun RoutineFocusBadge(focusBadge: String) {
 }
 
 /**
- * Informational footer summarizing RIR autoregulation, movement swaps, Health Connect writes, and
- * the Zero Audio Focus guarantee.
+ * Informational hairline footer summarizing RIR autoregulation, movement swaps, Health Connect
+ * writes, and the Zero Audio Focus guarantee.
  */
 @Composable
 private fun StrengthAutoregulationBanner() {
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(HairlineCardCornerRadius),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = ZeroCardElevation),
     ) {
         Row(
-            modifier = Modifier.padding(CardPadding),
+            modifier = Modifier.padding(CompactCardPadding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
         ) {
@@ -1191,7 +1387,7 @@ private fun StrengthAutoregulationBanner() {
 private fun StrengthHubScreenLightPreview() {
     FitTheme(darkTheme = false) {
         Surface {
-            StrengthHubScreen()
+            StrengthHubScreen(onOpenFeedback = {})
         }
     }
 }
@@ -1209,7 +1405,7 @@ private fun StrengthHubScreenLightPreview() {
 private fun StrengthHubScreenDarkPreview() {
     FitTheme(darkTheme = true) {
         Surface {
-            StrengthHubScreen()
+            StrengthHubScreen(onOpenFeedback = {})
         }
     }
 }
