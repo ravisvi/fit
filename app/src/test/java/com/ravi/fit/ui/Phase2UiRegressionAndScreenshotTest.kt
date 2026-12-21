@@ -4,7 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -160,6 +164,70 @@ class Phase2UiRegressionAndScreenshotTest {
         ).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("run_detail_back_button").assertIsDisplayed()
         saveScreenInspection("09_phase2_run_detail_short_empty_light")
+    }
+
+    /**
+     * Regression test for Issue #97: verifies `RunDetailScreen` at `1.3x` font scale wraps all
+     * quick-action chips inside the viewport without horizontal clipping and keeps Below / In Z2 /
+     * Above Zone 2 durations aligned on a shared horizontal baseline.
+     */
+    @Test
+    fun runDetail_atLargeFontScale_wrapsAllQuickActionChipsWithoutClipping_andAlignsZone2Durations() {
+        val analyzedRun = AerobicAnalyzer.analyzeRun(
+            raw = buildZone2OutdoorRun38Min(),
+            floorBpm = UserSettings.DEFAULT_FLOOR_BPM,
+            ceilingBpm = UserSettings.DEFAULT_CEILING_BPM,
+        )
+        composeRule.setContent {
+            hostView = LocalView.current
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = baseDensity.density,
+                    fontScale = LARGE_FONT_SCALE,
+                ),
+            ) {
+                FitTheme(darkTheme = false) {
+                    Surface {
+                        RunDetailScreen(
+                            run = analyzedRun,
+                            settings = UserSettings(),
+                            onBackClick = {},
+                            onSaveAnnotation = { _, _ -> },
+                            coachContent = { Text(text = "Coach slot") },
+                        )
+                    }
+                }
+            }
+        }
+
+        val viewportWidthPx = requireNotNull(hostView).width.toFloat()
+        val chipTags = listOf("jump_to_coach_chip") + RunTag.entries.map { "quick_run_tag_${it.name}" }
+        chipTags.forEach { tag ->
+            val node = composeRule.onNodeWithTag(tag).performScrollTo()
+            node.assertIsDisplayed()
+            val bounds = node.fetchSemanticsNode().boundsInRoot
+            assertTrue("Chip $tag left=${bounds.left} < 0", bounds.left >= ZERO_BOUNDS_PX)
+            assertTrue(
+                "Chip $tag right=${bounds.right} exceeded viewportWidth=$viewportWidthPx",
+                bounds.right <= viewportWidthPx,
+            )
+        }
+
+        val belowNode = composeRule.onNodeWithTag("zone_breakdown_below_duration").performScrollTo()
+        val inZ2Node = composeRule.onNodeWithTag("zone_breakdown_in_z2_duration").performScrollTo()
+        val aboveNode = composeRule.onNodeWithTag("zone_breakdown_above_duration").performScrollTo()
+        belowNode.assertIsDisplayed()
+        inZ2Node.assertIsDisplayed()
+        aboveNode.assertIsDisplayed()
+
+        val belowBounds = belowNode.fetchSemanticsNode().boundsInRoot
+        val inZ2Bounds = inZ2Node.fetchSemanticsNode().boundsInRoot
+        val aboveBounds = aboveNode.fetchSemanticsNode().boundsInRoot
+        assertEquals(belowBounds.top, inZ2Bounds.top, BASELINE_TOLERANCE_PX)
+        assertEquals(inZ2Bounds.top, aboveBounds.top, BASELINE_TOLERANCE_PX)
+        assertEquals(belowBounds.bottom, inZ2Bounds.bottom, BASELINE_TOLERANCE_PX)
+        assertEquals(inZ2Bounds.bottom, aboveBounds.bottom, BASELINE_TOLERANCE_PX)
     }
 
     /**
@@ -692,5 +760,14 @@ class Phase2UiRegressionAndScreenshotTest {
 
         /** Total distance in meters (`2.40 km`) for the 12-minute empty-HR run. */
         private const val SHORT_12M_DISTANCE_METERS = 2_400.0
+
+        /** Accessibility font scale (`1.3x`) used to verify chip wrapping and Zone 2 baseline alignment. */
+        private const val LARGE_FONT_SCALE = 1.3f
+
+        /** Minimum non-negative pixel coordinate inside the root viewport. */
+        private const val ZERO_BOUNDS_PX = 0f
+
+        /** Sub-pixel baseline alignment tolerance (`1px`) for shared-row Zone 2 duration texts. */
+        private const val BASELINE_TOLERANCE_PX = 1f
     }
 }

@@ -1,10 +1,11 @@
 package com.ravi.fit.ui.runs
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +58,7 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -457,7 +459,7 @@ fun RunDetailScreen(
 }
 
 /**
- * Compact 1-row quick actions strip below [RunScorecardOverviewCard] offering an optional
+ * Wrapping quick actions strip below [RunScorecardOverviewCard] offering an optional
  * `"Ask Coach"` smooth-scroll chip and 1-tap [RunTag] classification chips.
  *
  * @param selectedTag Currently active [RunTag] shared with [RunClassificationAndNotesCard].
@@ -465,6 +467,7 @@ fun RunDetailScreen(
  * @param onSelectTag Callback invoked immediately when a quick [RunTag] chip is tapped.
  * @param onJumpToCoach Callback invoked when `"Ask Coach"` is tapped to scroll to the coach card.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RunDetailQuickActionsRow(
     selectedTag: RunTag,
@@ -472,13 +475,12 @@ private fun RunDetailQuickActionsRow(
     onSelectTag: (RunTag) -> Unit,
     onJumpToCoach: () -> Unit,
 ) {
-    Row(
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
             .testTag("run_detail_quick_actions_row"),
         horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(CompactSpacing),
     ) {
         if (showJumpToCoach) {
             AssistChip(
@@ -782,69 +784,74 @@ private fun ZoneBarSegment(
 }
 
 /**
- * Three-column summary displaying Below, In Zone 2 (`%`), and Above durations.
+ * Three-column summary displaying Below, In Z2 (`%`), and Above durations on shared baselines.
  *
  * @param zoneBreakdown [ZoneBreakdown] supplying seconds and integer percentages per bucket.
  */
 @Composable
 private fun ZoneMetricsColumns(zoneBreakdown: ZoneBreakdown) {
     val semantic = FitThemeTokens.semanticColors
-    Row(
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+        verticalArrangement = Arrangement.spacedBy(CompactSpacing),
     ) {
-        ZoneMetricColumnItem(
-            title = "Below",
-            durationLabel = RunFormatters.formatDuration(zoneBreakdown.belowZoneSeconds),
-            detailLabel = "${zoneBreakdown.belowZonePercent}%",
-            accentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
+        ZoneMetricsAlignedRow(
+            cells = listOf(
+                Triple("Below", mutedColor, null),
+                Triple("In Z2 (${zoneBreakdown.inZone2Percent}%)", semantic.zoneAccent, null),
+                Triple("Above", semantic.alertAccent, null),
+            ),
+            textStyle = MaterialTheme.typography.labelMedium,
+            verticalAlignment = Alignment.Bottom,
         )
-        ZoneMetricColumnItem(
-            title = "In Zone 2 (${zoneBreakdown.inZone2Percent}%)",
-            durationLabel = RunFormatters.formatDuration(zoneBreakdown.inZone2Seconds),
-            detailLabel = "Aerobic Target",
-            accentColor = semantic.zoneAccent,
-            modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
+        ZoneMetricsAlignedRow(
+            cells = listOf(
+                Triple(RunFormatters.formatDuration(zoneBreakdown.belowZoneSeconds), Color.Unspecified, "zone_breakdown_below_duration"),
+                Triple(RunFormatters.formatDuration(zoneBreakdown.inZone2Seconds), Color.Unspecified, "zone_breakdown_in_z2_duration"),
+                Triple(RunFormatters.formatDuration(zoneBreakdown.aboveZoneSeconds), Color.Unspecified, "zone_breakdown_above_duration"),
+            ),
+            textStyle = MaterialTheme.typography.titleMedium,
         )
-        ZoneMetricColumnItem(
-            title = "Above",
-            durationLabel = RunFormatters.formatDuration(zoneBreakdown.aboveZoneSeconds),
-            detailLabel = "${zoneBreakdown.aboveZonePercent}%",
-            accentColor = semantic.alertAccent,
-            modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
+        ZoneMetricsAlignedRow(
+            cells = listOf(
+                Triple("${zoneBreakdown.belowZonePercent}%", mutedColor, null),
+                Triple("Aerobic Target", mutedColor, null),
+                Triple("${zoneBreakdown.aboveZonePercent}%", mutedColor, null),
+            ),
+            textStyle = MaterialTheme.typography.bodySmall,
         )
     }
 }
 
 /**
- * Single column item inside [ZoneMetricsColumns].
+ * Single aligned three-column row inside [ZoneMetricsColumns] sharing one horizontal baseline.
  *
- * @param title Bucket header label.
- * @param durationLabel Formatted `mm:ss` / `h:mm:ss` time spent in the bucket.
- * @param detailLabel Supporting percentage or target caption.
- * @param accentColor Highlight [Color] applied to [title].
- * @param modifier [Modifier] controlling equal column width.
+ * @param cells Ordered list of `(text, color, optionalTestTag)` rendered across equal-weight columns.
+ * @param textStyle Shared [TextStyle] applied across all three cells.
+ * @param verticalAlignment Cross-axis alignment inside the row so wrapped headers align cleanly.
  */
 @Composable
-private fun ZoneMetricColumnItem(
-    title: String,
-    durationLabel: String,
-    detailLabel: String,
-    accentColor: Color,
-    modifier: Modifier = Modifier,
+private fun ZoneMetricsAlignedRow(
+    cells: List<Triple<String, Color, String?>>,
+    textStyle: TextStyle,
+    verticalAlignment: Alignment.Vertical = Alignment.Top,
 ) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+        verticalAlignment = verticalAlignment,
     ) {
-        Text(text = title, style = MaterialTheme.typography.labelMedium, color = accentColor)
-        Text(text = durationLabel, style = MaterialTheme.typography.titleMedium)
-        Text(
-            text = detailLabel,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        cells.forEach { (text, color, tag) ->
+            Text(
+                text = text,
+                style = textStyle,
+                color = color,
+                modifier = Modifier
+                    .weight(EQUAL_COLUMN_WEIGHT)
+                    .then(if (tag != null) Modifier.testTag(tag) else Modifier),
+            )
+        }
     }
 }
 
