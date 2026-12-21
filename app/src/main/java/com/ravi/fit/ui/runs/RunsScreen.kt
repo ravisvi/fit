@@ -1,9 +1,10 @@
 package com.ravi.fit.ui.runs
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,29 +15,45 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -54,7 +71,6 @@ import com.ravi.fit.domain.aerobic.RunFormatters
 import com.ravi.fit.domain.aerobic.RunTag
 import com.ravi.fit.domain.aerobic.RunWalkDurability
 import com.ravi.fit.domain.aerobic.ZoneBreakdown
-import com.ravi.fit.domain.coach.NextRunFocusEngine
 import com.ravi.fit.domain.coach.PreRunBriefing
 import com.ravi.fit.ui.theme.FitTheme
 import com.ravi.fit.ui.theme.FitThemeTokens
@@ -65,7 +81,7 @@ private val ScreenPadding = 16.dp
 /** Vertical gap between top-level sections on the Runs screen. */
 private val SectionSpacing = 12.dp
 
-/** Internal padding inside Runs cards. */
+/** Internal padding inside hairline Runs cards. */
 private val CardPadding = 14.dp
 
 /** Vertical spacing between items inside a card. */
@@ -74,22 +90,19 @@ private val CardInnerSpacing = 8.dp
 /** Compact vertical gap between paired titles and captions. */
 private val CompactSpacing = 4.dp
 
-/** Spacing between inline stage toggle buttons, pills, and icons. */
+/** Spacing between inline stage pills, stats, and icons. */
 private val InlineSpacing = 8.dp
 
-/** Horizontal padding inside header stage toggle buttons. */
-private val ToggleHorizontalPadding = 10.dp
+/** Corner radius for hairline cards across the Runs hub. */
+private val HairlineCardRadius = 16.dp
 
-/** Vertical padding inside header stage toggle buttons. */
-private val ToggleVerticalPadding = 10.dp
+/** Hairline border stroke thickness (`1.dp`). */
+private val HairlineBorderWidth = 1.dp
 
-/** Compact horizontal padding inside the pre-run briefing cap pill. */
-private val CapPillHorizontalPadding = 8.dp
+/** Zero elevation matching the flat hairline surface hierarchy. */
+private val ZeroCardElevation = 0.dp
 
-/** Compact vertical padding inside the pre-run briefing cap pill. */
-private val CapPillVerticalPadding = 2.dp
-
-/** Corner radius for tag and deload status pills. */
+/** Corner radius for tag, stage dropdown, and status pills. */
 private val PillCornerRadius = 16.dp
 
 /** Horizontal padding inside compact status and tag pills. */
@@ -98,25 +111,34 @@ private val PillHorizontalPadding = 10.dp
 /** Vertical padding inside compact status and tag pills. */
 private val PillVerticalPadding = 4.dp
 
-/** Horizontal padding inside the compact Zone 2 target pill. */
-private val ZonePillHorizontalPadding = 12.dp
+/** Horizontal padding inside the compact stage dropdown pill. */
+private val StagePillHorizontalPadding = 12.dp
 
-/** Vertical padding inside the compact Zone 2 target pill. */
-private val ZonePillVerticalPadding = 6.dp
+/** Vertical padding inside the compact stage dropdown pill. */
+private val StagePillVerticalPadding = 8.dp
 
-/** Vertical padding inside the compact 1-tap NRC launchpad card. */
-private val CompactLaunchVerticalPadding = 10.dp
+/** Vertical padding inside coach snippet banners. */
+private val SnippetVerticalPadding = 6.dp
 
-/** Minimum accessible touch target height for primary CTA buttons. */
+/** Height of the Aerobic Engine milestone/polarization bar and mini run Zone 2 bar. */
+private val MiniZoneBarHeight = 6.dp
+
+/** Corner radius for mini horizontal Zone 2 bars. */
+private val MiniZoneBarCornerRadius = 4.dp
+
+/** Size of compact inline icons inside pills and subtle external links. */
+private val InlineIconSize = 16.dp
+
+/** Minimum accessible touch target height for primary controls (`48.dp`). */
 private val TouchTargetMinHeight = 48.dp
 
-/** Equal width weight for side-by-side buttons and metric cards. */
-private const val HALF_ROW_WEIGHT = 1f
+/** Equal width weight for 3-stat strip columns. */
+private const val EQUAL_COLUMN_WEIGHT = 1f
 
 /** Full width weight for flexible header titles in horizontal rows. */
 private const val TITLE_FILL_WEIGHT = 1f
 
-/** Single-line cap for compact header subtitles and metric tile headings. */
+/** Single-line cap for compact pills and metric labels. */
 private const val SINGLE_LINE_LIMIT = 1
 
 /** Minimum clamped progress value for linear progress indicators. */
@@ -127,6 +149,12 @@ private const val MAX_PROGRESS = 1f
 
 /** Percentage divisor converting `0..100` integer percents into `0f..1f` ratios. */
 private const val PERCENT_DIVISOR = 100f
+
+/** Subtle alpha applied to hairline card inner dividers and progress tracks. */
+private const val SUBTLE_DIVIDER_ALPHA = 0.55f
+
+/** Tabular figure font feature setting for aligned KPI numbers. */
+private const val TABULAR_FIGURES = "tnum"
 
 /** Pixel phone viewport width in dp used by Compose Previews. */
 private const val PREVIEW_WIDTH_DP = 411
@@ -252,21 +280,22 @@ private const val PREVIEW_HARD_PERCENT = 20
 private const val PREVIEW_WEEK_RUN_COUNT = 2
 
 /**
- * Runs hub combining the two-stage mode toggle (`1. Base → 60m Z2` vs. `2. NRC Plan Mode`),
- * compact Zone 2 target pill, stage progression hero card, Efficiency Factor & Cardiac Drift
- * summary tiles, conditional Health Connect prompt when permissions are missing, compact
- * 1-tap Nike Run Club launchpad, and synced Fitbit Health Connect run feed inside a pull-to-refresh box.
+ * Hairline Runs hub combining a compact header with a stage dropdown pill (`Base → 60m Z2 ▾` /
+ * `NRC Plan ▾`), optional top-right feedback icon, subtle `Open NRC ↗` link, unified Aerobic
+ * Engine hairline card (`42/60 min` bar + 3-stat strip `Z2 Pace · Drift · Week Z2`), conditional
+ * Health Connect permission prompt, and above-the-fold synced Fitbit runs with mini Zone 2 bars.
  *
  * @param settings Current [UserSettings] governing Zone 2 BPM bounds and [RunningStage].
  * @param healthPermissions Current [HealthPermissionState] for Fitbit Exercise Health Connect sync.
- * @param onSelectRunningStage Callback invoked when the user switches running stage from the header.
+ * @param onSelectRunningStage Callback invoked when the user switches running stage from the dropdown.
  * @param onHealthConnectAction Callback invoked when the user taps the Health Connect action button.
  * @param runsUiState Reactive [RunsUiState] containing analyzed runs and progression summaries.
- * @param onLaunchNrc Callback invoked when the user taps `"Open NRC"`.
+ * @param onLaunchNrc Callback invoked when the user taps `"Open NRC ↗"`.
  * @param onSyncRuns Callback invoked when the user pulls to refresh or taps `"Sync"`.
  * @param onOpenRunDetail Callback invoked with a `sessionId` when a synced run card is tapped.
- * @param preRunBriefing Optional reconciled [PreRunBriefing] displayed inside the compact NRC launchpad.
+ * @param preRunBriefing Optional [PreRunBriefing] retained for caller compatibility; Today owns the primary briefing card.
  * @param coachNotesBySessionId Optional saved AI Coach takeaway snippets indexed by run `sessionId`.
+ * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
  * @param modifier Optional [Modifier] applied to the pull-to-refresh root container.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -280,8 +309,9 @@ fun RunsScreen(
     onLaunchNrc: () -> Unit = {},
     onSyncRuns: () -> Unit = {},
     onOpenRunDetail: (String) -> Unit = {},
-    preRunBriefing: PreRunBriefing? = null,
+    @Suppress("UNUSED_PARAMETER") preRunBriefing: PreRunBriefing? = null,
     coachNotesBySessionId: Map<String, String> = emptyMap(),
+    onOpenFeedback: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     PullToRefreshBox(
@@ -302,22 +332,13 @@ fun RunsScreen(
                 settings = settings,
                 activeStage = settings.runningStage,
                 onSelectRunningStage = onSelectRunningStage,
-            )
-            RunsTopNextFocusCard(
-                latestRun = runsUiState.analyzedRuns.firstOrNull(),
-                briefing = resolveRunsTopBriefing(
-                    providedBriefing = preRunBriefing,
-                    latestRun = runsUiState.analyzedRuns.firstOrNull(),
-                    settings = settings,
-                ),
-                zone2CeilingBpm = settings.zone2CeilingBpm,
                 onLaunchNrc = onLaunchNrc,
+                onOpenFeedback = onOpenFeedback,
             )
-            StageHeroProgressCard(
+            AerobicEngineHairlineCard(
                 runningStage = settings.runningStage,
                 runsUiState = runsUiState,
             )
-            AerobicMetricsSummaryRow(runsUiState = runsUiState)
             if (!healthPermissions.allPermissionsGranted) {
                 FitbitSyncStatusCard(
                     healthPermissions = healthPermissions,
@@ -335,117 +356,201 @@ fun RunsScreen(
 }
 
 /**
- * Runs screen title paired with an inline Zone 2 BPM target pill, single-line subtitle, and
- * two-stage mode toggle bar.
+ * Compact header pairing the `"Runs"` title, interactive [RunningStageDropdownPill], optional
+ * muted top-right feedback trigger, Zone 2 target pill, and subtle `"Open NRC ↗"` action link.
  *
  * @param settings Current [UserSettings] supplying the Zone 2 heart-rate window.
  * @param activeStage Currently persisted [RunningStage].
- * @param onSelectRunningStage Callback invoked when either stage toggle button is tapped.
+ * @param onSelectRunningStage Callback invoked when a stage is selected from the dropdown menu.
+ * @param onLaunchNrc Callback invoked when `"Open NRC ↗"` is tapped.
+ * @param onOpenFeedback Optional callback opening the global feedback reporter sheet.
  */
 @Composable
 private fun RunsHeaderSection(
     settings: UserSettings,
     activeStage: RunningStage,
     onSelectRunningStage: (RunningStage) -> Unit,
+    onLaunchNrc: () -> Unit,
+    onOpenFeedback: (() -> Unit)? = null,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(CardInnerSpacing)) {
-        Column(verticalArrangement = Arrangement.spacedBy(CompactSpacing)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-            ) {
-                Text(
-                    text = "Runs",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Zone2TargetPill(settings = settings)
-            }
+    Column(verticalArrangement = Arrangement.spacedBy(CompactSpacing)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+        ) {
             Text(
-                text = "Fitbit Watch Sensor + NRC Audio",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = SINGLE_LINE_LIMIT,
-                overflow = TextOverflow.Ellipsis,
+                text = "Runs",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onBackground,
             )
+            RunningStageDropdownPill(
+                activeStage = activeStage,
+                onSelectRunningStage = onSelectRunningStage,
+            )
+            Spacer(modifier = Modifier.weight(TITLE_FILL_WEIGHT))
+            if (onOpenFeedback != null) {
+                IconButton(
+                    onClick = onOpenFeedback,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = TouchTargetMinHeight, minHeight = TouchTargetMinHeight)
+                        .testTag("global_feedback_trigger"),
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_sf_feedback),
+                        contentDescription = "Send feedback or report bug",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
-        RunningStageHeaderToggle(
-            activeStage = activeStage,
-            onSelectRunningStage = onSelectRunningStage,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+        ) {
+            Zone2TargetPill(settings = settings)
+            Spacer(modifier = Modifier.weight(TITLE_FILL_WEIGHT))
+            OpenNrcTextLink(onLaunchNrc = onLaunchNrc)
+        }
     }
 }
 
 /**
- * Two-option segmented row letting the user toggle between `1. Base → 60m Z2` and `2. NRC Plan Mode`.
+ * Compact hairline dropdown pill switching between `Base → 60m Z2 ▾` and `NRC Plan ▾`.
  *
- * @param activeStage Currently selected [RunningStage].
- * @param onSelectRunningStage Callback invoked when a stage button is clicked.
+ * @param activeStage Currently active [RunningStage].
+ * @param onSelectRunningStage Callback invoked when a dropdown item is selected.
  */
 @Composable
-private fun RunningStageHeaderToggle(
+private fun RunningStageDropdownPill(
     activeStage: RunningStage,
     onSelectRunningStage: (RunningStage) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-    ) {
-        StageToggleOptionButton(
-            label = "1. Base → 60m Z2",
-            selected = activeStage == RunningStage.BASE_BUILDER_60M,
-            testTag = "runs_stage_base",
-            onClick = { onSelectRunningStage(RunningStage.BASE_BUILDER_60M) },
-            modifier = Modifier.weight(HALF_ROW_WEIGHT),
-        )
-        StageToggleOptionButton(
-            label = "2. NRC Plan Mode",
-            selected = activeStage == RunningStage.NRC_PLAN_LOG,
-            testTag = "runs_stage_nrc",
-            onClick = { onSelectRunningStage(RunningStage.NRC_PLAN_LOG) },
-            modifier = Modifier.weight(HALF_ROW_WEIGHT),
-        )
+    var menuExpanded by remember { mutableStateOf(false) }
+    val pillLabel = when (activeStage) {
+        RunningStage.BASE_BUILDER_60M -> "Base → 60m Z2"
+        RunningStage.NRC_PLAN_LOG -> "NRC Plan"
+    }
+    Box {
+        Surface(
+            onClick = { menuExpanded = true },
+            shape = RoundedCornerShape(PillCornerRadius),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("runs_stage_dropdown_pill"),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(CompactSpacing),
+                modifier = Modifier.padding(
+                    horizontal = StagePillHorizontalPadding,
+                    vertical = StagePillVerticalPadding,
+                ),
+            ) {
+                Text(
+                    text = pillLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = SINGLE_LINE_LIMIT,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Switch running stage",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(InlineIconSize),
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            StageDropdownOption(
+                label = "Base → 60m Z2",
+                selected = activeStage == RunningStage.BASE_BUILDER_60M,
+                testTag = "runs_stage_base",
+                onClick = {
+                    menuExpanded = false
+                    onSelectRunningStage(RunningStage.BASE_BUILDER_60M)
+                },
+            )
+            StageDropdownOption(
+                label = "NRC Plan Mode",
+                selected = activeStage == RunningStage.NRC_PLAN_LOG,
+                testTag = "runs_stage_nrc",
+                onClick = {
+                    menuExpanded = false
+                    onSelectRunningStage(RunningStage.NRC_PLAN_LOG)
+                },
+            )
+        }
     }
 }
 
 /**
- * Individual stage toggle button styled as filled when active and outlined when inactive.
+ * Single selectable row inside the stage dropdown menu.
  *
- * @param label Concise stage label (`"1. Base → 60m Z2"` or `"2. NRC Plan Mode"`).
+ * @param label Human-readable stage name.
  * @param selected Whether this stage is currently active.
- * @param testTag Deterministic Compose UI test tag.
- * @param onClick Callback invoked when tapped.
- * @param modifier [Modifier] controlling row weight and sizing.
+ * @param testTag Deterministic Compose test tag.
+ * @param onClick Callback executed when tapped.
  */
 @Composable
-private fun StageToggleOptionButton(
+private fun StageDropdownOption(
     label: String,
     selected: Boolean,
     testTag: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    val buttonPadding = PaddingValues(
-        horizontal = ToggleHorizontalPadding,
-        vertical = ToggleVerticalPadding,
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        },
+        trailingIcon = if (selected) {
+            {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(InlineIconSize),
+                )
+            }
+        } else {
+            null
+        },
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag),
     )
-    if (selected) {
-        Button(
-            onClick = onClick,
-            contentPadding = buttonPadding,
-            modifier = modifier.testTag(testTag),
-        ) {
-            Text(text = label, style = MaterialTheme.typography.labelLarge)
-        }
-    } else {
-        OutlinedButton(
-            onClick = onClick,
-            contentPadding = buttonPadding,
-            modifier = modifier.testTag(testTag),
-        ) {
-            Text(text = label, style = MaterialTheme.typography.labelLarge)
-        }
+}
+
+/**
+ * Subtle `48.dp`-accessible `"Open NRC ↗"` action link launching Nike Run Club without heavy chrome.
+ *
+ * @param onLaunchNrc Callback invoked when tapped.
+ */
+@Composable
+private fun OpenNrcTextLink(onLaunchNrc: () -> Unit) {
+    TextButton(
+        onClick = onLaunchNrc,
+        contentPadding = PaddingValues(horizontal = InlineSpacing, vertical = CompactSpacing),
+        modifier = Modifier
+            .defaultMinSize(minHeight = TouchTargetMinHeight)
+            .testTag("runs_open_nrc_button"),
+    ) {
+        Text(
+            text = "Open NRC ↗",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = SINGLE_LINE_LIMIT,
+        )
     }
 }
 
@@ -477,118 +582,267 @@ private fun Zone2TargetPill(settings: UserSettings) {
 }
 
 /**
- * Dispatches the Stage Hero Progress Card based on [runningStage].
+ * Unified Aerobic Engine hairline card combining the active [runningStage] progress bar
+ * (`42 / 60 min` or `80/20 Balance`) with a crisp 3-stat strip (`Z2 Pace · Drift · Week Z2`).
  *
  * @param runningStage Active [RunningStage] mode selected by the athlete.
- * @param runsUiState Current [RunsUiState] supplying Base-Builder or 80/20 metrics.
+ * @param runsUiState Current [RunsUiState] supplying progression and latest-run telemetry.
  */
 @Composable
-private fun StageHeroProgressCard(
+private fun AerobicEngineHairlineCard(
     runningStage: RunningStage,
     runsUiState: RunsUiState,
 ) {
-    when (runningStage) {
-        RunningStage.BASE_BUILDER_60M -> BaseBuilderMilestoneCard(
-            progress = runsUiState.baseBuilderProgress,
-        )
-        RunningStage.NRC_PLAN_LOG -> NrcPolarizationCard(
-            summary = runsUiState.polarizationSummary,
-        )
-    }
-}
-
-/**
- * Stage A hero card displaying 60-minute continuous Zone 2 milestone progress and next long-run guidance.
- *
- * @param progress Current [BaseBuilderProgress] snapshot.
- */
-@Composable
-private fun BaseBuilderMilestoneCard(progress: BaseBuilderProgress) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-    ) {
+    val semantic = FitThemeTokens.semanticColors
+    HairlineRunsCard(modifier = Modifier.testTag("runs_aerobic_engine_card")) {
         Column(
             modifier = Modifier.padding(CardPadding),
             verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
         ) {
-            BaseBuilderHeaderRow(progress = progress)
-            Text(
-                text = "${progress.longestZone2Minutes} / ${progress.milestoneTargetMinutes} min",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+            when (runningStage) {
+                RunningStage.BASE_BUILDER_60M -> BaseBuilderProgressBody(progress = runsUiState.baseBuilderProgress)
+                RunningStage.NRC_PLAN_LOG -> NrcPolarizationProgressBody(summary = runsUiState.polarizationSummary)
+            }
+            HorizontalDivider(
+                thickness = HairlineBorderWidth,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = SUBTLE_DIVIDER_ALPHA),
             )
-            LinearProgressIndicator(
-                progress = { computeMilestoneProgress(progress) },
-                color = FitThemeTokens.semanticColors.zoneAccent,
-                modifier = Modifier.fillMaxWidth(),
+            AerobicThreeStatStrip(
+                zone2PaceLabel = runsUiState.latestZone2PaceLabel,
+                driftLabel = runsUiState.latestDriftLabel,
+                driftColor = resolveDriftStatColor(runsUiState.latestRun?.cardiacDrift, semantic),
+                weeklyZone2Minutes = runsUiState.baseBuilderProgress.currentWeekZone2Minutes,
             )
-            BaseBuilderGuidanceFooter(progress = progress)
         }
     }
 }
 
 /**
- * Title row inside [BaseBuilderMilestoneCard] with optional deload or milestone status pill.
+ * Stage A body inside [AerobicEngineHairlineCard] showing `42 / 60 min` continuous Zone 2 progress.
  *
  * @param progress Current [BaseBuilderProgress] snapshot.
  */
 @Composable
-private fun BaseBuilderHeaderRow(progress: BaseBuilderProgress) {
+private fun BaseBuilderProgressBody(progress: BaseBuilderProgress) {
     val semantic = FitThemeTokens.semanticColors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-    ) {
-        Text(
-            text = "60-Min Continuous Zone 2",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.weight(TITLE_FILL_WEIGHT),
-        )
-        if (progress.isMilestoneUnlocked) {
-            StatusPill(
-                label = "Unlocked",
-                containerColor = semantic.zoneContainer,
-                contentColor = semantic.onZoneContainer,
-            )
-        } else if (progress.isDeloadWeek) {
-            StatusPill(
-                label = "Deload Week",
-                containerColor = semantic.cautionContainer,
-                contentColor = semantic.onCautionContainer,
-            )
-        }
-    }
-}
-
-/**
- * Footer lines inside [BaseBuilderMilestoneCard] showing next long-run suggestion and weekly Z2 volume.
- *
- * @param progress Current [BaseBuilderProgress] snapshot.
- */
-@Composable
-private fun BaseBuilderGuidanceFooter(progress: BaseBuilderProgress) {
     Column(verticalArrangement = Arrangement.spacedBy(CompactSpacing)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+        ) {
+            Text(
+                text = "60-Min Continuous Zone 2",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = SINGLE_LINE_LIMIT,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(TITLE_FILL_WEIGHT),
+            )
+            when {
+                progress.isMilestoneUnlocked -> StatusPill(
+                    label = "Unlocked",
+                    containerColor = semantic.zoneContainer,
+                    contentColor = semantic.onZoneContainer,
+                )
+                progress.isDeloadWeek -> StatusPill(
+                    label = "Deload Week",
+                    containerColor = semantic.cautionContainer,
+                    contentColor = semantic.onCautionContainer,
+                )
+                else -> StatusPill(
+                    label = "Next ${progress.suggestedNextLongRunMinutes}m",
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Text(
-            text = "Suggested next long run: ${progress.suggestedNextLongRunMinutes} min",
-            style = MaterialTheme.typography.bodyMedium,
+            text = "${progress.longestZone2Minutes} / ${progress.milestoneTargetMinutes} min",
+            style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = TABULAR_FIGURES),
             color = MaterialTheme.colorScheme.onSurface,
+        )
+        LinearProgressIndicator(
+            progress = { computeMilestoneProgress(progress) },
+            color = semantic.zoneAccent,
+            trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = SUBTLE_DIVIDER_ALPHA),
+            strokeCap = StrokeCap.Round,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(MiniZoneBarHeight),
         )
         if (progress.isDeloadWeek) {
             Text(
-                text = "Deload week active: -20% long-run volume to shed cumulative fatigue.",
+                text = "Deload week: -20% long-run volume to shed fatigue.",
                 style = MaterialTheme.typography.bodySmall,
-                color = FitThemeTokens.semanticColors.cautionAccent,
+                color = semantic.cautionAccent,
             )
         }
+    }
+}
+
+/**
+ * Stage B body inside [AerobicEngineHairlineCard] displaying weekly NRC 80/20 intensity balance.
+ *
+ * @param summary Weekly [PolarizationSummary] snapshot.
+ */
+@Composable
+private fun NrcPolarizationProgressBody(summary: PolarizationSummary) {
+    val semantic = FitThemeTokens.semanticColors
+    val totalMinutes = summary.easyMinutes + summary.hardMinutes
+    val (pillLabel, pillBg, pillFg) = when {
+        totalMinutes <= 0 -> Triple(
+            "NRC 80/20",
+            MaterialTheme.colorScheme.surfaceContainerLow,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        summary.isOnTarget8020 -> Triple("On 80/20", semantic.zoneContainer, semantic.onZoneContainer)
+        else -> Triple("Easy Next", semantic.cautionContainer, semantic.onCautionContainer)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(CompactSpacing)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+        ) {
+            Text(
+                text = "NRC Plan 80/20 Balance",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = SINGLE_LINE_LIMIT,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(TITLE_FILL_WEIGHT),
+            )
+            StatusPill(label = pillLabel, containerColor = pillBg, contentColor = pillFg)
+        }
         Text(
-            text = "This week: ${progress.currentWeekZone2Minutes} Zone 2 min",
+            text = "${summary.easyPercent}% Easy / ${summary.hardPercent}% Hard",
+            style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = TABULAR_FIGURES),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        LinearProgressIndicator(
+            progress = { (summary.easyPercent / PERCENT_DIVISOR).coerceIn(MIN_PROGRESS, MAX_PROGRESS) },
+            color = semantic.zoneAccent,
+            trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = SUBTLE_DIVIDER_ALPHA),
+            strokeCap = StrokeCap.Round,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(MiniZoneBarHeight),
+        )
+        Text(
+            text = "${summary.easyMinutes} min Easy • ${summary.hardMinutes} min Hard this week",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/**
+ * Three-column KPI strip inside [AerobicEngineHairlineCard] displaying `Z2 Pace`, `Drift`, and `Week Z2`.
+ *
+ * @param zone2PaceLabel Formatted latest-run Zone 2 pace (`"6:43 /km"` or `"-- /km"`).
+ * @param driftLabel Formatted latest-run `Pa:HR` drift (`"3.6%"` or `"--"`).
+ * @param driftColor Semantic tint for [driftLabel].
+ * @param weeklyZone2Minutes Total Zone 2 running minutes accumulated this week.
+ */
+@Composable
+private fun AerobicThreeStatStrip(
+    zone2PaceLabel: String,
+    driftLabel: String,
+    driftColor: Color,
+    weeklyZone2Minutes: Int,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AerobicStatCell(
+            label = "Z2 Pace",
+            value = zone2PaceLabel,
+            valueColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
+        )
+        VerticalDivider(
+            thickness = HairlineBorderWidth,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = SUBTLE_DIVIDER_ALPHA),
+            modifier = Modifier.fillMaxHeight(),
+        )
+        AerobicStatCell(
+            label = "Drift",
+            value = driftLabel,
+            valueColor = driftColor,
+            modifier = Modifier
+                .weight(EQUAL_COLUMN_WEIGHT)
+                .padding(horizontal = InlineSpacing),
+        )
+        VerticalDivider(
+            thickness = HairlineBorderWidth,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = SUBTLE_DIVIDER_ALPHA),
+            modifier = Modifier.fillMaxHeight(),
+        )
+        AerobicStatCell(
+            label = "Week Z2",
+            value = "${weeklyZone2Minutes}m",
+            valueColor = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .weight(EQUAL_COLUMN_WEIGHT)
+                .padding(start = InlineSpacing),
+        )
+    }
+}
+
+/**
+ * Individual KPI column inside [AerobicThreeStatStrip].
+ *
+ * @param label Short metric caption (`"Z2 Pace"`, `"Drift"`, `"Week Z2"`).
+ * @param value Formatted tabular metric string.
+ * @param valueColor Ink color for [value].
+ * @param modifier [Modifier] controlling equal horizontal column weight and padding.
+ */
+@Composable
+private fun AerobicStatCell(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = SINGLE_LINE_LIMIT,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = TABULAR_FIGURES),
+            color = valueColor,
+            maxLines = SINGLE_LINE_LIMIT,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Resolves the semantic ink color for the `Drift` KPI in [AerobicThreeStatStrip].
+ *
+ * @param cardiacDrift Latest run's [CardiacDriftResult], or `null` when unavailable.
+ * @param semantic Active theme [FitThemeTokens.semanticColors].
+ */
+@Composable
+private fun resolveDriftStatColor(
+    cardiacDrift: CardiacDriftResult?,
+    semantic: com.ravi.fit.ui.theme.FitSemanticColors,
+): Color = when {
+    cardiacDrift == null -> MaterialTheme.colorScheme.onSurface
+    cardiacDrift.isAerobicallyStable -> semantic.zoneAccent
+    else -> semantic.alertAccent
 }
 
 /**
@@ -604,167 +858,6 @@ private fun computeMilestoneProgress(progress: BaseBuilderProgress): Float {
 }
 
 /**
- * Stage B hero card displaying weekly NRC 80/20 easy-vs-hard intensity distribution.
- *
- * @param summary Current [PolarizationSummary] snapshot for the ISO week.
- */
-@Composable
-private fun NrcPolarizationCard(summary: PolarizationSummary) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-    ) {
-        Column(
-            modifier = Modifier.padding(CardPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
-        ) {
-            Text(text = "NRC Plan 80/20 Balance", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-            Text(
-                text = "${summary.easyPercent}% Easy / ${summary.hardPercent}% Hard",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            LinearProgressIndicator(
-                progress = { (summary.easyPercent / PERCENT_DIVISOR).coerceIn(MIN_PROGRESS, MAX_PROGRESS) },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            NrcPolarizationFooter(summary = summary)
-        }
-    }
-}
-
-/**
- * Weekly easy/hard minute totals and status caption inside [NrcPolarizationCard].
- *
- * @param summary Weekly [PolarizationSummary] snapshot.
- */
-@Composable
-private fun NrcPolarizationFooter(summary: PolarizationSummary) {
-    Column(verticalArrangement = Arrangement.spacedBy(CompactSpacing)) {
-        Text(
-            text = "${summary.easyMinutes} min Easy • ${summary.hardMinutes} min Hard this week",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-            text = formatPolarizationStatus(summary),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-/**
- * Formats the coaching status caption for [NrcPolarizationCard] based on [summary].
- *
- * @param summary Weekly [PolarizationSummary] snapshot.
- * @return Human-readable 80/20 intensity status string.
- */
-private fun formatPolarizationStatus(summary: PolarizationSummary): String {
-    val totalMinutes = summary.easyMinutes + summary.hardMinutes
-    if (totalMinutes <= 0) {
-        return "Sync a run this week to track your 80/20 easy-to-speed balance."
-    }
-    if (summary.isOnTarget8020) {
-        return "On 80/20 target: aerobic easy volume is protecting recovery."
-    }
-    return "Hard share elevated: make your next session Easy Z2 or Recovery."
-}
-
-/**
- * Side-by-side equal-weight and equal-height summary tiles for Zone 2 Pace (Efficiency) and Cardiac Drift.
- *
- * @param runsUiState Current [RunsUiState] providing formatted latest-run aerobic labels.
- */
-@Composable
-private fun AerobicMetricsSummaryRow(runsUiState: RunsUiState) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Max),
-        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-    ) {
-        AerobicMetricTile(
-            title = "Z2 Pace",
-            primaryValue = runsUiState.latestZone2PaceLabel,
-            subtitle = "EF ${runsUiState.latestEfficiencyFactorLabel}",
-            modifier = Modifier
-                .weight(HALF_ROW_WEIGHT)
-                .fillMaxHeight(),
-        )
-        AerobicMetricTile(
-            title = "Cardiac Drift",
-            primaryValue = runsUiState.latestDriftLabel,
-            subtitle = formatDriftStabilitySubtitle(runsUiState.latestRun?.cardiacDrift),
-            modifier = Modifier
-                .weight(HALF_ROW_WEIGHT)
-                .fillMaxHeight(),
-        )
-    }
-}
-
-/**
- * Compact metric summary card displaying a physiological KPI label, headline value, and subtitle.
- *
- * @param title Short metric category heading.
- * @param primaryValue Prominent formatted metric value.
- * @param subtitle Supporting context or stability threshold note.
- * @param modifier [Modifier] controlling row weight and layout sizing.
- */
-@Composable
-private fun AerobicMetricTile(
-    title: String,
-    primaryValue: String,
-    subtitle: String,
-    modifier: Modifier = Modifier,
-) {
-    Card(
-        modifier = modifier,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
-        Column(
-            modifier = Modifier.padding(CardPadding),
-            verticalArrangement = Arrangement.spacedBy(CompactSpacing),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = SINGLE_LINE_LIMIT,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = primaryValue,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-/**
- * Formats the stability subtitle under the Cardiac Drift metric tile.
- *
- * @param cardiacDrift Latest run's [CardiacDriftResult], or `null` when unavailable.
- * @return Concise aerobic decoupling interpretation string.
- */
-private fun formatDriftStabilitySubtitle(cardiacDrift: CardiacDriftResult?): String {
-    if (cardiacDrift == null) {
-        return "Needs >= 20m steady HR"
-    }
-    return if (cardiacDrift.isAerobicallyStable) {
-        "Stable (< 5% Pa:HR)"
-    } else {
-        "Elevated (>= 5% Pa:HR)"
-    }
-}
-
-/**
  * Conditional Health Connect permission prompt card shown only when Fitbit sync permissions are missing.
  *
  * @param healthPermissions Current [HealthPermissionState] snapshot.
@@ -775,12 +868,7 @@ private fun FitbitSyncStatusCard(
     healthPermissions: HealthPermissionState,
     onHealthConnectAction: () -> Unit,
 ) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("runs_hc_sync_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
+    HairlineRunsCard(modifier = Modifier.testTag("runs_hc_sync_card")) {
         Column(
             modifier = Modifier.padding(CardPadding),
             verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
@@ -836,211 +924,6 @@ private fun formatFitbitSyncDetail(healthPermissions: HealthPermissionState): St
 }
 
 /**
- * Resolves the [PreRunBriefing] shown at the top of [RunsScreen], falling back to a deterministic
- * auto-cue from [latestRun] and [settings] when no persisted Coach briefing was supplied.
- *
- * @param providedBriefing Optional reconciled [PreRunBriefing] from ViewModels.
- * @param latestRun Most recent synced [AnalyzedRun], or `null` if none.
- * @param settings Current [UserSettings] supplying Zone 2 BPM bounds.
- */
-private fun resolveRunsTopBriefing(
-    providedBriefing: PreRunBriefing?,
-    latestRun: AnalyzedRun?,
-    settings: UserSettings,
-): PreRunBriefing {
-    if (providedBriefing != null) return providedBriefing
-    val autoCue = latestRun?.let { run ->
-        NextRunFocusEngine.buildAutoCue(
-            runs = listOf(run),
-            zone2FloorBpm = settings.zone2FloorBpm,
-            zone2CeilingBpm = settings.zone2CeilingBpm,
-            runningStage = settings.runningStage,
-        )
-    }
-    return NextRunFocusEngine.resolvePreRunBriefing(
-        autoCue = autoCue,
-        coachCue = null,
-        latestQualifyingRun = latestRun,
-        fatigueWarning = null,
-        bodyNote = null,
-        zone2FloorBpm = settings.zone2FloorBpm,
-        zone2CeilingBpm = settings.zone2CeilingBpm,
-    )
-}
-
-/**
- * Top-of-tab Run Focus, Last-Run Recap, and 1-tap Nike Run Club launch card surfacing the athlete's
- * previous run summary and actionable Coach/auto instructions immediately upon opening the Runs tab.
- *
- * @param latestRun Most recent synced [AnalyzedRun], or `null` if no run has synced yet.
- * @param briefing Reconciled [PreRunBriefing] supplying HR cap, pace chip, and Coach summary line.
- * @param zone2CeilingBpm Configured Zone 2 ceiling BPM for semantic caution coloring.
- * @param onLaunchNrc Callback invoked when `"Open NRC"` is pressed.
- */
-@Composable
-private fun RunsTopNextFocusCard(
-    latestRun: AnalyzedRun?,
-    briefing: PreRunBriefing,
-    zone2CeilingBpm: Int,
-    onLaunchNrc: () -> Unit,
-) {
-    val semantic = FitThemeTokens.semanticColors
-    val badgeBg = if (briefing.isCoachUpgraded) semantic.coachContainer else semantic.zoneContainer
-    val badgeFg = if (briefing.isCoachUpgraded) semantic.onCoachContainer else semantic.onZoneContainer
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("runs_top_next_focus_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = CardPadding, vertical = CompactLaunchVerticalPadding),
-            verticalArrangement = Arrangement.spacedBy(CompactSpacing),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-            ) {
-                Text(
-                    text = "Next Run Focus",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(TITLE_FILL_WEIGHT),
-                )
-                Surface(
-                    shape = RoundedCornerShape(PillCornerRadius),
-                    color = badgeBg,
-                    contentColor = badgeFg,
-                ) {
-                    Text(
-                        text = briefing.sourceBadge,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(
-                            horizontal = PillHorizontalPadding,
-                            vertical = CapPillVerticalPadding,
-                        ),
-                    )
-                }
-            }
-            Text(
-                text = formatRunsLastRecap(latestRun),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("runs_top_last_recap_line"),
-            )
-            if (briefing.summaryLine.isNotBlank()) {
-                Text(
-                    text = briefing.summaryLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("runs_top_focus_instruction"),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-            ) {
-                RunsPreRunBriefingStrip(
-                    preRunBriefing = briefing,
-                    zone2CeilingBpm = zone2CeilingBpm,
-                    stripTestTag = "runs_pre_run_briefing_strip",
-                    modifier = Modifier.weight(TITLE_FILL_WEIGHT),
-                )
-                Button(
-                    onClick = onLaunchNrc,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = TouchTargetMinHeight)
-                        .testTag("runs_open_nrc_button"),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_open_external_24),
-                        contentDescription = null,
-                    )
-                    Spacer(modifier = Modifier.width(CompactSpacing))
-                    Text(text = "Open NRC")
-                }
-            }
-        }
-    }
-}
-
-/**
- * Formats a concise 1-line summary of [latestRun] for [RunsTopNextFocusCard].
- *
- * @param latestRun Most recent synced [AnalyzedRun], or `null` when no runs exist yet.
- */
-private fun formatRunsLastRecap(latestRun: AnalyzedRun?): String {
-    val run = latestRun ?: return "No prior run synced yet — sync a Fitbit run for tailored pace & HR cues."
-    val distanceText = RunFormatters.formatDistanceKm(run.distanceMeters)
-    val durationText = RunFormatters.formatDuration(run.durationSeconds)
-    val bpmText = run.avgHeartRateBpm?.let { "$it BPM" } ?: "-- BPM"
-    return "Last run: $distanceText · $durationText · $bpmText · ${run.zoneBreakdown.inZone2Percent}% Z2"
-}
-
-/**
- * Wrap-friendly pre-run briefing strip pairing a semantically colored HR cap pill with the
- * opening Km 1–2 pace guidance inside [RunsTopNextFocusCard].
- *
- * @param preRunBriefing Reconciled [PreRunBriefing] supplying cap BPM and opening pace chip.
- * @param zone2CeilingBpm Configured Zone 2 ceiling BPM for semantic caution coloring.
- * @param stripTestTag Deterministic Compose test tag applied to the strip container.
- * @param modifier Layout [Modifier] applied to the wrapping strip container.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun RunsPreRunBriefingStrip(
-    preRunBriefing: PreRunBriefing,
-    zone2CeilingBpm: Int,
-    stripTestTag: String = "runs_pre_run_briefing_strip",
-    modifier: Modifier = Modifier,
-) {
-    val semantic = FitThemeTokens.semanticColors
-    val (capContainer, capContent) = when {
-        preRunBriefing.isPeakSoreness -> semantic.alertContainer to semantic.onAlertContainer
-        preRunBriefing.wholeRunCapBpm < zone2CeilingBpm -> semantic.cautionContainer to semantic.onCautionContainer
-        else -> semantic.zoneContainer to semantic.onZoneContainer
-    }
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(CompactSpacing),
-        verticalArrangement = Arrangement.spacedBy(CompactSpacing),
-        modifier = modifier.testTag(stripTestTag),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(PillCornerRadius),
-            color = capContainer,
-            contentColor = capContent,
-            modifier = Modifier.align(Alignment.CenterVertically),
-        ) {
-            Text(
-                text = "Cap ≤ ${preRunBriefing.wholeRunCapBpm} BPM",
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                modifier = Modifier.padding(
-                    horizontal = CapPillHorizontalPadding,
-                    vertical = CapPillVerticalPadding,
-                ),
-            )
-        }
-        Text(
-            text = preRunBriefing.openingPaceChip,
-            style = MaterialTheme.typography.labelSmall,
-            color = semantic.coachAccent,
-            modifier = Modifier
-                .align(Alignment.CenterVertically)
-                .testTag("runs_opening_pace_chip"),
-        )
-    }
-}
-
-/**
  * Section listing synced Health Connect runs with a manual `"Sync"` trigger, error banner, and empty state.
  *
  * @param runsUiState Current [RunsUiState] containing [AnalyzedRun] items and sync state.
@@ -1078,7 +961,7 @@ private fun SyncedFitbitRunsSection(
 }
 
 /**
- * Header row for [SyncedFitbitRunsSection] pairing `"Synced Fitbit Runs"` with the `"Sync"` button.
+ * Header row for [SyncedFitbitRunsSection] pairing `"Synced Fitbit Runs"` with a compact hairline `"Sync"` button.
  *
  * @param isSyncing Whether a Health Connect run query is currently in progress.
  * @param onSyncRuns Callback invoked when `"runs_sync_button"` is pressed.
@@ -1102,7 +985,10 @@ private fun SyncedRunsHeaderRow(
             )
             OutlinedButton(
                 onClick = onSyncRuns,
-                modifier = Modifier.testTag("runs_sync_button"),
+                border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("runs_sync_button"),
             ) {
                 Text(text = "Sync")
             }
@@ -1139,14 +1025,11 @@ private fun SyncErrorNoteCard(errorMessage: String) {
 }
 
 /**
- * Placeholder card rendered when no Health Connect running sessions have been synced yet.
+ * Placeholder hairline card rendered when no Health Connect running sessions have been synced yet.
  */
 @Composable
 private fun EmptySyncedRunsCard() {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
+    HairlineRunsCard {
         Column(
             modifier = Modifier.padding(CardPadding),
             verticalArrangement = Arrangement.spacedBy(CompactSpacing),
@@ -1166,8 +1049,8 @@ private fun EmptySyncedRunsCard() {
 }
 
 /**
- * Clickable run summary card displaying title, date, tag pill, duration, distance, Avg HR, Zone 2 %,
- * drift %, and an optional compact saved AI Coach takeaway snippet.
+ * Clickable hairline run summary card displaying title, date, tag pill, duration/distance/HR,
+ * a mini horizontal Zone 2 distribution bar, aerobic metrics, and an optional Coach snippet.
  *
  * @param run Analyzed [AnalyzedRun] model to render.
  * @param coachNoteSnippet Optional saved Gemini Coach takeaway snippet for [run].
@@ -1181,10 +1064,13 @@ private fun SyncedRunSummaryCard(
 ) {
     Card(
         onClick = onClick,
+        shape = RoundedCornerShape(HairlineCardRadius),
+        border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = ZeroCardElevation),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("run_card_${run.sessionId}"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(
             modifier = Modifier.padding(CardPadding),
@@ -1193,12 +1079,16 @@ private fun SyncedRunSummaryCard(
             SyncedRunTitleRow(run = run)
             Text(
                 text = formatRunPrimaryMetricsLine(run),
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TABULAR_FIGURES),
                 color = MaterialTheme.colorScheme.onSurface,
+            )
+            MiniZoneBreakdownBar(
+                zoneBreakdown = run.zoneBreakdown,
+                modifier = Modifier.testTag("run_mini_zone_bar_${run.sessionId}"),
             )
             Text(
                 text = formatRunAerobicMetricsLine(run),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR_FIGURES),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (!coachNoteSnippet.isNullOrBlank()) {
@@ -1207,6 +1097,64 @@ private fun SyncedRunSummaryCard(
                     snippet = coachNoteSnippet,
                 )
             }
+        }
+    }
+}
+
+/**
+ * Compact `6.dp` proportional horizontal Zone 2 bar summarizing below/in-Z2/above distribution
+ * directly inside each synced run card, guarding against zero weights.
+ *
+ * @param zoneBreakdown Normalized [ZoneBreakdown] percentages to plot.
+ * @param modifier [Modifier] applied to the bar container.
+ */
+@Composable
+private fun MiniZoneBreakdownBar(
+    zoneBreakdown: ZoneBreakdown,
+    modifier: Modifier = Modifier,
+) {
+    val semantic = FitThemeTokens.semanticColors
+    val below = zoneBreakdown.belowZonePercent
+    val inZone2 = zoneBreakdown.inZone2Percent
+    val above = zoneBreakdown.aboveZonePercent
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(MiniZoneBarHeight)
+            .clip(RoundedCornerShape(MiniZoneBarCornerRadius)),
+    ) {
+        if (below <= 0 && inZone2 <= 0 && above <= 0) {
+            Box(
+                modifier = Modifier
+                    .weight(EQUAL_COLUMN_WEIGHT)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.outlineVariant),
+            )
+            return@Row
+        }
+        if (below > 0) {
+            Box(
+                modifier = Modifier
+                    .weight(below.toFloat())
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.secondary),
+            )
+        }
+        if (inZone2 > 0) {
+            Box(
+                modifier = Modifier
+                    .weight(inZone2.toFloat())
+                    .fillMaxHeight()
+                    .background(semantic.zoneAccent),
+            )
+        }
+        if (above > 0) {
+            Box(
+                modifier = Modifier
+                    .weight(above.toFloat())
+                    .fillMaxHeight()
+                    .background(semantic.alertAccent),
+            )
         }
     }
 }
@@ -1238,7 +1186,7 @@ private fun RunCoachSnippetBanner(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(
                 horizontal = PillHorizontalPadding,
-                vertical = ZonePillVerticalPadding,
+                vertical = SnippetVerticalPadding,
             ),
         )
     }
@@ -1286,6 +1234,28 @@ private fun SyncedRunTitleRow(run: AnalyzedRun) {
 }
 
 /**
+ * Reusable flat hairline card container (`1.dp` `outlineVariant` border, `0.dp` elevation).
+ *
+ * @param modifier Optional [Modifier] applied to the card.
+ * @param content Inner composable hierarchy.
+ */
+@Composable
+private fun HairlineRunsCard(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(HairlineCardRadius),
+        border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = ZeroCardElevation),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        content()
+    }
+}
+
+/**
  * Compact rounded pill used for [RunTag] labels and milestone/deload badges.
  *
  * @param label Short text rendered inside the pill.
@@ -1306,6 +1276,7 @@ private fun StatusPill(
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
+            maxLines = SINGLE_LINE_LIMIT,
             modifier = Modifier.padding(
                 horizontal = PillHorizontalPadding,
                 vertical = PillVerticalPadding,

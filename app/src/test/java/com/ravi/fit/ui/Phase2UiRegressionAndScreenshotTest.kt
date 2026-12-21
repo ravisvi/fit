@@ -167,9 +167,10 @@ class Phase2UiRegressionAndScreenshotTest {
     }
 
     /**
-     * Regression test for Issue #97: verifies `RunDetailScreen` at `1.3x` font scale wraps all
-     * quick-action chips inside the viewport without horizontal clipping and keeps Below / In Z2 /
-     * Above Zone 2 durations aligned on a shared horizontal baseline.
+     * Regression test for Issue #97 / PR #3: verifies `RunDetailScreen` at `1.3x` font scale renders
+     * the single sticky header `RunTag` chip and 3-tab segmented control (`Overview`, `Km Splits`,
+     * `AI Coach ✨`) inside the viewport without horizontal clipping or overlap, and aligns
+     * Below / In Z2 / Above Zone 2 durations on a shared horizontal baseline.
      */
     @Test
     fun runDetail_atLargeFontScale_wrapsAllQuickActionChipsWithoutClipping_andAlignsZone2Durations() {
@@ -202,14 +203,19 @@ class Phase2UiRegressionAndScreenshotTest {
         }
 
         val viewportWidthPx = requireNotNull(hostView).width.toFloat()
-        val chipTags = listOf("jump_to_coach_chip") + RunTag.entries.map { "quick_run_tag_${it.name}" }
-        chipTags.forEach { tag ->
-            val node = composeRule.onNodeWithTag(tag).performScrollTo()
+        val headerControlTags = listOf(
+            "run_detail_header_tag_chip",
+            "run_detail_tab_OVERVIEW",
+            "run_detail_tab_KM_SPLITS",
+            "run_detail_tab_AI_COACH",
+        )
+        headerControlTags.forEach { tag ->
+            val node = composeRule.onNodeWithTag(tag)
             node.assertIsDisplayed()
             val bounds = node.fetchSemanticsNode().boundsInRoot
-            assertTrue("Chip $tag left=${bounds.left} < 0", bounds.left >= ZERO_BOUNDS_PX)
+            assertTrue("Control $tag left=${bounds.left} < 0", bounds.left >= ZERO_BOUNDS_PX)
             assertTrue(
-                "Chip $tag right=${bounds.right} exceeded viewportWidth=$viewportWidthPx",
+                "Control $tag right=${bounds.right} exceeded viewportWidth=$viewportWidthPx",
                 bounds.right <= viewportWidthPx,
             )
         }
@@ -242,18 +248,18 @@ class Phase2UiRegressionAndScreenshotTest {
     }
 
     /**
-     * Asserts Stage 1 Base-Builder milestone copy and aerobic summary tiles are visible on `RunsScreen`.
+     * Asserts Stage 1 Base-Builder milestone copy and unified Aerobic Engine 3-stat strip are visible on `RunsScreen`.
      */
     private fun assertRunsBaseBuilderHeaderAndMetricsDisplayed() {
         composeRule.onNodeWithText("60-Min Continuous Zone 2").assertIsDisplayed()
-        composeRule.onNodeWithText("Suggested next long run:", substring = true).assertIsDisplayed()
         composeRule.onNodeWithText("Z2 Pace").assertIsDisplayed()
-        composeRule.onNodeWithText("Cardiac Drift").assertIsDisplayed()
+        composeRule.onNodeWithText("Drift").assertIsDisplayed()
+        composeRule.onNodeWithText("Week Z2").assertIsDisplayed()
         composeRule.onNodeWithText("3.2%").assertIsDisplayed()
     }
 
     /**
-     * Scrolls through the `RunsScreen` NRC launchpad, manual sync button, and synced run cards,
+     * Scrolls through the `RunsScreen` NRC link, manual sync button, and synced run cards,
      * verifying NRC launch invocation and capturing `"04_phase2_runs_feed_light"`.
      *
      * @param fixture Active [Phase2UiFixture] tracking NRC launch invocations.
@@ -269,24 +275,24 @@ class Phase2UiRegressionAndScreenshotTest {
     }
 
     /**
-     * Scrolls back to the `RunsScreen` header, switches to `NRC_PLAN_LOG`, and verifies `100% Easy / 0% Hard`.
+     * Opens the stage dropdown pill on `RunsScreen`, switches to `NRC_PLAN_LOG`, and verifies `100% Easy / 0% Hard`.
      */
     private fun switchToNrcStageOnRunsAndVerify100PercentEasy() {
-        composeRule.onNodeWithTag("runs_stage_nrc").performScrollTo().performClick()
-        composeRule.onNodeWithText(
-            "Fitbit Watch Sensor + NRC Audio",
-        ).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("runs_stage_dropdown_pill").performScrollTo().performClick()
+        composeRule.onNodeWithTag("runs_stage_nrc").performClick()
         composeRule.onNodeWithText("NRC Plan 80/20 Balance").assertIsDisplayed()
         composeRule.onNodeWithText("100% Easy / 0% Hard").assertIsDisplayed()
     }
 
     /**
-     * Selects `RunTag.NRC_SPEED`, enters [notes], and clicks `"save_run_notes_button"` on `RunDetailScreen`.
+     * Opens the sticky header `RunTag` chip, selects `RunTag.NRC_SPEED`, enters [notes], and clicks
+     * `"save_run_notes_button"` on `RunDetailScreen`.
      *
      * @param notes Post-run qualitative NRC Guided Run notes to enter and save.
      */
     private fun annotateRunAsNrcSpeedWithNotes(notes: String) {
-        composeRule.onNodeWithTag("run_tag_NRC_SPEED").performScrollTo().performClick()
+        composeRule.onNodeWithTag("run_detail_header_tag_chip").performClick()
+        composeRule.onNodeWithTag("run_tag_NRC_SPEED").performClick()
         composeRule.onNodeWithTag("run_notes_input").performScrollTo().performTextInput(notes)
         composeRule.onNodeWithTag("save_run_notes_button").performScrollTo().performClick()
         composeRule.onNodeWithText(notes).performScrollTo().assertIsDisplayed()

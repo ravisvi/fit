@@ -1,11 +1,10 @@
 package com.ravi.fit.ui.runs
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,18 +25,17 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,20 +44,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ravi.fit.R
@@ -75,15 +74,14 @@ import com.ravi.fit.ui.theme.FitTheme
 import com.ravi.fit.ui.theme.FitThemeTokens
 import java.util.Locale
 import kotlin.math.roundToInt
-import kotlinx.coroutines.launch
 
 /** Outer padding around the scrollable Run Detail screen. */
 private val ScreenPadding = 16.dp
 
-/** Vertical spacing between cards on the Run Detail screen. */
-private val SectionSpacing = 16.dp
+/** Vertical spacing between cards and sticky header blocks on the Run Detail screen. */
+private val SectionSpacing = 12.dp
 
-/** Internal padding inside Run Detail cards. */
+/** Internal padding inside Run Detail hairline cards. */
 private val CardPadding = 16.dp
 
 /** Vertical spacing between elements inside a card. */
@@ -102,25 +100,43 @@ private val SplitColumnSpacing = 4.dp
 private val SplitRowVerticalPadding = 4.dp
 
 /** Height of stacked horizontal Zone 2 and Run-vs-Walk bars. */
-private val ZoneBarHeight = 14.dp
+private val ZoneBarHeight = 12.dp
 
-/** Corner radius applied to stacked horizontal bars and status badges. */
-private val PillCornerRadius = 8.dp
+/** Corner radius for hairline cards on Run Detail. */
+private val HairlineCardRadius = 16.dp
 
-/** Horizontal padding inside status pills and tag buttons. */
+/** Hairline border stroke thickness (`1.dp`). */
+private val HairlineBorderWidth = 1.dp
+
+/** Zero elevation matching the flat hairline card hierarchy. */
+private val ZeroCardElevation = 0.dp
+
+/** Corner radius applied to stacked horizontal bars, segmented controls, and status badges. */
+private val PillCornerRadius = 12.dp
+
+/** Corner radius applied to individual segmented tab pills inside the 3-tab control. */
+private val SegmentTabCornerRadius = 9.dp
+
+/** Inner padding around the 3-tab segmented control track. */
+private val SegmentTrackPadding = 3.dp
+
+/** Horizontal padding inside segmented tab labels. */
+private val SegmentTabHorizontalPadding = 6.dp
+
+/** Horizontal padding inside status pills and header tag chip. */
 private val PillHorizontalPadding = 10.dp
 
-/** Vertical padding inside status pills and tag buttons. */
-private val PillVerticalPadding = 8.dp
+/** Vertical padding inside status pills and header tag chip. */
+private val PillVerticalPadding = 6.dp
 
 /** Compact vertical padding inside run-walk durability status pills. */
 private val CompactPillVerticalPadding = 4.dp
 
-/** Minimum accessible touch target height for interactive chips and buttons. */
-private val TouchTargetMinHeight = 48.dp
+/** Inline icon size inside the header tag dropdown chip. */
+private val InlineIconSize = 16.dp
 
-/** Initial scroll Y offset for the optional AI Coach card before layout completes. */
-private const val INITIAL_COACH_OFFSET_Y = 0
+/** Minimum accessible touch target height for interactive chips, tabs, and buttons (`48.dp`). */
+private val TouchTargetMinHeight = 48.dp
 
 /** Equal flex weight for columns sharing a horizontal row. */
 private const val EQUAL_COLUMN_WEIGHT = 1f
@@ -149,9 +165,6 @@ private const val MIN_PARTIAL_SPLIT_KM = 0.0
 /** Format pattern rendering trailing partial kilometer distances to two decimals (e.g., `"0.38"`). */
 private const val PARTIAL_SPLIT_KM_PATTERN = "%.2f"
 
-/** Number of columns per row in the RunTag classification grid. */
-private const val TAG_GRID_COLUMNS = 2
-
 /** Minimum visible text lines for the post-run notes field. */
 private const val NOTES_MIN_LINES = 3
 
@@ -160,6 +173,15 @@ private const val NOTES_MAX_LINES = 5
 
 /** Initial save click counter before the athlete taps `"Save Notes"` in the active session. */
 private const val INITIAL_SAVE_CLICK_COUNT = 0
+
+/** Single-line limit for compact tab and header chip labels. */
+private const val SINGLE_LINE_LIMIT = 1
+
+/** Subtle alpha applied to hairline inner dividers. */
+private const val SUBTLE_DIVIDER_ALPHA = 0.55f
+
+/** Tabular figure font feature setting for aligned KPI numbers. */
+private const val TABULAR_FIGURES = "tnum"
 
 /** Placeholder string rendered when heart-rate, cadence, or elevation telemetry is unavailable. */
 private const val PLACEHOLDER_BPM = "--"
@@ -360,9 +382,27 @@ private const val PREVIEW_WALK_BLEND_CADENCE_SPM = 156
 private const val PREVIEW_CLOSING_CADENCE_SPM = 164
 
 /**
- * Detailed post-run scorecard displaying sensor overview metrics, Zone 2 adherence breakdown,
- * Efficiency Factor and `Pa:HR %` cardiac drift decoupling, Run-vs-Walk durability, per-kilometer
- * splits, an optional AI Coach slot, and 80/20 run tag + notes editing.
+ * Selectable sections organizing [RunDetailScreen] into a focused 3-tab segmented workspace
+ * (`Overview`, `Km Splits`, `AI Coach ✨`) instead of a 7-card vertical scroll wall.
+ *
+ * @property label Concise tab label rendered inside the segmented control.
+ */
+enum class RunDetailTab(val label: String) {
+    /** Hero scorecard, Zone 2 breakdown, Efficiency/Drift decoupling, Run-vs-Walk durability, and notes. */
+    OVERVIEW("Overview"),
+
+    /** Per-kilometer splits table with pace, Avg/Max HR, Zone 2 %, cadence, and Run %. */
+    KM_SPLITS("Km Splits"),
+
+    /** Cloud Gemini AI Performance Coach debrief, follow-up deltas, and Q&A thread. */
+    AI_COACH("AI Coach ✨"),
+}
+
+/**
+ * Detailed post-run workspace featuring a sticky header with a single tappable [RunTag] chip and
+ * a 3-tab segmented control (`Overview` · `Km Splits` · `AI Coach ✨`), a hairline `2×3` tabular
+ * hero scorecard, Zone 2 adherence, `Pa:HR %` cardiac drift, Run-vs-Walk durability, per-km splits,
+ * post-run notes, and Cloud Gemini AI Coaching.
  *
  * @param run Fully analyzed Health Connect run session to display.
  * @param settings Active [UserSettings] providing the configured Zone 2 BPM bounds.
@@ -370,7 +410,7 @@ private const val PREVIEW_CLOSING_CADENCE_SPM = 164
  * @param onSaveAnnotation Callback invoked to persist an updated [RunTag] and notes string.
  * @param modifier Optional [Modifier] applied to the root container.
  * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
- * @param coachContent Optional composable slot rendered below per-kilometer splits for AI coaching.
+ * @param coachContent Optional composable slot rendered inside the `AI Coach ✨` tab.
  */
 @Composable
 fun RunDetailScreen(
@@ -383,27 +423,27 @@ fun RunDetailScreen(
     coachContent: (@Composable () -> Unit)? = null,
 ) {
     val scrollState = rememberScrollState()
-    val coroutineScope = rememberCoroutineScope()
-    var coachSectionOffsetY by remember { mutableIntStateOf(INITIAL_COACH_OFFSET_Y) }
+    var selectedTab by rememberSaveable(run.sessionId) { mutableStateOf(RunDetailTab.OVERVIEW) }
     var selectedTag by rememberSaveable(run.sessionId, run.runTag) { mutableStateOf(run.runTag) }
     var notesDraft by rememberSaveable(run.sessionId, run.notes) { mutableStateOf(run.notes) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .imePadding(),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = ScreenPadding,
-                    top = ScreenPadding,
-                    end = ScreenPadding,
-                    bottom = SectionSpacing,
-                ),
-        ) {
-            RunDetailHeader(run = run, onBackClick = onBackClick, onOpenFeedback = onOpenFeedback)
-        }
+        RunDetailStickyTopSection(
+            run = run,
+            selectedTag = selectedTag,
+            selectedTab = selectedTab,
+            onBackClick = onBackClick,
+            onSelectTag = { tag ->
+                selectedTag = tag
+                onSaveAnnotation(tag, run.notes)
+            },
+            onSelectTab = { tab -> selectedTab = tab },
+            onOpenFeedback = onOpenFeedback,
+        )
         Column(
             modifier = Modifier
                 .weight(EQUAL_COLUMN_WEIGHT)
@@ -413,116 +453,84 @@ fun RunDetailScreen(
                 .testTag("run_detail_scroll_column"),
             verticalArrangement = Arrangement.spacedBy(SectionSpacing),
         ) {
-            RunScorecardOverviewCard(run = run)
-            RunDetailQuickActionsRow(
-                selectedTag = selectedTag,
-                showJumpToCoach = coachContent != null,
-                onSelectTag = { tag ->
-                    selectedTag = tag
-                    onSaveAnnotation(tag, run.notes)
-                },
-                onJumpToCoach = {
-                    coroutineScope.launch {
-                        scrollState.animateScrollTo(coachSectionOffsetY)
-                    }
-                },
-            )
-            Zone2BreakdownCard(run = run, settings = settings)
-            AerobicDecouplingCard(run = run)
-            if (run.runWalkDurability != null) {
-                RunWalkDurabilityCard(durability = run.runWalkDurability)
+            when (selectedTab) {
+                RunDetailTab.OVERVIEW -> RunOverviewTabContent(
+                    run = run,
+                    settings = settings,
+                    selectedTag = selectedTag,
+                    notesDraft = notesDraft,
+                    onNotesDraftChange = { updatedNotes -> notesDraft = updatedNotes },
+                    onSaveAnnotation = onSaveAnnotation,
+                )
+                RunDetailTab.KM_SPLITS -> RunSplitsTabContent(splits = run.splits)
+                RunDetailTab.AI_COACH -> RunCoachTabContent(coachContent = coachContent)
             }
-            if (run.splits.isNotEmpty()) {
-                PerKilometerSplitsCard(splits = run.splits)
-            }
-            if (coachContent != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onGloballyPositioned { coords ->
-                            coachSectionOffsetY = coords.positionInParent().y.roundToInt()
-                        },
-                ) {
-                    coachContent()
-                }
-            }
-            RunClassificationAndNotesCard(
-                run = run,
-                onSaveAnnotation = onSaveAnnotation,
-                selectedTag = selectedTag,
-                onSelectedTagChange = { updatedTag -> selectedTag = updatedTag },
-                notesDraft = notesDraft,
-                onNotesDraftChange = { updatedNotes -> notesDraft = updatedNotes },
-            )
         }
     }
 }
 
 /**
- * Wrapping quick actions strip below [RunScorecardOverviewCard] offering an optional
- * `"Ask Coach"` smooth-scroll chip and 1-tap [RunTag] classification chips.
+ * Sticky header section containing back navigation, run title, optional feedback icon, date + single
+ * tappable [RunTag] dropdown chip, and the 3-tab [RunDetailSegmentedControl].
  *
- * @param selectedTag Currently active [RunTag] shared with [RunClassificationAndNotesCard].
- * @param showJumpToCoach Whether the optional AI Coach card is present below splits.
- * @param onSelectTag Callback invoked immediately when a quick [RunTag] chip is tapped.
- * @param onJumpToCoach Callback invoked when `"Ask Coach"` is tapped to scroll to the coach card.
+ * @param run [AnalyzedRun] providing title and timestamp.
+ * @param selectedTag Currently selected [RunTag].
+ * @param selectedTab Currently active [RunDetailTab].
+ * @param onBackClick Callback invoked when `"run_detail_back_button"` is tapped.
+ * @param onSelectTag Callback invoked when a [RunTag] is chosen from the header chip menu.
+ * @param onSelectTab Callback invoked when one of the 3 segmented tabs is tapped.
+ * @param onOpenFeedback Optional callback opening the global Feedback & Bug Reporter sheet.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RunDetailQuickActionsRow(
+private fun RunDetailStickyTopSection(
+    run: AnalyzedRun,
     selectedTag: RunTag,
-    showJumpToCoach: Boolean,
+    selectedTab: RunDetailTab,
+    onBackClick: () -> Unit,
     onSelectTag: (RunTag) -> Unit,
-    onJumpToCoach: () -> Unit,
+    onSelectTab: (RunDetailTab) -> Unit,
+    onOpenFeedback: (() -> Unit)?,
 ) {
-    FlowRow(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("run_detail_quick_actions_row"),
-        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-        verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+            .padding(
+                start = ScreenPadding,
+                top = ScreenPadding,
+                end = ScreenPadding,
+                bottom = SectionSpacing,
+            ),
+        verticalArrangement = Arrangement.spacedBy(InlineSpacing),
     ) {
-        if (showJumpToCoach) {
-            AssistChip(
-                onClick = onJumpToCoach,
-                label = { Text(text = "Ask Coach") },
-                leadingIcon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_coach_sparkle_24),
-                        contentDescription = null,
-                        modifier = Modifier.size(AssistChipDefaults.IconSize),
-                    )
-                },
-                modifier = Modifier
-                    .defaultMinSize(minHeight = TouchTargetMinHeight)
-                    .testTag("jump_to_coach_chip"),
-            )
-        }
-        RunTag.entries.forEach { tag ->
-            FilterChip(
-                selected = tag == selectedTag,
-                onClick = { onSelectTag(tag) },
-                label = { Text(text = tag.displayLabel) },
-                modifier = Modifier
-                    .defaultMinSize(minHeight = TouchTargetMinHeight)
-                    .testTag("quick_run_tag_${tag.name}"),
-            )
-        }
+        RunDetailTopBarRow(
+            title = run.displayTitle,
+            onBackClick = onBackClick,
+            onOpenFeedback = onOpenFeedback,
+        )
+        RunDateAndTagRow(
+            dateLabel = RunFormatters.formatRunDateLabel(run.startTimeEpochMillis),
+            selectedTag = selectedTag,
+            onSelectTag = onSelectTag,
+        )
+        RunDetailSegmentedControl(
+            selectedTab = selectedTab,
+            onSelectTab = onSelectTab,
+        )
     }
 }
 
 /**
- * Sticky top bar pairing the back action button, run title/date, and optional feedback trigger.
+ * Top bar row pairing the back button, run title, and optional muted feedback trigger.
  *
- * @param run [AnalyzedRun] supplying the session title and start timestamp.
- * @param onBackClick Callback invoked when `"run_detail_back_button"` is tapped.
- * @param onOpenFeedback Optional callback opening the global in-app Feedback & Bug Reporter sheet.
+ * @param title Run session title.
+ * @param onBackClick Callback invoked when back is pressed.
+ * @param onOpenFeedback Optional callback opening the global feedback reporter sheet.
  */
 @Composable
-private fun RunDetailHeader(
-    run: AnalyzedRun,
+private fun RunDetailTopBarRow(
+    title: String,
     onBackClick: () -> Unit,
-    onOpenFeedback: (() -> Unit)? = null,
+    onOpenFeedback: (() -> Unit)?,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -531,33 +539,26 @@ private fun RunDetailHeader(
     ) {
         IconButton(
             onClick = onBackClick,
-            modifier = Modifier.testTag("run_detail_back_button"),
+            modifier = Modifier
+                .defaultMinSize(minWidth = TouchTargetMinHeight, minHeight = TouchTargetMinHeight)
+                .testTag("run_detail_back_button"),
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Back to Runs",
             )
         }
-        Column(
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
-            verticalArrangement = Arrangement.spacedBy(CompactSpacing),
-        ) {
-            Text(
-                text = run.displayTitle,
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Text(
-                text = RunFormatters.formatRunDateLabel(run.startTimeEpochMillis),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        )
         if (onOpenFeedback != null) {
             IconButton(
                 onClick = onOpenFeedback,
                 modifier = Modifier
-                    .defaultMinSize(TouchTargetMinHeight, TouchTargetMinHeight)
+                    .defaultMinSize(minWidth = TouchTargetMinHeight, minHeight = TouchTargetMinHeight)
                     .testTag("global_feedback_trigger"),
             ) {
                 Icon(
@@ -571,8 +572,288 @@ private fun RunDetailHeader(
 }
 
 /**
- * Overview scorecard summarizing total duration, distance, average pace, average/max BPM, and
- * optional average cadence and elevation gain when recorded.
+ * Sticky sub-row pairing the run date label on the left with a single tappable [RunTag] dropdown
+ * chip (`"run_detail_header_tag_chip"`) on the right.
+ *
+ * @param dateLabel Formatted session date string.
+ * @param selectedTag Currently active [RunTag].
+ * @param onSelectTag Callback invoked when the user chooses a tag from the dropdown menu.
+ */
+@Composable
+private fun RunDateAndTagRow(
+    dateLabel: String,
+    selectedTag: RunTag,
+    onSelectTag: (RunTag) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
+    ) {
+        Text(
+            text = dateLabel,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
+        )
+        RunTagHeaderChip(
+            selectedTag = selectedTag,
+            onSelectTag = onSelectTag,
+        )
+    }
+}
+
+/**
+ * Single tappable semantic [RunTag] pill opening a dropdown menu of all [RunTag.entries], replacing
+ * the duplicate tag chip strips previously rendered below the scorecard and inside notes.
+ *
+ * @param selectedTag Currently selected [RunTag].
+ * @param onSelectTag Callback invoked when a [RunTag] menu item is selected.
+ */
+@Composable
+private fun RunTagHeaderChip(
+    selectedTag: RunTag,
+    onSelectTag: (RunTag) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val semantic = FitThemeTokens.semanticColors
+    val (containerColor, contentColor) = when (selectedTag) {
+        RunTag.EASY_Z2, RunTag.NRC_LONG -> semantic.zoneContainer to semantic.onZoneContainer
+        RunTag.RECOVERY -> semantic.coachContainer to semantic.onCoachContainer
+        RunTag.NRC_SPEED -> semantic.cautionContainer to semantic.onCautionContainer
+    }
+    Box {
+        Surface(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(PillCornerRadius),
+            color = containerColor,
+            contentColor = contentColor,
+            border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("run_detail_header_tag_chip"),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(CompactSpacing),
+                modifier = Modifier.padding(horizontal = PillHorizontalPadding, vertical = PillVerticalPadding),
+            ) {
+                Text(
+                    text = selectedTag.displayLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = SINGLE_LINE_LIMIT,
+                )
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Change run tag",
+                    modifier = Modifier.size(InlineIconSize),
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            RunTag.entries.forEach { tag ->
+                val isSelected = tag == selectedTag
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = tag.displayLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(InlineIconSize),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelectTag(tag)
+                    },
+                    modifier = Modifier.testTag("run_tag_${tag.name}"),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Hairline 3-tab segmented control switching between `Overview`, `Km Splits`, and `AI Coach ✨`.
+ *
+ * @param selectedTab Currently active [RunDetailTab].
+ * @param onSelectTab Callback invoked when any tab is clicked.
+ */
+@Composable
+private fun RunDetailSegmentedControl(
+    selectedTab: RunDetailTab,
+    onSelectTab: (RunDetailTab) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(PillCornerRadius),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("run_detail_segmented_tabs"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(SegmentTrackPadding),
+            horizontalArrangement = Arrangement.spacedBy(CompactSpacing),
+        ) {
+            RunDetailTab.entries.forEach { tab ->
+                val isSelected = tab == selectedTab
+                val containerColor = if (isSelected) {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                } else {
+                    Color.Transparent
+                }
+                val contentColor = if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Surface(
+                    onClick = { onSelectTab(tab) },
+                    shape = RoundedCornerShape(SegmentTabCornerRadius),
+                    color = containerColor,
+                    contentColor = contentColor,
+                    modifier = Modifier
+                        .weight(EQUAL_COLUMN_WEIGHT)
+                        .defaultMinSize(minHeight = TouchTargetMinHeight)
+                        .semantics { selected = isSelected }
+                        .testTag("run_detail_tab_${tab.name}"),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = SegmentTabHorizontalPadding),
+                    ) {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = SINGLE_LINE_LIMIT,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * `Overview` tab body rendering the hairline `2×3` hero scorecard, Zone 2 breakdown, aerobic
+ * decoupling, optional run-vs-walk durability, and post-run notes card.
+ *
+ * @param run Active [AnalyzedRun] telemetry.
+ * @param settings Active [UserSettings] supplying Zone 2 floor/ceiling BPM.
+ * @param selectedTag Currently active [RunTag] persisted alongside notes.
+ * @param notesDraft Active draft text inside the notes input.
+ * @param onNotesDraftChange Callback updating [notesDraft].
+ * @param onSaveAnnotation Callback saving updated `[RunTag]` + notes.
+ */
+@Composable
+private fun RunOverviewTabContent(
+    run: AnalyzedRun,
+    settings: UserSettings,
+    selectedTag: RunTag,
+    notesDraft: String,
+    onNotesDraftChange: (String) -> Unit,
+    onSaveAnnotation: (RunTag, String) -> Unit,
+) {
+    RunScorecardOverviewCard(run = run)
+    Zone2BreakdownCard(run = run, settings = settings)
+    AerobicDecouplingCard(run = run)
+    if (run.runWalkDurability != null) {
+        RunWalkDurabilityCard(durability = run.runWalkDurability)
+    }
+    RunClassificationAndNotesCard(
+        run = run,
+        onSaveAnnotation = onSaveAnnotation,
+        selectedTag = selectedTag,
+        notesDraft = notesDraft,
+        onNotesDraftChange = onNotesDraftChange,
+    )
+}
+
+/**
+ * `Km Splits` tab body rendering [PerKilometerSplitsCard] or a calm hairline empty-state card.
+ *
+ * @param splits Chronological [KilometerSplit] rows recorded for the run.
+ */
+@Composable
+private fun RunSplitsTabContent(splits: List<KilometerSplit>) {
+    if (splits.isNotEmpty()) {
+        PerKilometerSplitsCard(splits = splits)
+    } else {
+        HairlineRunDetailCard(modifier = Modifier.testTag("run_splits_empty_card")) {
+            Column(
+                modifier = Modifier.padding(CardPadding),
+                verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+            ) {
+                Text(
+                    text = "No Per-Kilometer Splits",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "This session did not include enough GPS distance or lap data to build kilometer splits.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * `AI Coach ✨` tab body hosting [coachContent] or a calm hairline placeholder when omitted.
+ *
+ * @param coachContent Optional AI Coach composable slot passed by navigation shell.
+ */
+@Composable
+private fun RunCoachTabContent(coachContent: (@Composable () -> Unit)?) {
+    if (coachContent != null) {
+        coachContent()
+    } else {
+        HairlineRunDetailCard(modifier = Modifier.testTag("run_coach_unavailable_card")) {
+            Column(
+                modifier = Modifier.padding(CardPadding),
+                verticalArrangement = Arrangement.spacedBy(CompactSpacing),
+            ) {
+                Text(
+                    text = "Gemini AI Performance Coach",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Open this run from the live app to analyze splits, drift, and next-run targets with Gemini.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Hairline `2×3` tabular hero scorecard summarizing Duration, Distance, Avg Pace, Avg/Max HR,
+ * Avg Cadence, and Elevation Gain in a uniform two-row, three-column grid.
  *
  * @param run [AnalyzedRun] providing core workout telemetry.
  * @param modifier Optional [Modifier] applied to the card container.
@@ -583,34 +864,29 @@ fun RunScorecardOverviewCard(
     modifier: Modifier = Modifier,
 ) {
     val hrLabel = "${run.avgHeartRateBpm ?: PLACEHOLDER_BPM} / ${run.maxHeartRateBpm ?: PLACEHOLDER_BPM} BPM"
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-    ) {
+    HairlineRunDetailCard(modifier = modifier.testTag("run_hero_scorecard_card")) {
         Column(
             modifier = Modifier.padding(CardPadding),
             verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
         ) {
-            ScorecardMetricRow(
-                leftLabel = "Duration",
-                leftValue = RunFormatters.formatDuration(run.durationSeconds),
-                rightLabel = "Distance",
-                rightValue = RunFormatters.formatDistanceKm(run.distanceMeters),
+            ScorecardThreeColumnRow(
+                cells = listOf(
+                    "Duration" to RunFormatters.formatDuration(run.durationSeconds),
+                    "Distance" to RunFormatters.formatDistanceKm(run.distanceMeters),
+                    "Avg Pace" to RunFormatters.formatPaceMinPerKm(run.avgPaceSecondsPerKm),
+                ),
             )
-            ScorecardMetricRow(
-                leftLabel = "Avg Pace",
-                leftValue = RunFormatters.formatPaceMinPerKm(run.avgPaceSecondsPerKm),
-                rightLabel = "Avg / Max HR",
-                rightValue = hrLabel,
+            HorizontalDivider(
+                thickness = HairlineBorderWidth,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = SUBTLE_DIVIDER_ALPHA),
             )
-            if (run.avgCadenceSpm != null || run.elevationGainMeters != null) {
-                ScorecardMetricRow(
-                    leftLabel = "Avg Cadence",
-                    leftValue = formatOverviewCadence(run.avgCadenceSpm),
-                    rightLabel = "Elevation Gain",
-                    rightValue = formatOverviewElevationGain(run.elevationGainMeters),
-                )
-            }
+            ScorecardThreeColumnRow(
+                cells = listOf(
+                    "Avg / Max HR" to hrLabel,
+                    "Avg Cadence" to formatOverviewCadence(run.avgCadenceSpm),
+                    "Elevation" to formatOverviewElevationGain(run.elevationGainMeters),
+                ),
+            )
         }
     }
 }
@@ -636,39 +912,28 @@ private fun formatOverviewElevationGain(elevationGainMeters: Double?): String {
 }
 
 /**
- * Two-column metric pair row inside [RunScorecardOverviewCard].
+ * Three-column row inside the `2×3` [RunScorecardOverviewCard] grid.
  *
- * @param leftLabel Caption for the left-hand metric.
- * @param leftValue Formatted primary value for the left-hand metric.
- * @param rightLabel Caption for the right-hand metric.
- * @param rightValue Formatted primary value for the right-hand metric.
+ * @param cells Ordered list of `(label, value)` metric pairs across the row.
  */
 @Composable
-private fun ScorecardMetricRow(
-    leftLabel: String,
-    leftValue: String,
-    rightLabel: String,
-    rightValue: String,
-) {
+private fun ScorecardThreeColumnRow(cells: List<Pair<String, String>>) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
     ) {
-        ScorecardMetricCell(
-            label = leftLabel,
-            value = leftValue,
-            modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
-        )
-        ScorecardMetricCell(
-            label = rightLabel,
-            value = rightValue,
-            modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
-        )
+        cells.forEach { (label, value) ->
+            ScorecardMetricCell(
+                label = label,
+                value = value,
+                modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
+            )
+        }
     }
 }
 
 /**
- * Individual label-and-value cell inside [RunScorecardOverviewCard].
+ * Individual tabular label-and-value cell inside [RunScorecardOverviewCard].
  *
  * @param label Metric caption string.
  * @param value Formatted metric value string.
@@ -686,20 +951,22 @@ private fun ScorecardMetricCell(
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = SINGLE_LINE_LIMIT,
+            overflow = TextOverflow.Ellipsis,
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = TABULAR_FIGURES),
+            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }
 
 /**
- * Card visualizing time spent below, inside, and above the athlete's Zone 2 BPM window, along
- * with the longest unbroken Zone 2 streak.
+ * Hairline card visualizing time spent below, inside, and above the athlete's Zone 2 BPM window,
+ * along with the longest unbroken Zone 2 streak.
  *
  * @param run [AnalyzedRun] containing [ZoneBreakdown] and continuous Zone 2 streak metrics.
  * @param settings [UserSettings] providing the active Zone 2 floor and ceiling BPM bounds.
@@ -711,10 +978,7 @@ fun Zone2BreakdownCard(
     settings: UserSettings,
     modifier: Modifier = Modifier,
 ) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
+    HairlineRunDetailCard(modifier = modifier) {
         Column(
             modifier = Modifier.padding(CardPadding),
             verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
@@ -725,7 +989,10 @@ fun Zone2BreakdownCard(
             )
             ZoneStackedBar(zoneBreakdown = run.zoneBreakdown)
             ZoneMetricsColumns(zoneBreakdown = run.zoneBreakdown)
-            HorizontalDivider()
+            HorizontalDivider(
+                thickness = HairlineBorderWidth,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = SUBTLE_DIVIDER_ALPHA),
+            )
             LongestZone2StreakRow(longestContinuousZone2Seconds = run.longestContinuousZone2Seconds)
         }
     }
@@ -811,7 +1078,7 @@ private fun ZoneMetricsColumns(zoneBreakdown: ZoneBreakdown) {
                 Triple(RunFormatters.formatDuration(zoneBreakdown.inZone2Seconds), Color.Unspecified, "zone_breakdown_in_z2_duration"),
                 Triple(RunFormatters.formatDuration(zoneBreakdown.aboveZoneSeconds), Color.Unspecified, "zone_breakdown_above_duration"),
             ),
-            textStyle = MaterialTheme.typography.titleMedium,
+            textStyle = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = TABULAR_FIGURES),
         )
         ZoneMetricsAlignedRow(
             cells = listOf(
@@ -880,14 +1147,14 @@ private fun LongestZone2StreakRow(longestContinuousZone2Seconds: Long) {
         )
         Text(
             text = RunFormatters.formatDuration(longestContinuousZone2Seconds),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = TABULAR_FIGURES),
             color = zoneAccent,
         )
     }
 }
 
 /**
- * Card presenting Aerobic Efficiency Factor (`Speed ÷ HR`) and post-warmup first-half vs.
+ * Hairline card presenting Aerobic Efficiency Factor (`Speed ÷ HR`) and post-warmup first-half vs.
  * second-half `Pa:HR %` cardiac drift decoupling.
  *
  * @param run [AnalyzedRun] containing [AnalyzedRun.efficiencyFactor] and [AnalyzedRun.cardiacDrift].
@@ -899,10 +1166,7 @@ fun AerobicDecouplingCard(
     modifier: Modifier = Modifier,
 ) {
     val drift = run.cardiacDrift
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
+    HairlineRunDetailCard(modifier = modifier) {
         Column(
             modifier = Modifier.padding(CardPadding),
             verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
@@ -910,7 +1174,7 @@ fun AerobicDecouplingCard(
             Text(text = "Aerobic Efficiency & Decoupling", style = MaterialTheme.typography.titleLarge)
             Text(
                 text = "Efficiency Factor: ${RunFormatters.formatEfficiencyFactor(run.efficiencyFactor)}",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = TABULAR_FIGURES),
                 color = MaterialTheme.colorScheme.primary,
             )
             if (drift != null) {
@@ -949,10 +1213,13 @@ private fun CardiacDriftDetailsSection(drift: CardiacDriftResult) {
                 modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
             )
         }
-        HorizontalDivider()
+        HorizontalDivider(
+            thickness = HairlineBorderWidth,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = SUBTLE_DIVIDER_ALPHA),
+        )
         Text(
             text = "Pa:HR Drift = ${RunFormatters.formatDriftPercent(drift.driftPercent)}",
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = TABULAR_FIGURES),
         )
         CardiacDriftStatusBadge(isAerobicallyStable = drift.isAerobicallyStable)
     }
@@ -986,11 +1253,11 @@ private fun HalfSplitColumn(
         )
         Text(
             text = RunFormatters.formatPaceMinPerKm(paceSecondsPerKm),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = TABULAR_FIGURES),
         )
         Text(
             text = "$avgBpm BPM • EF ${RunFormatters.formatEfficiencyFactor(halfEf)}",
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR_FIGURES),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -1047,8 +1314,8 @@ private fun CardiacDriftUnavailableRow() {
 }
 
 /**
- * Card visualizing session-level run-vs-walk durability, opening continuous run streak before
- * the first walk break, walk-break count, and next-run progression guidance.
+ * Hairline card visualizing session-level run-vs-walk durability, opening continuous run streak
+ * before the first walk break, walk-break count, and next-run progression guidance.
  *
  * @param durability [RunWalkDurability] telemetry computed from speed and cadence streams.
  * @param modifier Optional [Modifier] applied to the card container.
@@ -1058,12 +1325,7 @@ fun RunWalkDurabilityCard(
     durability: RunWalkDurability,
     modifier: Modifier = Modifier,
 ) {
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("run_walk_durability_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
+    HairlineRunDetailCard(modifier = modifier.testTag("run_walk_durability_card")) {
         Column(
             modifier = Modifier.padding(CardPadding),
             verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
@@ -1071,7 +1333,10 @@ fun RunWalkDurabilityCard(
             RunWalkDurabilityHeader(durability = durability)
             RunWalkStackedBar(durability = durability)
             RunWalkMetricsColumns(durability = durability)
-            HorizontalDivider()
+            HorizontalDivider(
+                thickness = HairlineBorderWidth,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = SUBTLE_DIVIDER_ALPHA),
+            )
             Text(
                 text = formatDurabilityProgressionCaption(durability),
                 style = MaterialTheme.typography.bodySmall,
@@ -1198,7 +1463,7 @@ private fun DurabilityMetricColumnItem(
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = TABULAR_FIGURES),
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
@@ -1219,8 +1484,8 @@ private fun formatDurabilityProgressionCaption(durability: RunWalkDurability): S
 }
 
 /**
- * Per-kilometer splits table card displaying split label (+ cadence), pace, Avg/Max HR & Zone 2 share,
- * and running percentage for every recorded kilometer segment.
+ * Hairline per-kilometer splits table card displaying split label (+ cadence), pace, Avg/Max HR
+ * & Zone 2 share, and running percentage for every recorded kilometer segment.
  *
  * @param splits Ordered list of [KilometerSplit] rows to render.
  * @param modifier Optional [Modifier] applied to the card container.
@@ -1230,19 +1495,17 @@ fun PerKilometerSplitsCard(
     splits: List<KilometerSplit>,
     modifier: Modifier = Modifier,
 ) {
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("run_splits_card"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
+    HairlineRunDetailCard(modifier = modifier.testTag("run_splits_card")) {
         Column(
             modifier = Modifier.padding(CardPadding),
             verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
         ) {
             Text(text = "Per-Kilometer Splits", style = MaterialTheme.typography.titleLarge)
             SplitsTableHeaderRow()
-            HorizontalDivider()
+            HorizontalDivider(
+                thickness = HairlineBorderWidth,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = SUBTLE_DIVIDER_ALPHA),
+            )
             splits.forEach { split ->
                 KilometerSplitRow(split = split)
             }
@@ -1299,13 +1562,13 @@ private fun KilometerSplitRow(split: KilometerSplit) {
         SplitLabelCell(split = split, modifier = Modifier.weight(SPLIT_LABEL_WEIGHT))
         Text(
             text = RunFormatters.formatPaceMinPerKm(split.paceSecondsPerKm),
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TABULAR_FIGURES),
             modifier = Modifier.weight(SPLIT_PACE_WEIGHT),
         )
         SplitHeartRateCell(split = split, modifier = Modifier.weight(SPLIT_HR_Z2_WEIGHT))
         Text(
             text = "${split.runningPercent}%",
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = TABULAR_FIGURES),
             color = runPercentColor,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(SPLIT_RUN_PCT_WEIGHT),
@@ -1330,12 +1593,12 @@ private fun SplitHeartRateCell(
     ) {
         Text(
             text = formatSplitHeartRateLabel(split),
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR_FIGURES),
             color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
             text = formatSplitZone2Label(split),
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR_FIGURES),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -1392,7 +1655,7 @@ private fun SplitLabelCell(
         if (split.avgCadenceSpm != null) {
             Text(
                 text = "${split.avgCadenceSpm} spm",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR_FIGURES),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -1415,14 +1678,15 @@ private fun formatSplitLabel(split: KilometerSplit): String {
 }
 
 /**
- * Card letting the athlete classify the run with a 2×2 [RunTag] grid and save qualitative
- * post-run / NRC Guided Run notes with explicit keyboard dismissal and save-state feedback.
+ * Hairline post-run notes card letting the athlete save qualitative / NRC Guided Run notes with
+ * explicit keyboard dismissal and save-state feedback. Tag classification lives in the sticky
+ * header chip (`RunTagHeaderChip`) to eliminate duplicate tag selectors.
  *
  * @param run [AnalyzedRun] providing initial [AnalyzedRun.runTag] and [AnalyzedRun.notes] state.
- * @param onSaveAnnotation Callback invoked when a [RunTag] is selected or `"Save Notes"` is tapped.
+ * @param onSaveAnnotation Callback invoked when `"Save Notes"` is tapped.
  * @param modifier Optional [Modifier] applied to the card container.
- * @param selectedTag Optional lifted [RunTag] selection shared with the quick-actions strip.
- * @param onSelectedTagChange Optional callback updating lifted [selectedTag] state.
+ * @param selectedTag Optional lifted [RunTag] selection shared with the sticky header chip.
+ * @param onSelectedTagChange Retained for binary compatibility with external callers.
  * @param notesDraft Optional lifted notes text draft shared across the screen.
  * @param onNotesDraftChange Optional callback updating lifted [notesDraft] state.
  */
@@ -1432,79 +1696,42 @@ fun RunClassificationAndNotesCard(
     onSaveAnnotation: (RunTag, String) -> Unit,
     modifier: Modifier = Modifier,
     selectedTag: RunTag? = null,
-    onSelectedTagChange: ((RunTag) -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") onSelectedTagChange: ((RunTag) -> Unit)? = null,
     notesDraft: String? = null,
     onNotesDraftChange: ((String) -> Unit)? = null,
 ) {
     val focusManager = LocalFocusManager.current
-    var internalSelectedTag by rememberSaveable(run.sessionId, run.runTag) { mutableStateOf(run.runTag) }
     var internalNotesDraft by rememberSaveable(run.sessionId, run.notes) { mutableStateOf(run.notes) }
     var saveClickCount by rememberSaveable(run.sessionId) { mutableIntStateOf(INITIAL_SAVE_CLICK_COUNT) }
-    val activeTag = selectedTag ?: internalSelectedTag
+    val activeTag = selectedTag ?: run.runTag
     val activeNotes = notesDraft ?: internalNotesDraft
     val feedback = resolveNotesSaveFeedback(run, activeTag, activeNotes, saveClickCount)
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
-        RunClassificationCardContent(
-            selectedTag = activeTag,
-            notesDraft = activeNotes,
-            feedback = feedback,
-            onSelectTag = { tag ->
-                onSelectedTagChange?.invoke(tag) ?: run { internalSelectedTag = tag }
-                onSaveAnnotation(tag, run.notes)
-            },
-            onNotesChange = { updated ->
-                onNotesDraftChange?.invoke(updated) ?: run { internalNotesDraft = updated }
-            },
-            onSaveClick = {
-                focusManager.clearFocus()
-                saveClickCount += 1
-                onSaveAnnotation(activeTag, activeNotes)
-            },
-        )
-    }
-}
-
-/**
- * Inner padded column inside [RunClassificationAndNotesCard] rendering tag buttons and notes input.
- *
- * @param selectedTag Currently selected [RunTag].
- * @param notesDraft Active draft text inside the notes field.
- * @param feedback Derived [NotesSaveFeedbackState] driving status text and button copy.
- * @param onSelectTag Callback invoked when a [RunTag] button is clicked.
- * @param onNotesChange Callback invoked when notes text changes.
- * @param onSaveClick Callback invoked when `"Save Notes"` is clicked.
- */
-@Composable
-private fun RunClassificationCardContent(
-    selectedTag: RunTag,
-    notesDraft: String,
-    feedback: NotesSaveFeedbackState,
-    onSelectTag: (RunTag) -> Unit,
-    onNotesChange: (String) -> Unit,
-    onSaveClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier.padding(CardPadding),
-        verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
-    ) {
-        Text(text = "80/20 Run Classification & Notes", style = MaterialTheme.typography.titleLarge)
-        RunTagSelectionGrid(selectedTag = selectedTag, onSelectTag = onSelectTag)
-        RunNotesEditorSection(
-            notesDraft = notesDraft,
-            feedback = feedback,
-            onNotesChange = onNotesChange,
-            onSaveClick = onSaveClick,
-        )
+    HairlineRunDetailCard(modifier = modifier) {
+        Column(
+            modifier = Modifier.padding(CardPadding),
+            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+        ) {
+            Text(text = "Post-Run Notes", style = MaterialTheme.typography.titleLarge)
+            RunNotesEditorSection(
+                notesDraft = activeNotes,
+                feedback = feedback,
+                onNotesChange = { updated ->
+                    onNotesDraftChange?.invoke(updated) ?: run { internalNotesDraft = updated }
+                },
+                onSaveClick = {
+                    focusManager.clearFocus()
+                    saveClickCount += 1
+                    onSaveAnnotation(activeTag, activeNotes)
+                },
+            )
+        }
     }
 }
 
 /**
  * Derived save-feedback flags governing inline status copy and button text in [RunClassificationAndNotesCard].
  *
- * @property hasUnsavedNotes `true` when draft notes or tag diverge from persisted [AnalyzedRun] state.
+ * @property hasUnsavedNotes `true` when draft notes diverge from persisted [AnalyzedRun] state.
  * @property isCleanAndSaved `true` when editor state matches persisted state and notes exist or save was clicked.
  * @property showSavedButtonLabel `true` when `"Notes Saved ✓"` should be shown on `"save_run_notes_button"`.
  */
@@ -1518,7 +1745,7 @@ private data class NotesSaveFeedbackState(
  * Evaluates [NotesSaveFeedbackState] from current editor state and persisted [run] values.
  *
  * @param run Persisted [AnalyzedRun] snapshot.
- * @param selectedTag Currently selected [RunTag] in the editor.
+ * @param selectedTag Currently selected [RunTag] for the session.
  * @param notesDraft Current draft notes string in the text field.
  * @param saveClickCount Number of times `"save_run_notes_button"` has been clicked for this session.
  * @return Computed [NotesSaveFeedbackState] flags.
@@ -1539,69 +1766,6 @@ private fun resolveNotesSaveFeedback(
         isCleanAndSaved = isCleanAndSaved,
         showSavedButtonLabel = showSavedButtonLabel,
     )
-}
-
-/**
- * Two-row × two-column grid of equal-width [RunTag] buttons so labels never wrap awkwardly on `411dp`.
- *
- * @param selectedTag Currently active [RunTag] selection.
- * @param onSelectTag Callback invoked when the user taps a [RunTag] button.
- */
-@Composable
-private fun RunTagSelectionGrid(
-    selectedTag: RunTag,
-    onSelectTag: (RunTag) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(InlineSpacing)) {
-        RunTag.entries.chunked(TAG_GRID_COLUMNS).forEach { rowTags ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(InlineSpacing),
-            ) {
-                rowTags.forEach { tag ->
-                    RunTagOptionButton(
-                        tag = tag,
-                        selected = tag == selectedTag,
-                        onClick = { onSelectTag(tag) },
-                        modifier = Modifier.weight(EQUAL_COLUMN_WEIGHT),
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Individual [RunTag] button inside [RunTagSelectionGrid] tagged with `"run_tag_${tag.name}"`.
- *
- * @param tag [RunTag] option represented by this button.
- * @param selected Whether [tag] is currently selected.
- * @param onClick Callback executed when this button is tapped.
- * @param modifier [Modifier] controlling equal horizontal column weight.
- */
-@Composable
-private fun RunTagOptionButton(
-    tag: RunTag,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val contentPadding = PaddingValues(
-        horizontal = PillHorizontalPadding,
-        vertical = PillVerticalPadding,
-    )
-    val taggedModifier = modifier.testTag("run_tag_${tag.name}")
-    if (selected) {
-        Button(onClick = onClick, contentPadding = contentPadding, modifier = taggedModifier) {
-            Icon(imageVector = Icons.Default.Check, contentDescription = null)
-            Spacer(modifier = Modifier.width(CompactSpacing))
-            Text(text = tag.displayLabel, style = MaterialTheme.typography.labelLarge)
-        }
-    } else {
-        OutlinedButton(onClick = onClick, contentPadding = contentPadding, modifier = taggedModifier) {
-            Text(text = tag.displayLabel, style = MaterialTheme.typography.labelLarge)
-        }
-    }
 }
 
 /**
@@ -1641,6 +1805,7 @@ private fun RunNotesEditorSection(
             onClick = onSaveClick,
             modifier = Modifier
                 .fillMaxWidth()
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
                 .testTag("save_run_notes_button"),
         ) {
             Text(text = buttonLabel)
@@ -1673,6 +1838,28 @@ private fun RunNotesSaveStatusText(
             color = semantic.zoneAccent,
             modifier = Modifier.testTag("run_notes_status_text"),
         )
+    }
+}
+
+/**
+ * Reusable flat hairline card container (`1.dp` `outlineVariant` border, `0.dp` elevation).
+ *
+ * @param modifier Optional [Modifier] applied to the card.
+ * @param content Inner composable hierarchy.
+ */
+@Composable
+private fun HairlineRunDetailCard(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(HairlineCardRadius),
+        border = BorderStroke(HairlineBorderWidth, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = ZeroCardElevation),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        content()
     }
 }
 
