@@ -429,7 +429,7 @@ private fun ActiveWorkoutHeaderSection(
         group.sets.any { set -> set.isCompleted }
     }
     Column(verticalArrangement = Arrangement.spacedBy(InlineGap)) {
-        if (session.sessionFocusCue != null && !anySetCompleted) {
+        if (!session.sessionFocusCue.isNullOrBlank() && !anySetCompleted) {
             ActiveSessionFocusBanner(
                 focusCue = session.sessionFocusCue,
                 focusBadge = session.sessionFocusBadge,

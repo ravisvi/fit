@@ -92,8 +92,8 @@ private val CompactActionGap = 4.dp
 /** Minimum height (`48.dp`) for primary and management action touch targets. */
 private val TouchTargetMinHeight = 48.dp
 
-/** Minimum width for compact arrow reorder buttons (`↑` / `↓`). */
-private val CompactArrowMinWidth = 38.dp
+/** Minimum width (`48.dp`) for arrow reorder buttons (`↑` / `↓`) meeting accessibility targets. */
+private val CompactArrowMinWidth = 48.dp
 
 /** Horizontal padding inside routine management row buttons. */
 private val ManagementButtonHorizontalPadding = 8.dp
@@ -441,6 +441,8 @@ private fun resolveStrengthTopFocusLine(
         !headline.isNullOrBlank() && summary != null -> "$headline · $summary"
         !headline.isNullOrBlank() -> headline
         status != null && status.defaultSafePlan.rationale.isNotBlank() -> status.defaultSafePlan.rationale
+        template != null && template.isTimedCircuit ->
+            "Focus: ${template.focusBadge} — keep steady round pacing."
         template != null -> "Focus: ${template.focusBadge} — aim for RIR 1–2 on working sets."
         else -> "Log a strength session and tap Coach Review to unlock next-session focus cues."
     }
@@ -587,9 +589,10 @@ private fun WorkoutTemplateCard(
                 }
             }
             RoutineTitleRow(title = template.title)
-            if (continuityStatus != null) {
+            val summaryLine = continuityStatus?.lastSummaryLine?.trim()
+            if (!summaryLine.isNullOrEmpty() && !summaryLine.equals(template.focusBadge.trim(), ignoreCase = true)) {
                 Text(
-                    text = continuityStatus.lastSummaryLine,
+                    text = summaryLine,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
