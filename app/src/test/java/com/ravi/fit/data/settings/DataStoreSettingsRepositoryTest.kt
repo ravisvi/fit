@@ -284,6 +284,31 @@ class DataStoreSettingsRepositoryTest {
     }
 
     /**
+     * Verifies that local setting mutations record monotonic timestamps and [applySyncedSettings]
+     * persists cloud snapshots atomically with their remote timestamp.
+     */
+    @Test
+    fun settingsTimestamp_updatesOnMutationsAndPreservesSyncedRemoteTimestamp() = runTest {
+        var now = 5_000L
+        val datastoreFile = tempFolder.newFile("test_ts_${UUID.randomUUID()}.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) { datastoreFile }
+        val repo = DataStoreSettingsRepository(dataStore = dataStore, clockMillis = { now })
+
+        assertEquals(0L, repo.getSettingsUpdatedAtEpochMillis())
+
+        repo.updateCeilingBpm(deltaBpm = 4)
+        assertEquals(5_000L, repo.getSettingsUpdatedAtEpochMillis())
+
+        now = 9_000L
+        val remoteTarget = UserSettings(zone2FloorBpm = 130, zone2CeilingBpm = 150)
+        val applied = repo.applySyncedSettings(remoteTarget, updatedAtEpochMillis = 7_500L)
+        assertEquals(true, applied)
+        assertEquals(7_500L, repo.getSettingsUpdatedAtEpochMillis())
+        assertEquals(130, repo.settingsFlow.first().zone2FloorBpm)
+        assertEquals(150, repo.settingsFlow.first().zone2CeilingBpm)
+    }
+
+    /**
      * Creates an isolated [RepositoryFixture] backed by a fresh `.preferences_pb` file in [tempFolder].
      *
      * @param scope Background [CoroutineScope] managing the DataStore actor during the test.

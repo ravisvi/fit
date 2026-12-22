@@ -2,12 +2,14 @@ package com.ravi.fit.data.settings
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.ravi.fit.domain.coach.GeminiCoachModel
@@ -16,6 +18,7 @@ import com.ravi.fit.domain.coach.RunCoachContext
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /**
@@ -102,15 +105,35 @@ interface SettingsRepository {
      * @param models Ordered [GeminiModelOption] list returned by Gemini `/v1beta/models`.
      */
     suspend fun updateCachedCoachModels(models: List<GeminiModelOption>) {}
+
+    /**
+     * Returns the UTC epoch millisecond timestamp of the latest local [UserSettings] edit,
+     * or `0L` if settings have not been modified or synced locally.
+     */
+    suspend fun getSettingsUpdatedAtEpochMillis(): Long = 0L
+
+    /**
+     * Atomically applies a synced [UserSettings] snapshot from cloud backup together with its
+     * [updatedAtEpochMillis] timestamp, returning `true` when persisted atomically.
+     *
+     * @param settings Validated [UserSettings] snapshot received from cloud backup.
+     * @param updatedAtEpochMillis Remote modification timestamp in UTC epoch milliseconds.
+     */
+    suspend fun applySyncedSettings(
+        settings: UserSettings,
+        updatedAtEpochMillis: Long,
+    ): Boolean = false
 }
 
 /**
  * Jetpack DataStore Preferences implementation of [SettingsRepository].
  *
  * @property dataStore Backing Preferences [DataStore] used to read and persist settings.
+ * @property clockMillis Clock provider returning current UTC epoch milliseconds for edit stamps.
  */
 class DataStoreSettingsRepository(
-    private val dataStore: DataStore<Preferences>
+    private val dataStore: DataStore<Preferences>,
+    private val clockMillis: () -> Long = System::currentTimeMillis,
 ) : SettingsRepository {
 
     /**
@@ -132,7 +155,7 @@ class DataStoreSettingsRepository(
      * @param deltaBpm Signed change in beats per minute to apply to the current Zone 2 floor.
      */
     override suspend fun updateFloorBpm(deltaBpm: Int) {
-        dataStore.edit { preferences ->
+        editWithTimestamp { preferences ->
             val current = mapPreferencesToSettings(preferences)
             val updated = adjustFloorBpm(current = current, deltaBpm = deltaBpm)
             preferences[KEY_ZONE2_FLOOR_BPM] = updated.zone2FloorBpm
@@ -146,7 +169,7 @@ class DataStoreSettingsRepository(
      * @param deltaBpm Signed change in beats per minute to apply to the current Zone 2 ceiling.
      */
     override suspend fun updateCeilingBpm(deltaBpm: Int) {
-        dataStore.edit { preferences ->
+        editWithTimestamp { preferences ->
             val current = mapPreferencesToSettings(preferences)
             val updated = adjustCeilingBpm(current = current, deltaBpm = deltaBpm)
             preferences[KEY_ZONE2_FLOOR_BPM] = updated.zone2FloorBpm
@@ -159,7 +182,7 @@ class DataStoreSettingsRepository(
      * [UserSettings.DEFAULT_CEILING_BPM] while preserving weekly goal and running stage.
      */
     override suspend fun resetZoneToDefault() {
-        dataStore.edit { preferences ->
+        editWithTimestamp { preferences ->
             preferences[KEY_ZONE2_FLOOR_BPM] = UserSettings.DEFAULT_FLOOR_BPM
             preferences[KEY_ZONE2_CEILING_BPM] = UserSettings.DEFAULT_CEILING_BPM
         }
@@ -171,7 +194,7 @@ class DataStoreSettingsRepository(
      * @param deltaSessions Signed change in weekly sessions to apply to the current goal.
      */
     override suspend fun updateWeeklyGoal(deltaSessions: Int) {
-        dataStore.edit { preferences ->
+        editWithTimestamp { preferences ->
             val current = mapPreferencesToSettings(preferences)
             val updated = adjustWeeklyGoal(current = current, deltaSessions = deltaSessions)
             preferences[KEY_WEEKLY_GOAL_SESSIONS] = updated.weeklyGoalSessions
@@ -184,7 +207,7 @@ class DataStoreSettingsRepository(
      * @param stage Target [RunningStage] mode to store.
      */
     override suspend fun updateRunningStage(stage: RunningStage) {
-        dataStore.edit { preferences ->
+        editWithTimestamp { preferences ->
             preferences[KEY_RUNNING_STAGE] = stage.name
         }
     }
@@ -195,7 +218,7 @@ class DataStoreSettingsRepository(
      * @param model Target [GeminiCoachModel] preset to store.
      */
     override suspend fun updateCoachModel(model: GeminiCoachModel) {
-        dataStore.edit { preferences ->
+        editWithTimestamp { preferences ->
             preferences[KEY_COACH_MODEL] = model.name
             preferences[KEY_SELECTED_COACH_MODEL_ID] = model.modelId
         }
@@ -210,7 +233,7 @@ class DataStoreSettingsRepository(
     override suspend fun updateSelectedCoachModelId(modelId: String) {
         val sanitizedId = sanitizeDynamicModelId(modelId)
         val mappedPreset = GeminiCoachModel.fromModelId(sanitizedId)
-        dataStore.edit { preferences ->
+        editWithTimestamp { preferences ->
             preferences[KEY_SELECTED_COACH_MODEL_ID] = sanitizedId
             preferences[KEY_COACH_MODEL] = mappedPreset.name
         }
@@ -241,7 +264,7 @@ class DataStoreSettingsRepository(
      */
     override suspend fun updateAthleteProfileSummary(profileSummary: String) {
         val sanitized = profileSummary.trim().ifEmpty { RunCoachContext.DEFAULT_ATHLETE_PROFILE }
-        dataStore.edit { preferences ->
+        editWithTimestamp { preferences ->
             preferences[KEY_ATHLETE_PROFILE_SUMMARY] = sanitized
         }
     }
@@ -252,7 +275,7 @@ class DataStoreSettingsRepository(
      * @param enabled `true` to enable the non-focus-stealing 5-second countdown chime.
      */
     override suspend fun updateTimerFiveSecondAudioCueEnabled(enabled: Boolean) {
-        dataStore.edit { preferences ->
+        editWithTimestamp { preferences ->
             preferences[KEY_TIMER_FIVE_SECOND_AUDIO_CUE_ENABLED] = enabled
         }
     }
@@ -263,8 +286,69 @@ class DataStoreSettingsRepository(
      * @param mode Target [GymExperienceMode] to store.
      */
     override suspend fun updateGymExperienceMode(mode: GymExperienceMode) {
-        dataStore.edit { preferences ->
+        editWithTimestamp { preferences ->
             preferences[KEY_GYM_EXPERIENCE_MODE] = mode.name
+        }
+    }
+
+    /**
+     * Reads the persisted UTC epoch millisecond timestamp of the latest local settings edit, or `0L`.
+     */
+    override suspend fun getSettingsUpdatedAtEpochMillis(): Long {
+        val preferences = dataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences()) else throw exception
+            }
+            .first()
+        return preferences[KEY_SETTINGS_UPDATED_AT_EPOCH_MILLIS] ?: DEFAULT_TIMESTAMP_MILLIS
+    }
+
+    /**
+     * Atomically writes all 8 synced [settings] fields together with [updatedAtEpochMillis] so
+     * restored cloud preferences are not treated as newer local edits on subsequent syncs.
+     *
+     * @param settings Sanitized [UserSettings] received from Firestore.
+     * @param updatedAtEpochMillis Remote modification timestamp in UTC epoch milliseconds.
+     */
+    override suspend fun applySyncedSettings(
+        settings: UserSettings,
+        updatedAtEpochMillis: Long,
+    ): Boolean {
+        val sanitized = sanitizeSettings(
+            rawFloorBpm = settings.zone2FloorBpm,
+            rawCeilingBpm = settings.zone2CeilingBpm,
+            rawWeeklyGoal = settings.weeklyGoalSessions,
+            stage = settings.runningStage,
+            coachModel = settings.coachModel,
+            athleteProfileSummary = settings.athleteProfileSummary,
+            timerFiveSecondAudioCueEnabled = settings.timerFiveSecondAudioCueEnabled,
+            gymExperienceMode = settings.gymExperienceMode,
+        )
+        dataStore.edit { preferences ->
+            preferences[KEY_ZONE2_FLOOR_BPM] = sanitized.zone2FloorBpm
+            preferences[KEY_ZONE2_CEILING_BPM] = sanitized.zone2CeilingBpm
+            preferences[KEY_WEEKLY_GOAL_SESSIONS] = sanitized.weeklyGoalSessions
+            preferences[KEY_RUNNING_STAGE] = sanitized.runningStage.name
+            preferences[KEY_COACH_MODEL] = sanitized.coachModel.name
+            preferences[KEY_ATHLETE_PROFILE_SUMMARY] = sanitized.athleteProfileSummary
+            preferences[KEY_TIMER_FIVE_SECOND_AUDIO_CUE_ENABLED] = sanitized.timerFiveSecondAudioCueEnabled
+            preferences[KEY_GYM_EXPERIENCE_MODE] = sanitized.gymExperienceMode.name
+            preferences[KEY_SETTINGS_UPDATED_AT_EPOCH_MILLIS] =
+                updatedAtEpochMillis.coerceAtLeast(DEFAULT_TIMESTAMP_MILLIS)
+        }
+        return true
+    }
+
+    /**
+     * Applies [transform] to [dataStore] while stamping a monotonic local modification timestamp.
+     *
+     * @param transform Mutation block updating preference keys.
+     */
+    private suspend fun editWithTimestamp(transform: (MutablePreferences) -> Unit) {
+        dataStore.edit { preferences ->
+            transform(preferences)
+            val previousTs = preferences[KEY_SETTINGS_UPDATED_AT_EPOCH_MILLIS] ?: DEFAULT_TIMESTAMP_MILLIS
+            preferences[KEY_SETTINGS_UPDATED_AT_EPOCH_MILLIS] = maxOf(clockMillis(), previousTs + TIMESTAMP_STEP_MILLIS)
         }
     }
 
@@ -368,6 +452,16 @@ class DataStoreSettingsRepository(
 
         /** Preferences key storing escaped cached backend [GeminiModelOption] rows locally. */
         private val KEY_CACHED_COACH_MODELS = stringPreferencesKey("cached_coach_models")
+
+        /** Preferences key storing the UTC epoch millis timestamp of the latest settings edit. */
+        private val KEY_SETTINGS_UPDATED_AT_EPOCH_MILLIS =
+            longPreferencesKey("settings_updated_at_epoch_millis")
+
+        /** Default timestamp returned before any local edit or cloud settings sync occurs. */
+        private const val DEFAULT_TIMESTAMP_MILLIS: Long = 0L
+
+        /** Minimum 1ms increment keeping sequential edits strictly monotonic under fast clocks. */
+        private const val TIMESTAMP_STEP_MILLIS: Long = 1L
 
         private const val MODEL_RECORD_SEPARATOR: String = "\n"
         private const val MODEL_FIELD_SEPARATOR: String = "\t"

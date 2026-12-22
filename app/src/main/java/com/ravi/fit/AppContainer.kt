@@ -29,10 +29,12 @@ import com.ravi.fit.data.strength.WearableStrengthHeartRateSource
 import com.ravi.fit.data.sync.AuthSessionProvider
 import com.ravi.fit.data.sync.CloudAuthGateway
 import com.ravi.fit.data.sync.CloudSyncStore
+import com.ravi.fit.data.sync.DataStoreSyncMetadataStore
 import com.ravi.fit.data.sync.FirebaseAuthSessionProvider
 import com.ravi.fit.data.sync.FirebaseGoogleAuthGateway
 import com.ravi.fit.data.sync.FirestoreCloudSyncStore
 import com.ravi.fit.data.sync.RoomFirestoreSyncEngine
+import com.ravi.fit.data.sync.SyncMetadataStore
 import com.ravi.fit.data.sync.isFirebaseInitialized
 import com.ravi.fit.data.wear.PlayServicesWearCompanionGateway
 import com.ravi.fit.data.wear.StrengthCompanionGateway
@@ -190,6 +192,9 @@ class AppContainer(context: Context) {
 
         @Volatile
         private var cachedCloudSyncStore: CloudSyncStore? = null
+
+        @Volatile
+        private var cachedSyncMetadataStore: SyncMetadataStore? = null
 
         @Volatile
         private var cachedSyncEngine: RoomFirestoreSyncEngine? = null
@@ -456,6 +461,21 @@ class AppContainer(context: Context) {
         }
 
         /**
+         * Returns the shared [SyncMetadataStore] backed by Preferences DataStore.
+         *
+         * @param appContext Application-scoped [Context] used to locate `fit_sync_metadata`.
+         */
+        private fun obtainSyncMetadataStore(appContext: Context): SyncMetadataStore {
+            return cachedSyncMetadataStore ?: synchronized(this) {
+                cachedSyncMetadataStore ?: DataStoreSyncMetadataStore(
+                    dataStore = DataStoreSyncMetadataStore.createDataStore(appContext),
+                ).also { created ->
+                    cachedSyncMetadataStore = created
+                }
+            }
+        }
+
+        /**
          * Returns the shared [RoomFirestoreSyncEngine] wired to Room, DataStore, and Firestore.
          */
         private fun obtainSyncEngine(
@@ -472,6 +492,7 @@ class AppContainer(context: Context) {
                     cloudSyncStore = cloudSyncStore,
                     authSessionProvider = authSessionProvider,
                     isCloudAvailable = { isFirebaseInitialized(appContext) },
+                    syncMetadataStore = obtainSyncMetadataStore(appContext),
                 ).also { created ->
                     cachedSyncEngine = created
                 }

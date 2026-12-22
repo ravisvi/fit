@@ -47,6 +47,7 @@ class RoomFirestoreSyncEngineTest {
     private lateinit var settingsRepository: DataStoreSettingsRepository
     private lateinit var dataStoreScope: TestScope
     private lateinit var fakeStore: FakeCloudSyncStore
+    private lateinit var syncMetadataStore: InMemorySyncMetadataStore
 
     @Before
     fun setUp() {
@@ -62,6 +63,7 @@ class RoomFirestoreSyncEngineTest {
         )
         settingsRepository = DataStoreSettingsRepository(dataStore)
         fakeStore = FakeCloudSyncStore()
+        syncMetadataStore = InMemorySyncMetadataStore()
     }
 
     @After
@@ -453,6 +455,168 @@ class RoomFirestoreSyncEngineTest {
         assertTrue(RoomSyncMapper.coachMessageDocId(localMsg) in remoteMsgDocIds)
     }
 
+    @Test
+    fun incrementalSync_preservesLocalSettingsAndTemplateEditsAcrossSyncPasses() = runTest {
+        val heavySquat = WorkoutTemplateEntity(
+            templateId = "heavy_squat",
+            sortOrder = 0,
+            title = "Heavy Squat",
+            focusBadge = "SQUAT",
+            isTimedCircuit = false,
+            workSeconds = 0,
+            transitionSeconds = 0,
+            restSeconds = 180,
+            roundsCount = 1,
+            slotsJson = "[]",
+            isArchived = false,
+        )
+        database.strengthDao().upsertTemplates(listOf(heavySquat))
+        database.strengthDao().upsertExercises(
+            listOf(
+                ExerciseEntity(
+                    exerciseId = "barbell_squat",
+                    name = "Barbell Squat",
+                    movementPattern = "SQUAT",
+                    isTimedDefault = false,
+                ),
+            ),
+        )
+
+        val seedResult = createEngine(uid = TEST_UID, nowMillis = 5_000L).syncNow()
+        assertTrue(seedResult is SyncState.Synced)
+
+        // Mutate UserSettings and WorkoutTemplateEntity locally (exact #108 repro).
+        settingsRepository.updateCeilingBpm(4) // 144 -> 148
+        database.strengthDao().upsertTemplate(heavySquat.copy(restSeconds = 120))
+
+        val incremental = createEngine(uid = TEST_UID, nowMillis = 10_000L).syncNow()
+        assertTrue(incremental is SyncState.Synced)
+        val synced = incremental as SyncState.Synced
+        assertEquals(2, synced.uploadedCount)
+        assertEquals(0, synced.downloadedCount)
+
+        // Local edits must remain intact and propagate to Firestore.
+        assertEquals(148, settingsRepository.settingsFlow.first().zone2CeilingBpm)
+        assertEquals(120, database.strengthDao().getTemplateById("heavy_squat")?.restSeconds)
+
+        val remoteTemplate = fakeStore.fetchCollection(TEST_UID, SyncCollection.WORKOUT_TEMPLATES)
+            .first { it.docId == "heavy_squat" }
+        assertEquals(120L, (remoteTemplate.payload["restSeconds"] as Number).toLong())
+        assertEquals(10_000L, remoteTemplate.updatedAtEpochMillis)
+
+        val remoteSettings = fakeStore.fetchCollection(TEST_UID, SyncCollection.USER_SETTINGS).single()
+        assertEquals(148L, (remoteSettings.payload[RoomSyncMapper.KEY_ZONE2_CEILING_BPM] as Number).toLong())
+    }
+
+    @Test
+    fun incrementalSync_withNoChanges_performsZeroUploadsAndDownloads() = runTest {
+        seedFullLocalDatabase()
+        val seedResult = createEngine(uid = TEST_UID, nowMillis = 5_000L).syncNow()
+        assertTrue(seedResult is SyncState.Synced)
+
+        val secondResult = createEngine(uid = TEST_UID, nowMillis = 10_000L).syncNow()
+        assertTrue(secondResult is SyncState.Synced)
+        val synced = secondResult as SyncState.Synced
+        assertEquals(0, synced.uploadedCount)
+        assertEquals(0, synced.downloadedCount)
+    }
+
+    @Test
+    fun incrementalSync_whenRemoteTemplateAndSettingsAreNewer_updatesLocalAndPersistsBaseline() = runTest {
+        seedFullLocalDatabase()
+        createEngine(uid = TEST_UID, nowMillis = 5_000L).syncNow()
+
+        // Simulate Device B editing template and settings in Firestore at t = 8_000L.
+        val remoteTemplate = WorkoutTemplateEntity(
+            templateId = "lower_a",
+            sortOrder = 0,
+            title = "Lower A",
+            focusBadge = "STRENGTH",
+            isTimedCircuit = false,
+            workSeconds = 0,
+            transitionSeconds = 0,
+            restSeconds = 60,
+            roundsCount = 1,
+            slotsJson = "[]",
+            isArchived = false,
+        )
+        fakeStore.upsertDocument(
+            TEST_UID,
+            SyncCollection.WORKOUT_TEMPLATES,
+            RoomSyncMapper.toSyncRecord(remoteTemplate, updatedAtEpochMillis = 8_000L),
+        )
+        val remoteSettings = UserSettings(zone2FloorBpm = 130, zone2CeilingBpm = 150)
+        fakeStore.upsertDocument(
+            TEST_UID,
+            SyncCollection.USER_SETTINGS,
+            RoomSyncMapper.toSyncRecord(remoteSettings, updatedAtEpochMillis = 8_000L),
+        )
+
+        val pullResult = createEngine(uid = TEST_UID, nowMillis = 10_000L).syncNow() as SyncState.Synced
+        assertEquals(0, pullResult.uploadedCount)
+        assertEquals(2, pullResult.downloadedCount)
+        assertEquals(60, database.strengthDao().getTemplateById("lower_a")?.restSeconds)
+        assertEquals(150, settingsRepository.settingsFlow.first().zone2CeilingBpm)
+
+        // Follow-up sync with no new edits must be a clean no-op.
+        val noopResult = createEngine(uid = TEST_UID, nowMillis = 12_000L).syncNow() as SyncState.Synced
+        assertEquals(0, noopResult.uploadedCount)
+        assertEquals(0, noopResult.downloadedCount)
+    }
+
+    @Test
+    fun incrementalSync_withDataStoreSyncMetadataStore_survivesEngineRecreation() = runTest {
+        val metadataFile = tempFolder.newFile("sync_metadata_test.preferences_pb")
+        val metadataDataStore = PreferenceDataStoreFactory.create(
+            scope = dataStoreScope,
+            produceFile = { metadataFile },
+        )
+        val persistentStore = DataStoreSyncMetadataStore(metadataDataStore)
+        val settingsClockValues = ArrayDeque(listOf(6_000L, 8_000L))
+        val timedSettingsRepo = DataStoreSettingsRepository(
+            dataStore = PreferenceDataStoreFactory.create(
+                scope = dataStoreScope,
+                produceFile = { tempFolder.newFile("timed_settings.preferences_pb") },
+            ),
+            clockMillis = { settingsClockValues.removeFirstOrNull() ?: 9_000L },
+        )
+
+        seedFullLocalDatabase()
+        RoomFirestoreSyncEngine(
+            database = database,
+            settingsRepository = timedSettingsRepo,
+            cloudSyncStore = fakeStore,
+            authSessionProvider = object : AuthSessionProvider {
+                override val currentUserId: String = TEST_UID
+            },
+            clockMillis = { 5_000L },
+            syncMetadataStore = persistentStore,
+        ).syncNow()
+
+        timedSettingsRepo.updateCeilingBpm(4) // stamps 6_000L
+        database.strengthDao().upsertTemplate(
+            database.strengthDao().getTemplateById("lower_a")!!.copy(restSeconds = 150),
+        )
+
+        // Recreate engine + DataStoreSyncMetadataStore backed by the same metadata file.
+        val recreatedStore = DataStoreSyncMetadataStore(metadataDataStore)
+        val secondPass = RoomFirestoreSyncEngine(
+            database = database,
+            settingsRepository = timedSettingsRepo,
+            cloudSyncStore = fakeStore,
+            authSessionProvider = object : AuthSessionProvider {
+                override val currentUserId: String = TEST_UID
+            },
+            clockMillis = { 10_000L },
+            syncMetadataStore = recreatedStore,
+        ).syncNow() as SyncState.Synced
+
+        assertEquals(2, secondPass.uploadedCount)
+        assertEquals(0, secondPass.downloadedCount)
+        assertEquals(148, timedSettingsRepo.settingsFlow.first().zone2CeilingBpm)
+        assertEquals(150, database.strengthDao().getTemplateById("lower_a")?.restSeconds)
+    }
+
     private suspend fun insertStrengthSessionAndMessage(
         db: FitDatabase,
         sessionId: String,
@@ -616,6 +780,7 @@ class RoomFirestoreSyncEngineTest {
             },
             isCloudAvailable = { true },
             clockMillis = { nowMillis },
+            syncMetadataStore = syncMetadataStore,
         )
 
     private class FakeCloudSyncStore : CloudSyncStore {

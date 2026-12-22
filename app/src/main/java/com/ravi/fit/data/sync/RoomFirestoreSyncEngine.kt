@@ -38,9 +38,12 @@ import kotlinx.coroutines.flow.first
  * @param cloudSyncStore Backing [CloudSyncStore] (Firestore in production, fake in unit tests).
  * @param authSessionProvider Active [AuthSessionProvider] resolving the Firebase Auth UID.
  * @param isCloudAvailable Predicate returning `true` when Firebase is initialized.
- * @param localSettingsUpdatedAtMillis Optional provider for the timestamp of the latest local
- *   [UserSettings] edit (defaults to `0L` so remote newer settings apply on incremental sync).
+ * @param localSettingsUpdatedAtMillis Optional provider override for the timestamp of the latest local
+ *   [UserSettings] edit (when `null`, reads persisted timestamp from [settingsRepository] and
+ *   content-hash baselines from [syncMetadataStore]).
  * @param clockMillis Clock provider returning current UTC epoch milliseconds.
+ * @param syncMetadataStore Baseline store tracking last-synced digests and timestamps for entities
+ *   without built-in modification columns (`exercises`, `workout_templates`, and `user_settings`).
  */
 class RoomFirestoreSyncEngine(
     private val database: FitDatabase,
@@ -48,8 +51,9 @@ class RoomFirestoreSyncEngine(
     private val cloudSyncStore: CloudSyncStore,
     private val authSessionProvider: AuthSessionProvider,
     private val isCloudAvailable: () -> Boolean = { true },
-    private val localSettingsUpdatedAtMillis: () -> Long = { 0L },
+    private val localSettingsUpdatedAtMillis: (() -> Long)? = null,
     private val clockMillis: () -> Long = System::currentTimeMillis,
+    private val syncMetadataStore: SyncMetadataStore = InMemorySyncMetadataStore(),
 ) {
     private val _syncState = MutableStateFlow<SyncState>(
         if (authSessionProvider.currentUserId.isNullOrBlank()) SyncState.SignedOut else SyncState.Idle(),
@@ -101,16 +105,16 @@ class RoomFirestoreSyncEngine(
         val isFirstCloudSeed = userRoot == null && remoteByCollection.values.all { it.isEmpty() }
 
         val localSnapshot = readLocalSnapshot()
-        val fallbackTimestamp = if (isFirstCloudSeed) now else 0L
 
         return if (isFirstCloudSeed) {
             seedCloudFromLocal(userId = userId, local = localSnapshot, now = now)
         } else {
+            val baselines = syncMetadataStore.readBaselines(userId)
             mergeWithCloud(
                 userId = userId,
                 local = localSnapshot,
                 remoteByCollection = remoteByCollection,
-                fallbackTimestamp = fallbackTimestamp,
+                baselines = baselines,
                 now = now,
             )
         }
@@ -122,6 +126,7 @@ class RoomFirestoreSyncEngine(
         now: Long,
     ): SyncState.Synced {
         var uploaded = 0
+        val baselineUpdates = mutableMapOf<SyncBaselineKey, SyncBaseline>()
 
         local.runAnnotations.forEach { entity ->
             cloudSyncStore.upsertDocument(
@@ -140,19 +145,17 @@ class RoomFirestoreSyncEngine(
             uploaded++
         }
         local.exercises.forEach { entity ->
-            cloudSyncStore.upsertDocument(
-                userId,
-                SyncCollection.EXERCISES,
-                RoomSyncMapper.toSyncRecord(entity, updatedAtEpochMillis = now),
-            )
+            val record = RoomSyncMapper.toSyncRecord(entity, updatedAtEpochMillis = now)
+            cloudSyncStore.upsertDocument(userId, SyncCollection.EXERCISES, record)
+            baselineUpdates[SyncBaselineKey(SyncCollection.EXERCISES, record.docId)] =
+                SyncBaseline(computeCanonicalPayloadHash(record.payload), now)
             uploaded++
         }
         local.templates.forEach { entity ->
-            cloudSyncStore.upsertDocument(
-                userId,
-                SyncCollection.WORKOUT_TEMPLATES,
-                RoomSyncMapper.toSyncRecord(entity, updatedAtEpochMillis = now),
-            )
+            val record = RoomSyncMapper.toSyncRecord(entity, updatedAtEpochMillis = now)
+            cloudSyncStore.upsertDocument(userId, SyncCollection.WORKOUT_TEMPLATES, record)
+            baselineUpdates[SyncBaselineKey(SyncCollection.WORKOUT_TEMPLATES, record.docId)] =
+                SyncBaseline(computeCanonicalPayloadHash(record.payload), now)
             uploaded++
         }
         local.sessions.forEach { entity ->
@@ -181,13 +184,14 @@ class RoomFirestoreSyncEngine(
             )
             uploaded++
         }
-        cloudSyncStore.upsertDocument(
-            userId,
-            SyncCollection.USER_SETTINGS,
-            RoomSyncMapper.toSyncRecord(local.settings, updatedAtEpochMillis = now),
-        )
+        val settingsSeedTs = maxOf(resolveExplicitOrPersistedSettingsTimestamp(), now)
+        val settingsRecord = RoomSyncMapper.toSyncRecord(local.settings, updatedAtEpochMillis = settingsSeedTs)
+        cloudSyncStore.upsertDocument(userId, SyncCollection.USER_SETTINGS, settingsRecord)
+        baselineUpdates[SyncBaselineKey(SyncCollection.USER_SETTINGS, FirestoreSyncPaths.USER_SETTINGS_DOC_ID)] =
+            SyncBaseline(computeCanonicalPayloadHash(settingsRecord.payload), settingsSeedTs)
         uploaded++
 
+        syncMetadataStore.writeBaselines(userId, baselineUpdates)
         writeRootMetadata(userId = userId, now = now, isInitialSeed = true)
         return SyncState.Synced(
             syncedAtEpochMillis = now,
@@ -200,11 +204,12 @@ class RoomFirestoreSyncEngine(
         userId: String,
         local: LocalSnapshot,
         remoteByCollection: Map<SyncCollection, List<FirestoreSyncRecord>>,
-        fallbackTimestamp: Long,
+        baselines: Map<SyncBaselineKey, SyncBaseline>,
         now: Long,
     ): SyncState.Synced {
         var uploaded = 0
         var downloaded = 0
+        val baselineUpdates = mutableMapOf<SyncBaselineKey, SyncBaseline>()
 
         val runAnnotationMerge = reconcile(
             localRecords = local.runAnnotations.map(RoomSyncMapper::toSyncRecord),
@@ -226,23 +231,33 @@ class RoomFirestoreSyncEngine(
             uploaded++
         }
 
-        val exerciseMerge = reconcile(
-            localRecords = local.exercises.map { RoomSyncMapper.toSyncRecord(it, fallbackTimestamp) },
+        val exerciseSync = syncHashTrackedCollection(
+            userId = userId,
+            collection = SyncCollection.EXERCISES,
+            entities = local.exercises,
+            docIdOf = ExerciseEntity::exerciseId,
+            toPayload = RoomSyncMapper::toMap,
+            fromPayload = RoomSyncMapper::exerciseFromMap,
             remoteRecords = remoteByCollection[SyncCollection.EXERCISES].orEmpty(),
+            baselines = baselines,
+            baselineUpdates = baselineUpdates,
+            now = now,
         )
-        exerciseMerge.toUpload.forEach { record ->
-            cloudSyncStore.upsertDocument(userId, SyncCollection.EXERCISES, record)
-            uploaded++
-        }
+        uploaded += exerciseSync.uploadedCount
 
-        val templateMerge = reconcile(
-            localRecords = local.templates.map { RoomSyncMapper.toSyncRecord(it, fallbackTimestamp) },
+        val templateSync = syncHashTrackedCollection(
+            userId = userId,
+            collection = SyncCollection.WORKOUT_TEMPLATES,
+            entities = local.templates,
+            docIdOf = WorkoutTemplateEntity::templateId,
+            toPayload = RoomSyncMapper::toMap,
+            fromPayload = RoomSyncMapper::workoutTemplateFromMap,
             remoteRecords = remoteByCollection[SyncCollection.WORKOUT_TEMPLATES].orEmpty(),
+            baselines = baselines,
+            baselineUpdates = baselineUpdates,
+            now = now,
         )
-        templateMerge.toUpload.forEach { record ->
-            cloudSyncStore.upsertDocument(userId, SyncCollection.WORKOUT_TEMPLATES, record)
-            uploaded++
-        }
+        uploaded += templateSync.uploadedCount
 
         val sessionMerge = reconcile(
             localRecords = local.sessions.map(RoomSyncMapper::toSyncRecord),
@@ -257,7 +272,7 @@ class RoomFirestoreSyncEngine(
         val sessionStartedById = local.sessions.associate { it.sessionId to it.startedAtEpochMillis }
         val setMerge = reconcileWithCanonicalRemote(
             localRecords = local.sets.map { entity ->
-                val fallback = sessionStartedById[entity.sessionId] ?: fallbackTimestamp
+                val fallback = sessionStartedById[entity.sessionId] ?: DEFAULT_UNTRACKED_TIMESTAMP
                 RoomSyncMapper.toSyncRecord(entity, fallbackUpdatedAtEpochMillis = fallback)
             },
             remoteRecords = remoteByCollection[SyncCollection.SESSION_SETS].orEmpty(),
@@ -279,8 +294,8 @@ class RoomFirestoreSyncEngine(
 
         val annotationsToApply = runAnnotationMerge.toApply.map { RoomSyncMapper.runAnnotationFromMap(it.payload) }
         val messagesToApply = toLocalCoachMessagesToApply(coachMessageMerge.toApply, localCoachByDocId)
-        val exercisesToApply = exerciseMerge.toApply.map { RoomSyncMapper.exerciseFromMap(it.payload) }
-        val templatesToApply = templateMerge.toApply.map { RoomSyncMapper.workoutTemplateFromMap(it.payload) }
+        val exercisesToApply = exerciseSync.entitiesToApply
+        val templatesToApply = templateSync.entitiesToApply
         val sessionsToApply = sessionMerge.toApply.map { RoomSyncMapper.workoutSessionFromMap(it.payload) }
         val setsToApply = toLocalSetsToApply(setMerge.toApply, localSetsByDocId)
         val cuesToApply = cueMerge.toApply.map { RoomSyncMapper.coachingCueFromMap(it.payload) }
@@ -318,37 +333,20 @@ class RoomFirestoreSyncEngine(
                 cuesToApply.size
         }
 
-        val remoteSettings = remoteByCollection[SyncCollection.USER_SETTINGS]
-            .orEmpty()
-            .firstOrNull { it.docId == FirestoreSyncPaths.USER_SETTINGS_DOC_ID }
-        val localSettingsTs = localSettingsUpdatedAtMillis()
-        when {
-            remoteSettings == null -> {
-                val uploadTs = if (localSettingsTs > 0L) localSettingsTs else now
-                cloudSyncStore.upsertDocument(
-                    userId,
-                    SyncCollection.USER_SETTINGS,
-                    RoomSyncMapper.toSyncRecord(local.settings, updatedAtEpochMillis = uploadTs),
-                )
-                uploaded++
-            }
-            localSettingsTs > remoteSettings.updatedAtEpochMillis -> {
-                cloudSyncStore.upsertDocument(
-                    userId,
-                    SyncCollection.USER_SETTINGS,
-                    RoomSyncMapper.toSyncRecord(local.settings, updatedAtEpochMillis = localSettingsTs),
-                )
-                uploaded++
-            }
-            remoteSettings.updatedAtEpochMillis > localSettingsTs && !remoteSettings.isDeleted -> {
-                applyRemoteSettings(
-                    current = local.settings,
-                    target = RoomSyncMapper.userSettingsFromMap(remoteSettings.payload),
-                )
-                downloaded++
-            }
-        }
+        val settingsResult = syncUserSettings(
+            userId = userId,
+            localSettings = local.settings,
+            remoteSettings = remoteByCollection[SyncCollection.USER_SETTINGS]
+                .orEmpty()
+                .firstOrNull { it.docId == FirestoreSyncPaths.USER_SETTINGS_DOC_ID },
+            baselines = baselines,
+            baselineUpdates = baselineUpdates,
+            now = now,
+        )
+        uploaded += settingsResult.uploadedCount
+        downloaded += settingsResult.downloadedCount
 
+        syncMetadataStore.writeBaselines(userId, baselineUpdates)
         writeRootMetadata(userId = userId, now = now, isInitialSeed = false)
         return SyncState.Synced(
             syncedAtEpochMillis = now,
@@ -356,6 +354,182 @@ class RoomFirestoreSyncEngine(
             downloadedCount = downloaded,
         )
     }
+
+    /**
+     * Reconciles a collection whose Room entity has no built-in modification timestamp by
+     * comparing each row's canonical payload digest against its last-synced [SyncBaseline].
+     *
+     * @param userId Authenticated Firebase Auth UID.
+     * @param collection Target [SyncCollection] being synchronized.
+     * @param entities Current local Room entities.
+     * @param docIdOf Extracts the stable Firestore document ID for an entity.
+     * @param toPayload Converts an entity into a sanitized Firestore payload map.
+     * @param fromPayload Reconstructs an entity from a remote Firestore payload map.
+     * @param remoteRecords Existing remote documents fetched from Firestore.
+     * @param baselines Previously persisted [SyncBaseline] entries for [userId].
+     * @param baselineUpdates Mutable accumulator capturing updated baselines on success.
+     * @param now Current UTC epoch millisecond timestamp.
+     */
+    private suspend fun <T> syncHashTrackedCollection(
+        userId: String,
+        collection: SyncCollection,
+        entities: List<T>,
+        docIdOf: (T) -> String,
+        toPayload: (T) -> Map<String, Any?>,
+        fromPayload: (Map<String, Any?>) -> T,
+        remoteRecords: List<FirestoreSyncRecord>,
+        baselines: Map<SyncBaselineKey, SyncBaseline>,
+        baselineUpdates: MutableMap<SyncBaselineKey, SyncBaseline>,
+        now: Long,
+    ): HashTrackedSyncResult<T> {
+        val localRecords = entities.map { entity ->
+            val docId = docIdOf(entity)
+            val payload = toPayload(entity)
+            val localTs = resolveHashTrackedTimestamp(
+                baseline = baselines[SyncBaselineKey(collection, docId)],
+                payload = payload,
+                now = now,
+            )
+            FirestoreSyncRecord(
+                docId = docId,
+                updatedAtEpochMillis = localTs,
+                isDeleted = false,
+                payload = payload,
+            )
+        }
+        val merge = reconcile(localRecords = localRecords, remoteRecords = remoteRecords)
+        var uploaded = 0
+        merge.toUpload.forEach { record ->
+            val uploadRecord = if (record.updatedAtEpochMillis <= DEFAULT_UNTRACKED_TIMESTAMP) {
+                record.copy(updatedAtEpochMillis = now)
+            } else {
+                record
+            }
+            cloudSyncStore.upsertDocument(userId, collection, uploadRecord)
+            baselineUpdates[SyncBaselineKey(collection, uploadRecord.docId)] = SyncBaseline(
+                contentHash = computeCanonicalPayloadHash(uploadRecord.payload),
+                updatedAtEpochMillis = uploadRecord.updatedAtEpochMillis,
+            )
+            uploaded++
+        }
+        val entitiesToApply = merge.toApply.map { remote ->
+            val entity = fromPayload(remote.payload)
+            baselineUpdates[SyncBaselineKey(collection, remote.docId)] = SyncBaseline(
+                contentHash = computeCanonicalPayloadHash(toPayload(entity)),
+                updatedAtEpochMillis = remote.updatedAtEpochMillis,
+            )
+            entity
+        }
+        return HashTrackedSyncResult(uploadedCount = uploaded, entitiesToApply = entitiesToApply)
+    }
+
+    /**
+     * Resolves the effective local modification timestamp for a hash-tracked entity.
+     *
+     * @param baseline Recorded [SyncBaseline] from the last sync, or `null` if never synced locally.
+     * @param payload Current local entity payload map.
+     * @param now Current UTC epoch millisecond timestamp.
+     */
+    private fun resolveHashTrackedTimestamp(
+        baseline: SyncBaseline?,
+        payload: Map<String, Any?>,
+        now: Long,
+    ): Long {
+        if (baseline == null) return DEFAULT_UNTRACKED_TIMESTAMP
+        val currentHash = computeCanonicalPayloadHash(payload)
+        return if (currentHash == baseline.contentHash) {
+            baseline.updatedAtEpochMillis
+        } else {
+            maxOf(now, baseline.updatedAtEpochMillis + TIMESTAMP_STEP_MILLIS)
+        }
+    }
+
+    /**
+     * Reconciles local [UserSettings] against [remoteSettings] using persisted local edit
+     * timestamps and last-synced content digests so local edits are never overwritten by stale cloud data.
+     *
+     * @param userId Authenticated Firebase Auth UID.
+     * @param localSettings Current local [UserSettings] snapshot from DataStore.
+     * @param remoteSettings Optional remote settings record from Firestore.
+     * @param baselines Previously persisted [SyncBaseline] entries for [userId].
+     * @param baselineUpdates Mutable accumulator capturing the updated settings baseline.
+     * @param now Current UTC epoch millisecond timestamp.
+     */
+    private suspend fun syncUserSettings(
+        userId: String,
+        localSettings: UserSettings,
+        remoteSettings: FirestoreSyncRecord?,
+        baselines: Map<SyncBaselineKey, SyncBaseline>,
+        baselineUpdates: MutableMap<SyncBaselineKey, SyncBaseline>,
+        now: Long,
+    ): SettingsSyncCounts {
+        val settingsKey = SyncBaselineKey(SyncCollection.USER_SETTINGS, FirestoreSyncPaths.USER_SETTINGS_DOC_ID)
+        val localSettingsTs = resolveLocalSettingsTimestamp(
+            localSettings = localSettings,
+            baseline = baselines[settingsKey],
+            now = now,
+        )
+        return when {
+            remoteSettings == null -> {
+                val uploadTs = if (localSettingsTs > DEFAULT_UNTRACKED_TIMESTAMP) localSettingsTs else now
+                val record = RoomSyncMapper.toSyncRecord(localSettings, updatedAtEpochMillis = uploadTs)
+                cloudSyncStore.upsertDocument(userId, SyncCollection.USER_SETTINGS, record)
+                baselineUpdates[settingsKey] = SyncBaseline(computeCanonicalPayloadHash(record.payload), uploadTs)
+                SettingsSyncCounts(uploadedCount = 1, downloadedCount = 0)
+            }
+            localSettingsTs > remoteSettings.updatedAtEpochMillis -> {
+                val record = RoomSyncMapper.toSyncRecord(localSettings, updatedAtEpochMillis = localSettingsTs)
+                cloudSyncStore.upsertDocument(userId, SyncCollection.USER_SETTINGS, record)
+                baselineUpdates[settingsKey] = SyncBaseline(computeCanonicalPayloadHash(record.payload), localSettingsTs)
+                SettingsSyncCounts(uploadedCount = 1, downloadedCount = 0)
+            }
+            remoteSettings.updatedAtEpochMillis > localSettingsTs && !remoteSettings.isDeleted -> {
+                val target = RoomSyncMapper.userSettingsFromMap(remoteSettings.payload)
+                applyRemoteSettings(
+                    current = localSettings,
+                    target = target,
+                    remoteUpdatedAtEpochMillis = remoteSettings.updatedAtEpochMillis,
+                )
+                baselineUpdates[settingsKey] = SyncBaseline(
+                    contentHash = computeCanonicalPayloadHash(RoomSyncMapper.toMap(target)),
+                    updatedAtEpochMillis = remoteSettings.updatedAtEpochMillis,
+                )
+                SettingsSyncCounts(uploadedCount = 0, downloadedCount = 1)
+            }
+            else -> SettingsSyncCounts(uploadedCount = 0, downloadedCount = 0)
+        }
+    }
+
+    /**
+     * Resolves the effective local [UserSettings] timestamp from an explicit override, persisted
+     * DataStore edit timestamp, or last-synced settings digest.
+     *
+     * @param localSettings Current local [UserSettings] snapshot.
+     * @param baseline Recorded [SyncBaseline] for `user_settings`, or `null` if never synced.
+     * @param now Current UTC epoch millisecond timestamp.
+     */
+    private suspend fun resolveLocalSettingsTimestamp(
+        localSettings: UserSettings,
+        baseline: SyncBaseline?,
+        now: Long,
+    ): Long {
+        localSettingsUpdatedAtMillis?.let { override -> return override.invoke() }
+        val persistedTs = settingsRepository.getSettingsUpdatedAtEpochMillis()
+        if (baseline == null) return persistedTs
+        val currentHash = computeCanonicalPayloadHash(RoomSyncMapper.toMap(localSettings))
+        return if (currentHash != baseline.contentHash) {
+            if (persistedTs > baseline.updatedAtEpochMillis) {
+                persistedTs
+            } else {
+                maxOf(now, baseline.updatedAtEpochMillis + TIMESTAMP_STEP_MILLIS)
+            }
+        } else {
+            maxOf(persistedTs, baseline.updatedAtEpochMillis)
+        }
+    }
+
+    private suspend fun resolveExplicitOrPersistedSettingsTimestamp(): Long =
+        localSettingsUpdatedAtMillis?.invoke() ?: settingsRepository.getSettingsUpdatedAtEpochMillis()
 
     private suspend fun readLocalSnapshot(): LocalSnapshot {
         val strengthDao = database.strengthDao()
@@ -378,7 +552,14 @@ class RoomFirestoreSyncEngine(
         )
     }
 
-    private suspend fun applyRemoteSettings(current: UserSettings, target: UserSettings) {
+    private suspend fun applyRemoteSettings(
+        current: UserSettings,
+        target: UserSettings,
+        remoteUpdatedAtEpochMillis: Long,
+    ) {
+        if (settingsRepository.applySyncedSettings(target, remoteUpdatedAtEpochMillis)) {
+            return
+        }
         val floorDelta = target.zone2FloorBpm - current.zone2FloorBpm
         val ceilingDelta = target.zone2CeilingBpm - current.zone2CeilingBpm
         if (ceilingDelta > 0) {
@@ -576,6 +757,16 @@ class RoomFirestoreSyncEngine(
         }
     }
 
+    private data class HashTrackedSyncResult<T>(
+        val uploadedCount: Int,
+        val entitiesToApply: List<T>,
+    )
+
+    private data class SettingsSyncCounts(
+        val uploadedCount: Int,
+        val downloadedCount: Int,
+    )
+
     private data class MergePlan(
         val toUpload: List<FirestoreSyncRecord>,
         val toApply: List<FirestoreSyncRecord>,
@@ -604,5 +795,11 @@ class RoomFirestoreSyncEngine(
 
         /** Maximum length of error summaries stored in [SyncState.Error]. */
         private const val MAX_ERROR_MESSAGE_LENGTH: Int = 200
+
+        /** Fallback timestamp for untracked local rows that have never been synced. */
+        private const val DEFAULT_UNTRACKED_TIMESTAMP: Long = 0L
+
+        /** Minimum 1ms increment ensuring modified entities advance past their synced baseline. */
+        private const val TIMESTAMP_STEP_MILLIS: Long = 1L
     }
 }
