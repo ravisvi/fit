@@ -215,9 +215,11 @@ class RoomFirestoreSyncEngine(
             uploaded++
         }
 
-        val coachMessageMerge = reconcile(
+        val localCoachByDocId = local.coachMessages.associateBy(RoomSyncMapper::coachMessageDocId)
+        val coachMessageMerge = reconcileWithCanonicalRemote(
             localRecords = local.coachMessages.map(RoomSyncMapper::toSyncRecord),
             remoteRecords = remoteByCollection[SyncCollection.COACH_MESSAGES].orEmpty(),
+            resolveCanonicalDocId = ::resolveCanonicalCoachMessageDocId,
         )
         coachMessageMerge.toUpload.forEach { record ->
             cloudSyncStore.upsertDocument(userId, SyncCollection.COACH_MESSAGES, record)
@@ -251,13 +253,15 @@ class RoomFirestoreSyncEngine(
             uploaded++
         }
 
+        val localSetsByDocId = local.sets.associateBy(RoomSyncMapper::sessionSetDocId)
         val sessionStartedById = local.sessions.associate { it.sessionId to it.startedAtEpochMillis }
-        val setMerge = reconcile(
+        val setMerge = reconcileWithCanonicalRemote(
             localRecords = local.sets.map { entity ->
                 val fallback = sessionStartedById[entity.sessionId] ?: fallbackTimestamp
                 RoomSyncMapper.toSyncRecord(entity, fallbackUpdatedAtEpochMillis = fallback)
             },
             remoteRecords = remoteByCollection[SyncCollection.SESSION_SETS].orEmpty(),
+            resolveCanonicalDocId = ::resolveCanonicalSessionSetDocId,
         )
         setMerge.toUpload.forEach { record ->
             cloudSyncStore.upsertDocument(userId, SyncCollection.SESSION_SETS, record)
@@ -274,11 +278,11 @@ class RoomFirestoreSyncEngine(
         }
 
         val annotationsToApply = runAnnotationMerge.toApply.map { RoomSyncMapper.runAnnotationFromMap(it.payload) }
-        val messagesToApply = coachMessageMerge.toApply.map { RoomSyncMapper.coachMessageFromMap(it.payload) }
+        val messagesToApply = toLocalCoachMessagesToApply(coachMessageMerge.toApply, localCoachByDocId)
         val exercisesToApply = exerciseMerge.toApply.map { RoomSyncMapper.exerciseFromMap(it.payload) }
         val templatesToApply = templateMerge.toApply.map { RoomSyncMapper.workoutTemplateFromMap(it.payload) }
         val sessionsToApply = sessionMerge.toApply.map { RoomSyncMapper.workoutSessionFromMap(it.payload) }
-        val setsToApply = setMerge.toApply.map { RoomSyncMapper.sessionSetFromMap(it.payload) }
+        val setsToApply = toLocalSetsToApply(setMerge.toApply, localSetsByDocId)
         val cuesToApply = cueMerge.toApply.map { RoomSyncMapper.coachingCueFromMap(it.payload) }
 
         val hasRoomWrites = annotationsToApply.isNotEmpty() ||
@@ -419,6 +423,115 @@ class RoomFirestoreSyncEngine(
             metadata[FIELD_SEEDED_AT_EPOCH_MILLIS] = now
         }
         cloudSyncStore.writeUserRoot(userId, metadata)
+    }
+
+    /**
+     * Reconciles [localRecords] against [remoteRecords] after normalizing any legacy numeric
+     * auto-increment `docId`s onto their canonical content/natural `docId`. Records that exist
+     * remotely only under a legacy non-canonical `docId` are also queued for canonical upload.
+     *
+     * @param localRecords Local sync envelopes keyed by canonical `docId`.
+     * @param remoteRecords Raw remote envelopes fetched from Firestore.
+     * @param resolveCanonicalDocId Extracts the canonical `docId` from a remote record payload, or `null`.
+     */
+    private fun reconcileWithCanonicalRemote(
+        localRecords: List<FirestoreSyncRecord>,
+        remoteRecords: List<FirestoreSyncRecord>,
+        resolveCanonicalDocId: (FirestoreSyncRecord) -> String?,
+    ): MergePlan {
+        val canonicalRemoteIds = HashSet<String>(remoteRecords.size)
+        val normalizedByDocId = LinkedHashMap<String, FirestoreSyncRecord>(remoteRecords.size)
+        for (remote in remoteRecords) {
+            val canonicalId = resolveCanonicalDocId(remote) ?: remote.docId
+            val isAlreadyCanonical = remote.docId == canonicalId
+            if (isAlreadyCanonical) {
+                canonicalRemoteIds.add(canonicalId)
+            }
+            val candidate = if (isAlreadyCanonical) remote else remote.copy(docId = canonicalId)
+            val existing = normalizedByDocId[canonicalId]
+            if (existing == null || shouldPreferRemoteCandidate(candidate, existing, isAlreadyCanonical)) {
+                normalizedByDocId[canonicalId] = candidate
+            }
+        }
+        val basePlan = reconcile(localRecords, normalizedByDocId.values.toList())
+        val alreadyQueuedIds = basePlan.toUpload.map(FirestoreSyncRecord::docId).toHashSet()
+        val legacyMigrationUploads = localRecords.filter { local ->
+            local.docId in normalizedByDocId &&
+                local.docId !in canonicalRemoteIds &&
+                local.docId !in alreadyQueuedIds
+        }
+        return if (legacyMigrationUploads.isEmpty()) {
+            basePlan
+        } else {
+            basePlan.copy(toUpload = basePlan.toUpload + legacyMigrationUploads)
+        }
+    }
+
+    /**
+     * Returns `true` when [candidate] should replace [existing] during legacy remote deduplication.
+     *
+     * @param candidate Normalized remote envelope.
+     * @param existing Previously seen normalized envelope for the same canonical `docId`.
+     * @param candidateWasCanonical `true` when [candidate] was already stored at the canonical `docId`.
+     */
+    private fun shouldPreferRemoteCandidate(
+        candidate: FirestoreSyncRecord,
+        existing: FirestoreSyncRecord,
+        candidateWasCanonical: Boolean,
+    ): Boolean = when {
+        candidate.updatedAtEpochMillis > existing.updatedAtEpochMillis -> true
+        candidate.updatedAtEpochMillis < existing.updatedAtEpochMillis -> false
+        else -> candidateWasCanonical
+    }
+
+    /**
+     * Resolves the canonical `docId` for a remote [SyncCollection.COACH_MESSAGES] record, or `null`
+     * if the envelope payload lacks required fields (e.g., an empty tombstone).
+     *
+     * @param record Remote Firestore envelope.
+     */
+    private fun resolveCanonicalCoachMessageDocId(record: FirestoreSyncRecord): String? =
+        runCatching { RoomSyncMapper.coachMessageDocId(RoomSyncMapper.coachMessageFromMap(record.payload)) }
+            .getOrNull()
+
+    /**
+     * Resolves the canonical `docId` for a remote [SyncCollection.SESSION_SETS] record, or `null`
+     * if the envelope payload lacks required fields (e.g., an empty tombstone).
+     *
+     * @param record Remote Firestore envelope.
+     */
+    private fun resolveCanonicalSessionSetDocId(record: FirestoreSyncRecord): String? =
+        runCatching { RoomSyncMapper.sessionSetDocId(RoomSyncMapper.sessionSetFromMap(record.payload)) }
+            .getOrNull()
+
+    /**
+     * Maps remote [CoachMessageEntity] records to Room entities using the existing local `id` for
+     * updates or `0L` for new inserts so another device's auto-increment PK never overwrites local rows.
+     *
+     * @param remoteRecords Remote coach message records selected for local application.
+     * @param localByDocId Map of existing local coach messages keyed by canonical `docId`.
+     */
+    private fun toLocalCoachMessagesToApply(
+        remoteRecords: List<FirestoreSyncRecord>,
+        localByDocId: Map<String, CoachMessageEntity>,
+    ): List<CoachMessageEntity> = remoteRecords.map { record ->
+        val localId = localByDocId[record.docId]?.id ?: RoomSyncMapper.UNASSIGNED_LOCAL_ROW_ID
+        RoomSyncMapper.coachMessageFromMap(record.payload).copy(id = localId)
+    }
+
+    /**
+     * Maps remote [SessionSetEntity] records to Room entities using the existing local `setId` for
+     * updates or `0L` for new inserts so another device's auto-increment PK never overwrites local rows.
+     *
+     * @param remoteRecords Remote session set records selected for local application.
+     * @param localByDocId Map of existing local session sets keyed by canonical `docId`.
+     */
+    private fun toLocalSetsToApply(
+        remoteRecords: List<FirestoreSyncRecord>,
+        localByDocId: Map<String, SessionSetEntity>,
+    ): List<SessionSetEntity> = remoteRecords.map { record ->
+        val localSetId = localByDocId[record.docId]?.setId ?: RoomSyncMapper.UNASSIGNED_LOCAL_ROW_ID
+        RoomSyncMapper.sessionSetFromMap(record.payload).copy(setId = localSetId)
     }
 
     private fun reconcile(

@@ -12,7 +12,7 @@ enum class SyncCollection(val collectionName: String) {
     /** Replicated `run_annotations` Room rows keyed by Health Connect `sessionId`. */
     RUN_ANNOTATIONS("run_annotations"),
 
-    /** Replicated `coach_messages` Room rows keyed by auto-generated `id`. */
+    /** Replicated `coach_messages` Room rows keyed by deterministic content/thread hash. */
     COACH_MESSAGES("coach_messages"),
 
     /** Replicated `exercises` Room rows keyed by `exerciseId`. */
@@ -24,7 +24,7 @@ enum class SyncCollection(val collectionName: String) {
     /** Replicated `workout_sessions` Room rows keyed by `sessionId`. */
     WORKOUT_SESSIONS("workout_sessions"),
 
-    /** Replicated `session_sets` Room rows keyed by auto-generated `setId`. */
+    /** Replicated `session_sets` Room rows keyed by deterministic `(sessionId, exerciseOrder, setNumber)` hash. */
     SESSION_SETS("session_sets"),
 
     /** Replicated `coaching_cues` Room rows keyed by `cueKey`. */

@@ -244,6 +244,270 @@ class RoomFirestoreSyncEngineTest {
         }
     }
 
+    @Test
+    fun crossDeviceSync_withCollidingAutoIncrementPrimaryKeys_preservesBothSessionsSetsAndCoachMessages() = runTest {
+        // Device A (using `database` & `settingsRepository`) logs sess-A with setId=1L and id=1L.
+        insertStrengthSessionAndMessage(
+            db = database,
+            sessionId = "sess-A",
+            startedAtMillis = 900L,
+            weightLbs = 225.0,
+            completedAtMillis = 1_000L,
+            messageContent = "Squat top set felt solid at RIR 2.",
+        )
+        val engineA = RoomFirestoreSyncEngine(
+            database = database,
+            settingsRepository = settingsRepository,
+            cloudSyncStore = fakeStore,
+            authSessionProvider = object : AuthSessionProvider {
+                override val currentUserId: String = TEST_UID
+            },
+            isCloudAvailable = { true },
+            localSettingsUpdatedAtMillis = { 1_500L },
+            clockMillis = { 1_500L },
+        )
+        assertTrue(engineA.syncNow() is SyncState.Synced)
+
+        // Device B (fresh install / pre-sync offline session) also gets SQLite AUTOINCREMENT id=1L & setId=1L.
+        val databaseB = Room.inMemoryDatabaseBuilder(context, FitDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val prefsB = PreferenceDataStoreFactory.create(
+            scope = dataStoreScope,
+            produceFile = { tempFolder.newFile("sync_test_settings_b.preferences_pb") },
+        )
+        val settingsRepoB = DataStoreSettingsRepository(prefsB)
+        try {
+            insertStrengthSessionAndMessage(
+                db = databaseB,
+                sessionId = "sess-B",
+                startedAtMillis = 1_900L,
+                weightLbs = 135.0,
+                completedAtMillis = 2_000L,
+                messageContent = "Bench volume felt snappy.",
+            )
+            val engineB = RoomFirestoreSyncEngine(
+                database = databaseB,
+                settingsRepository = settingsRepoB,
+                cloudSyncStore = fakeStore,
+                authSessionProvider = object : AuthSessionProvider {
+                    override val currentUserId: String = TEST_UID
+                },
+                isCloudAvailable = { true },
+                localSettingsUpdatedAtMillis = { 1_500L },
+                clockMillis = { 2_500L },
+            )
+
+            assertTrue(engineB.syncNow() is SyncState.Synced)
+            assertTrue(engineA.syncNow() is SyncState.Synced)
+
+            // Both devices must retain both sess-A and sess-B sets and coach messages intact.
+            listOf(database, databaseB).forEach { db ->
+                val setsA = db.strengthDao().getSetsForSession("sess-A")
+                val setsB = db.strengthDao().getSetsForSession("sess-B")
+                assertEquals(1, setsA.size)
+                assertEquals(225.0, setsA.first().weightLbs, 0.001)
+                assertEquals(1, setsB.size)
+                assertEquals(135.0, setsB.first().weightLbs, 0.001)
+                assertEquals(2, db.strengthDao().observeAllSessionSets().first().size)
+
+                val msgsA = db.coachMessageDao().getMessagesForWorkoutKeys(listOf("strength:sess-A"))
+                val msgsB = db.coachMessageDao().getMessagesForWorkoutKeys(listOf("strength:sess-B"))
+                assertEquals(1, msgsA.size)
+                assertEquals("Squat top set felt solid at RIR 2.", msgsA.first().content)
+                assertEquals(1, msgsB.size)
+                assertEquals("Bench volume felt snappy.", msgsB.first().content)
+                assertEquals(2, db.coachMessageDao().observeAllMessages().first().size)
+            }
+
+            // Re-syncing must be idempotent (0 uploads, 0 downloads).
+            val secondSyncA = engineA.syncNow() as SyncState.Synced
+            assertEquals(0, secondSyncA.uploadedCount)
+            assertEquals(0, secondSyncA.downloadedCount)
+
+            // Updating sess-A's set on Device B (where its local setId != 1L) must update in place on Device A.
+            val deviceBSetsForA = databaseB.strengthDao().getSetsForSession("sess-A")
+            databaseB.strengthDao().upsertSet(
+                deviceBSetsForA.first().copy(weightLbs = 235.0, completedAtEpochMillis = 5_000L),
+            )
+            assertTrue(engineB.syncNow() is SyncState.Synced)
+            assertTrue(engineA.syncNow() is SyncState.Synced)
+
+            val updatedAOnDeviceA = database.strengthDao().getSetsForSession("sess-A")
+            assertEquals(1, updatedAOnDeviceA.size)
+            assertEquals(235.0, updatedAOnDeviceA.first().weightLbs, 0.001)
+            assertEquals(2, database.strengthDao().observeAllSessionSets().first().size)
+            assertEquals(135.0, database.strengthDao().getSetsForSession("sess-B").first().weightLbs, 0.001)
+        } finally {
+            databaseB.close()
+        }
+    }
+
+    @Test
+    fun crossDeviceSync_sameWorkoutKeyCoachMessagesWithCollidingIds_preservesAllTurns() = runTest {
+        database.coachMessageDao().insertMessage(
+            CoachMessageEntity(
+                workoutKey = "run:hc-run-shared",
+                workoutKind = "RUN",
+                role = "USER",
+                content = "Device A question",
+                createdAtEpochMillis = 1_000L,
+            ),
+        )
+        val engineA = RoomFirestoreSyncEngine(
+            database = database,
+            settingsRepository = settingsRepository,
+            cloudSyncStore = fakeStore,
+            authSessionProvider = object : AuthSessionProvider {
+                override val currentUserId: String = TEST_UID
+            },
+            isCloudAvailable = { true },
+            localSettingsUpdatedAtMillis = { 1_500L },
+            clockMillis = { 1_500L },
+        )
+        assertTrue(engineA.syncNow() is SyncState.Synced)
+
+        val databaseB = Room.inMemoryDatabaseBuilder(context, FitDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val prefsB = PreferenceDataStoreFactory.create(
+            scope = dataStoreScope,
+            produceFile = { tempFolder.newFile("sync_test_settings_shared_run_b.preferences_pb") },
+        )
+        try {
+            databaseB.coachMessageDao().insertMessage(
+                CoachMessageEntity(
+                    workoutKey = "run:hc-run-shared",
+                    workoutKind = "RUN",
+                    role = "USER",
+                    content = "Device B question",
+                    createdAtEpochMillis = 2_000L,
+                ),
+            )
+            val engineB = RoomFirestoreSyncEngine(
+                database = databaseB,
+                settingsRepository = DataStoreSettingsRepository(prefsB),
+                cloudSyncStore = fakeStore,
+                authSessionProvider = object : AuthSessionProvider {
+                    override val currentUserId: String = TEST_UID
+                },
+                isCloudAvailable = { true },
+                localSettingsUpdatedAtMillis = { 1_500L },
+                clockMillis = { 2_500L },
+            )
+
+            assertTrue(engineB.syncNow() is SyncState.Synced)
+            assertTrue(engineA.syncNow() is SyncState.Synced)
+
+            val msgsOnA = database.coachMessageDao().getMessagesForWorkoutKeys(listOf("run:hc-run-shared"))
+            val msgsOnB = databaseB.coachMessageDao().getMessagesForWorkoutKeys(listOf("run:hc-run-shared"))
+            assertEquals(listOf("Device A question", "Device B question"), msgsOnA.map { it.content })
+            assertEquals(listOf("Device A question", "Device B question"), msgsOnB.map { it.content })
+        } finally {
+            databaseB.close()
+        }
+    }
+
+    @Test
+    fun incrementalSync_withLegacyNumericRemoteDocIds_doesNotDuplicateAndMigratesToCanonicalDocIds() = runTest {
+        insertStrengthSessionAndMessage(
+            db = database,
+            sessionId = "sess-legacy",
+            startedAtMillis = 900L,
+            weightLbs = 185.0,
+            completedAtMillis = 1_000L,
+            messageContent = "Legacy coach note",
+        )
+        val localMsg = database.coachMessageDao().observeAllMessages().first().single()
+        val localSet = database.strengthDao().observeAllSessionSets().first().single()
+
+        fakeStore.writeUserRoot(TEST_UID, mapOf("seededAtEpochMillis" to 500L))
+        fakeStore.upsertDocument(
+            TEST_UID,
+            SyncCollection.COACH_MESSAGES,
+            FirestoreSyncRecord(
+                docId = localMsg.id.toString(),
+                updatedAtEpochMillis = localMsg.createdAtEpochMillis,
+                payload = RoomSyncMapper.toMap(localMsg),
+            ),
+        )
+        fakeStore.upsertDocument(
+            TEST_UID,
+            SyncCollection.SESSION_SETS,
+            FirestoreSyncRecord(
+                docId = localSet.setId.toString(),
+                updatedAtEpochMillis = localSet.completedAtEpochMillis!!,
+                payload = RoomSyncMapper.toMap(localSet),
+            ),
+        )
+
+        val engine = createEngine(uid = TEST_UID, nowMillis = 2_000L)
+        val result = engine.syncNow() as SyncState.Synced
+        assertEquals(0, result.downloadedCount)
+        assertEquals(1, database.coachMessageDao().observeAllMessages().first().size)
+        assertEquals(1, database.strengthDao().observeAllSessionSets().first().size)
+
+        val remoteSetDocIds = fakeStore.fetchCollection(TEST_UID, SyncCollection.SESSION_SETS).map { it.docId }
+        val remoteMsgDocIds = fakeStore.fetchCollection(TEST_UID, SyncCollection.COACH_MESSAGES).map { it.docId }
+        assertTrue(RoomSyncMapper.sessionSetDocId(localSet) in remoteSetDocIds)
+        assertTrue(RoomSyncMapper.coachMessageDocId(localMsg) in remoteMsgDocIds)
+    }
+
+    private suspend fun insertStrengthSessionAndMessage(
+        db: FitDatabase,
+        sessionId: String,
+        startedAtMillis: Long,
+        weightLbs: Double,
+        completedAtMillis: Long,
+        messageContent: String,
+    ) {
+        db.strengthDao().upsertSession(
+            WorkoutSessionEntity(
+                sessionId = sessionId,
+                sourceTemplateId = "heavy_squat",
+                title = "Heavy Squat",
+                isTimedCircuit = false,
+                workSeconds = 0,
+                transitionSeconds = 0,
+                restSeconds = 150,
+                status = "COMPLETED",
+                startedAtEpochMillis = startedAtMillis,
+                completedAtEpochMillis = completedAtMillis,
+                hasStructuralChanges = false,
+                healthConnectSessionId = null,
+                notes = "",
+            ),
+        )
+        db.strengthDao().insertSets(
+            listOf(
+                SessionSetEntity(
+                    sessionId = sessionId,
+                    exerciseOrder = 0,
+                    exerciseId = "barbell_squat",
+                    exerciseName = "Barbell Squat",
+                    movementPattern = "SQUAT",
+                    setNumber = 1,
+                    setType = "TOP",
+                    weightLbs = weightLbs,
+                    repsOrSeconds = 5,
+                    isTimedSet = false,
+                    rir = 2,
+                    isCompleted = true,
+                    completedAtEpochMillis = completedAtMillis,
+                ),
+            ),
+        )
+        db.coachMessageDao().insertMessage(
+            CoachMessageEntity(
+                workoutKey = "strength:$sessionId",
+                workoutKind = "STRENGTH",
+                role = "MODEL",
+                content = messageContent,
+                createdAtEpochMillis = completedAtMillis,
+            ),
+        )
+    }
+
     private suspend fun seedFullLocalDatabase() {
         database.runAnnotationDao().upsertAnnotation(
             RunAnnotationEntity(

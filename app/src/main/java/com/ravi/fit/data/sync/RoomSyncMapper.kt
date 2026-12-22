@@ -13,6 +13,7 @@ import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.settings.sanitizeSettings
 import com.ravi.fit.domain.coach.GeminiCoachModel
 import com.ravi.fit.domain.coach.RunCoachContext
+import java.security.MessageDigest
 
 /**
  * Pure Kotlin bidirectional mappers between all 7 Room entities + 8 DataStore [UserSettings]
@@ -106,7 +107,7 @@ object RoomSyncMapper {
     fun coachMessageFromMap(map: Map<String, Any?>): CoachMessageEntity {
         requireNoSecretKeys(map)
         return CoachMessageEntity(
-            id = map.requireLong("id"),
+            id = map.optionalLong("id") ?: UNASSIGNED_LOCAL_ROW_ID,
             workoutKey = map.requireString("workoutKey"),
             workoutKind = map.requireString("workoutKind"),
             role = map.requireString("role"),
@@ -115,10 +116,31 @@ object RoomSyncMapper {
         )
     }
 
+    /**
+     * Computes a deterministic, collision-free Firestore document ID for [entity] from its
+     * workout key, modality, role, creation timestamp, and content instead of its local SQLite `id`.
+     *
+     * @param entity Source [CoachMessageEntity] row.
+     */
+    fun coachMessageDocId(entity: CoachMessageEntity): String {
+        val canonicalInput = buildString {
+            appendLengthPrefixed(entity.workoutKey)
+            append(HASH_FIELD_SEPARATOR)
+            appendLengthPrefixed(entity.workoutKind)
+            append(HASH_FIELD_SEPARATOR)
+            appendLengthPrefixed(entity.role)
+            append(HASH_FIELD_SEPARATOR)
+            append(entity.createdAtEpochMillis)
+            append(HASH_FIELD_SEPARATOR)
+            appendLengthPrefixed(entity.content)
+        }
+        return COACH_MESSAGE_DOC_ID_PREFIX + sha256Hex(canonicalInput)
+    }
+
     /** Wraps a [CoachMessageEntity] inside a [FirestoreSyncRecord] envelope. */
     fun toSyncRecord(entity: CoachMessageEntity, isDeleted: Boolean = false): FirestoreSyncRecord =
         FirestoreSyncRecord(
-            docId = entity.id.toString(),
+            docId = coachMessageDocId(entity),
             updatedAtEpochMillis = entity.createdAtEpochMillis,
             isDeleted = isDeleted,
             payload = toMap(entity),
@@ -287,7 +309,7 @@ object RoomSyncMapper {
     fun sessionSetFromMap(map: Map<String, Any?>): SessionSetEntity {
         requireNoSecretKeys(map)
         return SessionSetEntity(
-            setId = map.requireLong("setId"),
+            setId = map.optionalLong("setId") ?: UNASSIGNED_LOCAL_ROW_ID,
             sessionId = map.requireString("sessionId"),
             exerciseOrder = map.requireInt("exerciseOrder"),
             exerciseId = map.requireString("exerciseId"),
@@ -305,13 +327,30 @@ object RoomSyncMapper {
         )
     }
 
+    /**
+     * Computes a deterministic, collision-free Firestore document ID for [entity] from its
+     * globally unique `sessionId`, `exerciseOrder`, and `setNumber` instead of its local SQLite `setId`.
+     *
+     * @param entity Source [SessionSetEntity] row.
+     */
+    fun sessionSetDocId(entity: SessionSetEntity): String {
+        val canonicalInput = buildString {
+            appendLengthPrefixed(entity.sessionId)
+            append(HASH_FIELD_SEPARATOR)
+            append(entity.exerciseOrder)
+            append(HASH_FIELD_SEPARATOR)
+            append(entity.setNumber)
+        }
+        return SESSION_SET_DOC_ID_PREFIX + sha256Hex(canonicalInput)
+    }
+
     /** Wraps a [SessionSetEntity] inside a [FirestoreSyncRecord] envelope. */
     fun toSyncRecord(
         entity: SessionSetEntity,
         fallbackUpdatedAtEpochMillis: Long,
         isDeleted: Boolean = false,
     ): FirestoreSyncRecord = FirestoreSyncRecord(
-        docId = entity.setId.toString(),
+        docId = sessionSetDocId(entity),
         updatedAtEpochMillis = entity.completedAtEpochMillis ?: fallbackUpdatedAtEpochMillis,
         isDeleted = isDeleted,
         payload = toMap(entity),
@@ -439,6 +478,41 @@ object RoomSyncMapper {
         isDeleted = isDeleted,
         payload = toMap(settings),
     )
+
+    // endregion
+
+    // region Deterministic docId helpers
+
+    /** Sentinel local Room primary key instructing SQLite `AUTOINCREMENT` to assign a fresh row ID. */
+    const val UNASSIGNED_LOCAL_ROW_ID: Long = 0L
+
+    private const val COACH_MESSAGE_DOC_ID_PREFIX: String = "msg_"
+    private const val SESSION_SET_DOC_ID_PREFIX: String = "set_"
+    private const val HASH_ALGORITHM_SHA256: String = "SHA-256"
+    private const val HASH_FIELD_SEPARATOR: String = "|"
+    private const val LENGTH_PREFIX_SEPARATOR: String = ":"
+    private const val HEX_FORMAT: String = "%02x"
+
+    /**
+     * Appends [value] with an explicit character length prefix to prevent delimiter collisions.
+     *
+     * @param value Raw string field to encode into a canonical hash input.
+     */
+    private fun StringBuilder.appendLengthPrefixed(value: String) {
+        append(value.length)
+        append(LENGTH_PREFIX_SEPARATOR)
+        append(value)
+    }
+
+    /**
+     * Returns the lowercase hexadecimal SHA-256 digest of [input].
+     *
+     * @param input Canonicalized UTF-8 key material.
+     */
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance(HASH_ALGORITHM_SHA256).digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString(separator = "") { byte -> HEX_FORMAT.format(byte) }
+    }
 
     // endregion
 
