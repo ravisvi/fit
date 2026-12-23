@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -54,15 +55,21 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ravi.fit.data.settings.GymExperienceMode
 import com.ravi.fit.data.strength.StrengthSeedCatalog
@@ -177,6 +184,16 @@ private val RirLabelDotSpacing = 2.dp
 
 private const val FLEX_WEIGHT = 1f
 private const val HALF_ROW_WEIGHT = 1f
+private const val STEPPER_COLUMN_COUNT = 2
+private const val HORIZONTAL_PADDING_SIDES = 2
+private const val WEIGHT_MINUS_LABEL = "−5"
+private const val WEIGHT_PLUS_LABEL = "+5"
+private const val REPS_MINUS_LABEL = "−1"
+private const val REPS_PLUS_LABEL = "+1"
+private const val STANDARD_WEIGHT_UNIT = "lb"
+private const val ASSISTED_WEIGHT_UNIT = "lb assist"
+private const val BODYWEIGHT_CELL_LABEL = "Bodyweight"
+private const val ADD_LOAD_BUTTON_LABEL = "+ Load"
 private const val MIN_PROGRESS_FRACTION = 0f
 private const val MAX_PROGRESS_FRACTION = 1f
 private const val WEIGHT_STEP_LBS = 5.0
@@ -2149,47 +2166,228 @@ private fun SetLoadAndRepsStepperRow(
     onAdjustWeight: (Long, Double) -> Unit,
     onAdjustRepsOrSeconds: (Long, Int) -> Unit,
 ) {
-    val weightUnit = if (isAssisted) "lb assist" else "lb"
+    val weightUnit = if (isAssisted) ASSISTED_WEIGHT_UNIT else STANDARD_WEIGHT_UNIT
     val weightText = "${StrengthMetrics.formatWeightLabel(set.weightLbs)} $weightUnit"
     val targetText = if (set.isTimedSet) "${set.repsOrSeconds}s" else "${set.repsOrSeconds} reps"
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(TightGap),
-    ) {
-        if (hideZeroWeight) {
-            BodyweightLoadToggleCell(
-                setId = set.setId,
-                onRevealLoad = onRevealLoad,
-                modifier = Modifier.weight(HALF_ROW_WEIGHT),
-            )
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stackVertically = shouldStackLoadAndRepsSteppers(
+            availableWidth = maxWidth,
+            hideZeroWeight = hideZeroWeight,
+            isAssisted = isAssisted,
+            weightText = weightText,
+            targetText = targetText,
+        )
+        if (stackVertically) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(SetRowSpacing),
+            ) {
+                LoadControlCell(
+                    setId = set.setId,
+                    weightText = weightText,
+                    hideZeroWeight = hideZeroWeight,
+                    onRevealLoad = onRevealLoad,
+                    onToggleInlineEditor = onToggleInlineEditor,
+                    onAdjustWeight = onAdjustWeight,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                RepsStepperCell(
+                    setId = set.setId,
+                    targetText = targetText,
+                    onToggleInlineEditor = onToggleInlineEditor,
+                    onAdjustRepsOrSeconds = onAdjustRepsOrSeconds,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         } else {
-            CompactMetricStepper(
-                minusLabel = "−5",
-                valueLabel = weightText,
-                plusLabel = "+5",
-                minusTag = "weight_minus_${set.setId}",
-                valueTag = "weight_cell_${set.setId}",
-                plusTag = "weight_plus_${set.setId}",
-                onMinus = { onAdjustWeight(set.setId, -WEIGHT_STEP_LBS) },
-                onValueClick = onToggleInlineEditor,
-                onPlus = { onAdjustWeight(set.setId, WEIGHT_STEP_LBS) },
-                modifier = Modifier.weight(HALF_ROW_WEIGHT),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(TightGap),
+            ) {
+                LoadControlCell(
+                    setId = set.setId,
+                    weightText = weightText,
+                    hideZeroWeight = hideZeroWeight,
+                    onRevealLoad = onRevealLoad,
+                    onToggleInlineEditor = onToggleInlineEditor,
+                    onAdjustWeight = onAdjustWeight,
+                    modifier = Modifier.weight(HALF_ROW_WEIGHT),
+                )
+                RepsStepperCell(
+                    setId = set.setId,
+                    targetText = targetText,
+                    onToggleInlineEditor = onToggleInlineEditor,
+                    onAdjustRepsOrSeconds = onAdjustRepsOrSeconds,
+                    modifier = Modifier.weight(HALF_ROW_WEIGHT),
+                )
+            }
         }
-        CompactMetricStepper(
-            minusLabel = "−1",
-            valueLabel = targetText,
-            plusLabel = "+1",
-            minusTag = "reps_minus_${set.setId}",
-            valueTag = "reps_cell_${set.setId}",
-            plusTag = "reps_plus_${set.setId}",
-            onMinus = { onAdjustRepsOrSeconds(set.setId, -REP_OR_SECOND_STEP) },
-            onValueClick = onToggleInlineEditor,
-            onPlus = { onAdjustRepsOrSeconds(set.setId, REP_OR_SECOND_STEP) },
-            modifier = Modifier.weight(HALF_ROW_WEIGHT),
+    }
+}
+
+/**
+ * Returns `true` when [SetLoadAndRepsStepperRow] should stack load and repetition controls into
+ * two full-width rows instead of a 50/50 split row. Assisted counterweight labels (`"lb assist"`)
+ * always stack so tapping `±5` never jumps rows mid-adjustment and the full unit remains readable,
+ * while non-assisted rows stack dynamically whenever measured text exceeds half-row stepper bounds.
+ *
+ * @param availableWidth Maximum horizontal [Dp] allotted to [SetLoadAndRepsStepperRow].
+ * @param hideZeroWeight `true` when the load cell renders `"Bodyweight"` + `"+ Load"`.
+ * @param isAssisted `true` when the exercise uses counterweight assistance (`"lb assist"`).
+ * @param weightText Formatted load label (`"40 lb assist"` or `"167.5 lb"`).
+ * @param targetText Formatted repetition or duration label (`"8 reps"` or `"45s"`).
+ */
+@Composable
+private fun shouldStackLoadAndRepsSteppers(
+    availableWidth: Dp,
+    hideZeroWeight: Boolean,
+    isAssisted: Boolean,
+    weightText: String,
+    targetText: String,
+): Boolean {
+    if (isAssisted) return true
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val buttonStyle = MaterialTheme.typography.labelMedium
+    val valueStyle = buttonStyle.copy(fontWeight = FontWeight.SemiBold)
+    val halfRowPx = with(density) { ((availableWidth - TightGap) / STEPPER_COLUMN_COUNT).toPx() }
+    val leftFits = if (hideZeroWeight) {
+        val labelWidth = textMeasurer.measure(BODYWEIGHT_CELL_LABEL, buttonStyle).size.width
+        val buttonTextWidth = textMeasurer.measure(ADD_LOAD_BUTTON_LABEL, buttonStyle).size.width
+        val addButtonWidth = buttonTextWidth + with(density) { InlineGap.toPx() * HORIZONTAL_PADDING_SIDES }
+        val totalLeftPx = labelWidth + with(density) { TightGap.toPx() } + addButtonWidth
+        totalLeftPx <= halfRowPx
+    } else {
+        doesStepperFitWidth(
+            textMeasurer = textMeasurer,
+            density = density,
+            minusLabel = WEIGHT_MINUS_LABEL,
+            valueLabel = weightText,
+            plusLabel = WEIGHT_PLUS_LABEL,
+            buttonStyle = buttonStyle,
+            valueStyle = valueStyle,
+            maxWidthPx = halfRowPx,
         )
     }
+    val rightFits = doesStepperFitWidth(
+        textMeasurer = textMeasurer,
+        density = density,
+        minusLabel = REPS_MINUS_LABEL,
+        valueLabel = targetText,
+        plusLabel = REPS_PLUS_LABEL,
+        buttonStyle = buttonStyle,
+        valueStyle = valueStyle,
+        maxWidthPx = halfRowPx,
+    )
+    return !leftFits || !rightFits
+}
+
+/**
+ * Measures whether a [CompactMetricStepper] with [minusLabel], [valueLabel], and [plusLabel]
+ * fits inside [maxWidthPx] without clipping [valueLabel].
+ *
+ * @param textMeasurer Compose [TextMeasurer] configured for current font scale and density.
+ * @param density Active [Density] converting `dp` chrome dimensions to pixels.
+ * @param minusLabel Decrement button text (`"−5"` or `"−1"`).
+ * @param valueLabel Center value text (`"167.5 lb"` or `"8 reps"`).
+ * @param plusLabel Increment button text (`"+5"` or `"+1"`).
+ * @param buttonStyle Typography style applied to decrement and increment button labels.
+ * @param valueStyle Typography style applied to the center value label.
+ * @param maxWidthPx Maximum horizontal pixel budget for the stepper.
+ */
+private fun doesStepperFitWidth(
+    textMeasurer: TextMeasurer,
+    density: Density,
+    minusLabel: String,
+    valueLabel: String,
+    plusLabel: String,
+    buttonStyle: TextStyle,
+    valueStyle: TextStyle,
+    maxWidthPx: Float,
+): Boolean {
+    val minTouchPx = with(density) { TouchTargetMinSize.toPx() }
+    val compactPadTotalPx = with(density) { CompactButtonHorizontalPadding.toPx() * HORIZONTAL_PADDING_SIDES }
+    val tightGapTotalPx = with(density) { TightGap.toPx() * HORIZONTAL_PADDING_SIDES }
+    val minusWidthPx = maxOf(minTouchPx, textMeasurer.measure(minusLabel, buttonStyle).size.width + compactPadTotalPx)
+    val plusWidthPx = maxOf(minTouchPx, textMeasurer.measure(plusLabel, buttonStyle).size.width + compactPadTotalPx)
+    val valueTextWidthPx = textMeasurer.measure(valueLabel, valueStyle).size.width.toFloat()
+    val requiredPx = minusWidthPx + plusWidthPx + tightGapTotalPx + compactPadTotalPx + valueTextWidthPx
+    return requiredPx <= maxWidthPx
+}
+
+/**
+ * Renders either [BodyweightLoadToggleCell] or the `±5 lb` load [CompactMetricStepper] for a set.
+ *
+ * @param setId Unique identifier of the set row.
+ * @param weightText Formatted load label (`"40 lb assist"` or `"167.5 lb"`).
+ * @param hideZeroWeight `true` to collapse `0 lb` behind `"Bodyweight"` + `"+ Load"`.
+ * @param onRevealLoad Callback revealing the load stepper for a bodyweight movement.
+ * @param onToggleInlineEditor Callback opening or closing the direct keypad & `±2.5 lb` row.
+ * @param onAdjustWeight Callback invoked with `(setId, deltaLbs)`.
+ * @param modifier [Modifier] sizing this cell within a row or stacked column.
+ */
+@Composable
+private fun LoadControlCell(
+    setId: Long,
+    weightText: String,
+    hideZeroWeight: Boolean,
+    onRevealLoad: () -> Unit,
+    onToggleInlineEditor: () -> Unit,
+    onAdjustWeight: (Long, Double) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (hideZeroWeight) {
+        BodyweightLoadToggleCell(
+            setId = setId,
+            onRevealLoad = onRevealLoad,
+            modifier = modifier,
+        )
+    } else {
+        CompactMetricStepper(
+            minusLabel = WEIGHT_MINUS_LABEL,
+            valueLabel = weightText,
+            plusLabel = WEIGHT_PLUS_LABEL,
+            minusTag = "weight_minus_$setId",
+            valueTag = "weight_cell_$setId",
+            plusTag = "weight_plus_$setId",
+            onMinus = { onAdjustWeight(setId, -WEIGHT_STEP_LBS) },
+            onValueClick = onToggleInlineEditor,
+            onPlus = { onAdjustWeight(setId, WEIGHT_STEP_LBS) },
+            modifier = modifier,
+        )
+    }
+}
+
+/**
+ * Renders the `±1` repetition or duration [CompactMetricStepper] for a set.
+ *
+ * @param setId Unique identifier of the set row.
+ * @param targetText Formatted repetition or duration label (`"8 reps"` or `"45s"`).
+ * @param onToggleInlineEditor Callback opening or closing the direct keypad & `±2.5 lb` row.
+ * @param onAdjustRepsOrSeconds Callback invoked with `(setId, deltaCount)`.
+ * @param modifier [Modifier] sizing this cell within a row or stacked column.
+ */
+@Composable
+private fun RepsStepperCell(
+    setId: Long,
+    targetText: String,
+    onToggleInlineEditor: () -> Unit,
+    onAdjustRepsOrSeconds: (Long, Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    CompactMetricStepper(
+        minusLabel = REPS_MINUS_LABEL,
+        valueLabel = targetText,
+        plusLabel = REPS_PLUS_LABEL,
+        minusTag = "reps_minus_$setId",
+        valueTag = "reps_cell_$setId",
+        plusTag = "reps_plus_$setId",
+        onMinus = { onAdjustRepsOrSeconds(setId, -REP_OR_SECOND_STEP) },
+        onValueClick = onToggleInlineEditor,
+        onPlus = { onAdjustRepsOrSeconds(setId, REP_OR_SECOND_STEP) },
+        modifier = modifier,
+    )
 }
 
 /**
@@ -2211,7 +2409,7 @@ private fun BodyweightLoadToggleCell(
         horizontalArrangement = Arrangement.spacedBy(TightGap),
     ) {
         Text(
-            text = "Bodyweight",
+            text = BODYWEIGHT_CELL_LABEL,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = SINGLE_LINE,
@@ -2223,7 +2421,7 @@ private fun BodyweightLoadToggleCell(
                 .defaultMinSize(minHeight = TouchTargetMinSize)
                 .testTag("add_load_toggle_$setId"),
         ) {
-            Text(text = "+ Load", style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE)
+            Text(text = ADD_LOAD_BUTTON_LABEL, style = MaterialTheme.typography.labelMedium, maxLines = SINGLE_LINE)
         }
     }
 }
@@ -2281,6 +2479,7 @@ private fun CompactMetricStepper(
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
                     maxLines = SINGLE_LINE,
+                    softWrap = false,
                 )
             }
         }
