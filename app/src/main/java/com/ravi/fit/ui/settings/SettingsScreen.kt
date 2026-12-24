@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -123,6 +125,12 @@ private val SheetHorizontalPadding = 20.dp
 
 /** Vertical padding inside modal drill-down bottom sheets. */
 private val SheetVerticalPadding = 16.dp
+
+/** Horizontal padding inside modal sheet action buttons so labels stay unclipped at 1.3x font scale. */
+private val SheetActionHorizontalPadding = 12.dp
+
+/** Vertical padding inside modal sheet action buttons. */
+private val SheetActionVerticalPadding = 4.dp
 
 /** Single-BPM increment/decrement delta for Zone 2 stepper buttons. */
 private const val SINGLE_BPM_STEP = 1
@@ -1215,51 +1223,25 @@ private fun GitHubFeedbackSheetContent(
             .fillMaxWidth()
             .testTag("github_feedback_token_input"),
     )
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
-    ) {
-        OutlinedButton(
-            onClick = {
-                val pasted = readClipboardPlainText(context)
-                if (pasted.isNotEmpty()) {
-                    tokenInput = pasted
-                }
-            },
-            modifier = Modifier
-                .defaultMinSize(minHeight = TouchTargetMinHeight)
-                .testTag("paste_github_feedback_token_button"),
-        ) {
-            Text(text = "Paste")
-        }
-        Button(
-            onClick = {
-                val trimmed = tokenInput.trim()
-                if (trimmed.isNotEmpty()) {
-                    focusManager.clearFocus()
-                    onSaveToken(trimmed)
-                    tokenInput = ""
-                }
-            },
-            enabled = tokenInput.isNotBlank(),
-            modifier = Modifier
-                .weight(FLEX_TEXT_WEIGHT)
-                .defaultMinSize(minHeight = TouchTargetMinHeight)
-                .testTag("save_github_feedback_token_button"),
-        ) {
-            Text(text = "Save Encrypted PAT")
-        }
-        if (vaultStatus.source == ApiKeySource.ENCRYPTED_ON_DEVICE) {
-            OutlinedButton(
-                onClick = onClearToken,
-                modifier = Modifier
-                    .defaultMinSize(minHeight = TouchTargetMinHeight)
-                    .testTag("clear_github_feedback_token_button"),
-            ) {
-                Text(text = "Clear")
+    GitHubFeedbackTokenActionRow(
+        canSave = tokenInput.isNotBlank(),
+        showClear = vaultStatus.source == ApiKeySource.ENCRYPTED_ON_DEVICE,
+        onPasteClick = {
+            val pasted = readClipboardPlainText(context)
+            if (pasted.isNotEmpty()) {
+                tokenInput = pasted
             }
-        }
-    }
+        },
+        onSaveClick = {
+            val trimmed = tokenInput.trim()
+            if (trimmed.isNotEmpty()) {
+                focusManager.clearFocus()
+                onSaveToken(trimmed)
+                tokenInput = ""
+            }
+        },
+        onClearClick = onClearToken,
+    )
     OutlinedButton(
         onClick = onOpenFeedback,
         modifier = Modifier
@@ -1268,6 +1250,66 @@ private fun GitHubFeedbackSheetContent(
             .testTag("settings_open_feedback_button"),
     ) {
         Text(text = "Send Feedback / Report Bug")
+    }
+}
+
+/**
+ * Wrapping action row pasting, saving, or clearing the encrypted GitHub Feedback PAT.
+ *
+ * @param canSave Whether `"Save Encrypted PAT"` is enabled for the current draft.
+ * @param showClear Whether an encrypted on-device PAT is stored and can be cleared.
+ * @param onPasteClick Callback pasting clipboard text into the PAT field.
+ * @param onSaveClick Callback encrypting and storing the drafted PAT.
+ * @param onClearClick Callback deleting the stored encrypted PAT.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GitHubFeedbackTokenActionRow(
+    canSave: Boolean,
+    showClear: Boolean,
+    onPasteClick: () -> Unit,
+    onSaveClick: () -> Unit,
+    onClearClick: () -> Unit,
+) {
+    val buttonPadding = PaddingValues(
+        horizontal = SheetActionHorizontalPadding,
+        vertical = SheetActionVerticalPadding,
+    )
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+        verticalArrangement = Arrangement.spacedBy(ControlInlineSpacing),
+    ) {
+        OutlinedButton(
+            onClick = onPasteClick,
+            contentPadding = buttonPadding,
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("paste_github_feedback_token_button"),
+        ) {
+            Text(text = "Paste", maxLines = SINGLE_LINE)
+        }
+        Button(
+            onClick = onSaveClick,
+            enabled = canSave,
+            contentPadding = buttonPadding,
+            modifier = Modifier
+                .defaultMinSize(minHeight = TouchTargetMinHeight)
+                .testTag("save_github_feedback_token_button"),
+        ) {
+            Text(text = "Save Encrypted PAT", maxLines = SINGLE_LINE)
+        }
+        if (showClear) {
+            OutlinedButton(
+                onClick = onClearClick,
+                contentPadding = buttonPadding,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = TouchTargetMinHeight)
+                    .testTag("clear_github_feedback_token_button"),
+            ) {
+                Text(text = "Clear", maxLines = SINGLE_LINE)
+            }
+        }
     }
 }
 

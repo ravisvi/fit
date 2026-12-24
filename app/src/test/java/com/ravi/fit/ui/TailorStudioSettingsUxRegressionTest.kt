@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.ravi.fit.data.health.HealthConnectAvailability
 import com.ravi.fit.data.health.HealthConnectPermissions
@@ -460,22 +462,60 @@ class TailorStudioSettingsUxRegressionTest {
     }
 
     /**
-     * Mounts [SettingsScreen] with granted Health Connect permissions, [darkTheme], and [fontScale].
-     *
-     * @param darkTheme Whether dark Material 3 color tokens are active.
-     * @param fontScale Accessibility font-scale multiplier applied via [LocalDensity].
+     * Verifies AI Coach (`Paste`, `Save Key`, `Clear`, `Cancel`) and GitHub Feedback PAT (`Paste`,
+     * `Save Encrypted PAT`, `Clear`) action rows wrap cleanly at `1.3x` font scale when encrypted
+     * keys are saved so no Save button label is squeezed, ellipsized, or clipped and all controls
+     * meet `>= 48.dp` touch height.
      */
-    private fun mountSettingsScreen(
-        darkTheme: Boolean,
-        fontScale: Float,
-    ) {
-        val uiState = SettingsUiState(
+    @Test
+    fun settingsScreen_aiCoachAndGitHubSheetsKeepKeyActionLabelsSingleLineAndTouchSizedAt130Font() {
+        val configuredState = SettingsUiState(
             settings = UserSettings(),
             healthPermissions = HealthPermissionState(
                 availability = HealthConnectAvailability.AVAILABLE,
                 grantedPermissions = HealthConnectPermissions.REQUIRED_PERMISSIONS,
             ),
+            apiKeyVaultStatus = ApiKeyVaultStatus(ApiKeySource.ENCRYPTED_ON_DEVICE, "••••4321"),
+            gitHubTokenVaultStatus = ApiKeyVaultStatus(ApiKeySource.ENCRYPTED_ON_DEVICE, "••••9876"),
         )
+        mountSettingsScreen(darkTheme = true, fontScale = LARGE_FONT_SCALE, uiState = configuredState)
+
+        composeRule.onNodeWithTag("settings_row_ai_coach").performScrollTo().performClick()
+        composeRule.onNodeWithTag("ai_coach_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("toggle_api_key_editor_button").performScrollTo().performClick()
+
+        assertActionButtonSingleLineAndTouchSized("paste_gemini_key_button", "Paste")
+        assertActionButtonSingleLineAndTouchSized("save_gemini_key_button", "Save Key")
+        assertActionButtonSingleLineAndTouchSized("clear_gemini_key_button", "Clear")
+        assertActionButtonSingleLineAndTouchSized("cancel_api_key_editor_button", "Cancel")
+        composeRule.onNodeWithTag("settings_sheet_close_button").performClick()
+
+        composeRule.onNodeWithTag("settings_row_github_feedback").performScrollTo().performClick()
+        composeRule.onNodeWithTag("github_feedback_sheet").assertIsDisplayed()
+
+        assertActionButtonSingleLineAndTouchSized("paste_github_feedback_token_button", "Paste")
+        assertActionButtonSingleLineAndTouchSized("save_github_feedback_token_button", "Save Encrypted PAT")
+        assertActionButtonSingleLineAndTouchSized("clear_github_feedback_token_button", "Clear")
+    }
+
+    /**
+     * Mounts [SettingsScreen] with granted Health Connect permissions, [darkTheme], and [fontScale].
+     *
+     * @param darkTheme Whether dark Material 3 color tokens are active.
+     * @param fontScale Accessibility font-scale multiplier applied via [LocalDensity].
+     * @param uiState Optional [SettingsUiState] override for testing configured secret vaults.
+     */
+    private fun mountSettingsScreen(
+        darkTheme: Boolean,
+        fontScale: Float,
+        uiState: SettingsUiState = SettingsUiState(
+            settings = UserSettings(),
+            healthPermissions = HealthPermissionState(
+                availability = HealthConnectAvailability.AVAILABLE,
+                grantedPermissions = HealthConnectPermissions.REQUIRED_PERMISSIONS,
+            ),
+        ),
+    ) {
         composeRule.setContent {
             hostView = LocalView.current
             val baseDensity = LocalDensity.current
@@ -525,11 +565,30 @@ class TailorStudioSettingsUxRegressionTest {
     }
 
     /**
+     * Scrolls to the button identified by [tag], verifies it meets `48.dp` minimum touch height,
+     * and checks its [label] renders on a single line without ellipsis or horizontal clipping.
+     *
+     * @param tag Test tag applied to the action button.
+     * @param label Exact visible button label text.
+     */
+    private fun assertActionButtonSingleLineAndTouchSized(
+        tag: String,
+        label: String,
+    ) {
+        composeRule.onNodeWithTag(tag)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(TOUCH_TARGET_MIN_DP.dp)
+        assertSingleLineWithoutClipping(label)
+    }
+
+    /**
      * Shared constants for [TailorStudioSettingsUxRegressionTest].
      */
     companion object {
         private const val DEFAULT_FONT_SCALE: Float = 1.0f
         private const val LARGE_FONT_SCALE: Float = 1.3f
+        private const val TOUCH_TARGET_MIN_DP: Int = 48
         private const val SINGLE_LINE_COUNT: Int = 1
         private const val FIRST_LINE_INDEX: Int = 0
         private const val TEXT_CLIP_EPSILON_PX: Float = 2f
