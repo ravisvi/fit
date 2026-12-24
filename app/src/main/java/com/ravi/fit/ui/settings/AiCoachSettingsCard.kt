@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -355,7 +357,7 @@ private fun ApiKeyEntrySection(
 }
 
 /**
- * Horizontal action button row pasting, saving, clearing, or cancelling the encrypted Gemini API key editor.
+ * Wrapping action button row pasting, saving, clearing, or cancelling the encrypted Gemini API key editor.
  *
  * @param canSave Whether `"Save Key"` is enabled.
  * @param showClear Whether an encrypted on-device key is present and can be cleared.
@@ -364,6 +366,7 @@ private fun ApiKeyEntrySection(
  * @param onClearClick Callback invoked when `"Clear"` is pressed.
  * @param onCancelClick Optional callback invoked when `"Cancel"` is pressed.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ApiKeyActionButtonsRow(
     canSave: Boolean,
@@ -373,9 +376,10 @@ private fun ApiKeyActionButtonsRow(
     onClearClick: () -> Unit,
     onCancelClick: (() -> Unit)? = null,
 ) {
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(InlineGap),
+        verticalArrangement = Arrangement.spacedBy(InlineGap),
     ) {
         OutlinedButton(
             onClick = onPasteClick,
@@ -391,7 +395,6 @@ private fun ApiKeyActionButtonsRow(
             enabled = canSave,
             contentPadding = PaddingValues(horizontal = InnerGap, vertical = CompactGap),
             modifier = Modifier
-                .weight(ROW_FILL_WEIGHT)
                 .defaultMinSize(minHeight = TouchTargetMinHeight)
                 .testTag("save_gemini_key_button"),
         ) {
