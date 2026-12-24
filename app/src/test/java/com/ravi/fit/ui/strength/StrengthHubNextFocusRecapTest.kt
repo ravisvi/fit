@@ -8,11 +8,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import com.ravi.fit.data.strength.StrengthSeedCatalog
+import com.ravi.fit.domain.coach.CrossModalBodyNote
 import com.ravi.fit.domain.strength.LayoffTier
 import com.ravi.fit.domain.strength.LegsReadiness
+import com.ravi.fit.domain.strength.StrengthContinuityEngine
 import com.ravi.fit.domain.strength.StrengthHubViewState
 import com.ravi.fit.domain.strength.TailoredWorkoutPlan
 import com.ravi.fit.domain.strength.TemplateContinuityStatus
@@ -58,7 +61,7 @@ class StrengthHubNextFocusRecapTest {
         composeRule.onNodeWithTag(RECAP_LINE_TAG)
             .assertIsDisplayed()
             .assertTextEquals(NO_PRIOR_SESSION_FALLBACK)
-        assertRecapLineWrapsWithoutClipping()
+        assertNodeTextWrapsWithoutClipping(RECAP_LINE_TAG)
     }
 
     /**
@@ -99,7 +102,95 @@ class StrengthHubNextFocusRecapTest {
         composeRule.onNodeWithTag(RECAP_LINE_TAG)
             .assertIsDisplayed()
             .assertTextEquals(LONG_RECAP_FIXTURE)
-        assertRecapLineWrapsWithoutClipping()
+        assertNodeTextWrapsWithoutClipping(RECAP_LINE_TAG)
+    }
+
+    /**
+     * Verifies a first-time `"Up Next"` strength routine shows movement/RIR guidance on
+     * `strength_top_focus_instruction` instead of duplicating `"baseline loads ready"` copy, and
+     * wraps cleanly at `1.3x` font scale.
+     */
+    @Test
+    fun nextLiftFocusInstruction_noPriorSessionContinuity_showsMovementFocusWithoutDuplicateBaseline() {
+        val template = StrengthSeedCatalog.defaultTemplates()
+            .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_DEADLIFT }
+        val status = StrengthContinuityEngine.evaluateTemplateStatus(
+            template = template,
+            completedSessions = emptyList(),
+            nowEpochMillis = SAMPLE_NOW_MILLIS,
+        )
+        val viewState = StrengthHubViewState(
+            templates = listOf(template),
+            continuityByTemplateId = mapOf(template.templateId to status),
+        )
+
+        renderStrengthHubAtLargeFontScale(viewState = viewState)
+
+        composeRule.onNodeWithTag(RECAP_LINE_TAG)
+            .assertIsDisplayed()
+            .assertTextEquals(NO_PRIOR_SESSION_FALLBACK)
+        composeRule.onNodeWithTag(FOCUS_LINE_TAG)
+            .assertIsDisplayed()
+            .assertTextEquals("Focus: ${template.focusBadge} — aim for RIR 1–2 on working sets.")
+        composeRule.onNodeWithText(StrengthContinuityEngine.BASELINE_ROUTINE_RATIONALE, substring = true)
+            .assertDoesNotExist()
+        assertNodeTextWrapsWithoutClipping(FOCUS_LINE_TAG)
+    }
+
+    /**
+     * Verifies a first-time timed circuit `"Up Next"` routine renders round pacing guidance
+     * instead of duplicating baseline-load copy.
+     */
+    @Test
+    fun nextLiftFocusInstruction_noPriorSessionTimedCircuit_showsPacingCue() {
+        val circuitTemplate = StrengthSeedCatalog.defaultTemplates().first { it.isTimedCircuit }
+        val status = StrengthContinuityEngine.evaluateTemplateStatus(
+            template = circuitTemplate,
+            completedSessions = emptyList(),
+            nowEpochMillis = SAMPLE_NOW_MILLIS,
+        )
+        val viewState = StrengthHubViewState(
+            templates = listOf(circuitTemplate),
+            continuityByTemplateId = mapOf(circuitTemplate.templateId to status),
+        )
+
+        renderStrengthHubAtLargeFontScale(viewState = viewState)
+
+        composeRule.onNodeWithTag(FOCUS_LINE_TAG)
+            .assertIsDisplayed()
+            .assertTextEquals("Focus: ${circuitTemplate.focusBadge} — keep steady round pacing.")
+    }
+
+    /**
+     * Verifies an actionable body note on a first-time routine preserves the actionable note while
+     * stripping the redundant `"Baseline routine loads ready."` prefix.
+     */
+    @Test
+    fun nextLiftFocusInstruction_noPriorSessionWithBodyNote_stripsDuplicateBaselinePrefix() {
+        val template = StrengthSeedCatalog.defaultTemplates()
+            .first { it.templateId == StrengthSeedCatalog.TEMPLATE_HEAVY_DEADLIFT }
+        val status = StrengthContinuityEngine.evaluateTemplateStatus(
+            template = template,
+            completedSessions = emptyList(),
+            nowEpochMillis = SAMPLE_NOW_MILLIS,
+            bodyNote = CrossModalBodyNote(
+                note = "Left knee tight",
+                createdAtEpochMillis = SAMPLE_NOW_MILLIS,
+                expiresAtEpochMillis = SAMPLE_NOW_MILLIS + BODY_NOTE_TTL_MILLIS,
+            ),
+        )
+        val viewState = StrengthHubViewState(
+            templates = listOf(template),
+            continuityByTemplateId = mapOf(template.templateId to status),
+        )
+
+        renderStrengthHubAtLargeFontScale(viewState = viewState)
+
+        composeRule.onNodeWithTag(FOCUS_LINE_TAG)
+            .assertIsDisplayed()
+            .assertTextEquals("Body note: Left knee tight")
+        composeRule.onNodeWithText(StrengthContinuityEngine.BASELINE_ROUTINE_RATIONALE, substring = true)
+            .assertDoesNotExist()
     }
 
     /**
@@ -128,25 +219,27 @@ class StrengthHubNextFocusRecapTest {
     }
 
     /**
-     * Reads [TextLayoutResult] from [RECAP_LINE_TAG] and asserts multi-line wrapping with zero
+     * Reads [TextLayoutResult] from [nodeTag] and asserts multi-line wrapping with zero
      * ellipsized lines and zero horizontal glyph clipping past the measured text box.
+     *
+     * @param nodeTag Compose semantics `testTag` identifying the target text node.
      */
-    private fun assertRecapLineWrapsWithoutClipping() {
-        val node = composeRule.onNodeWithTag(RECAP_LINE_TAG).fetchSemanticsNode()
+    private fun assertNodeTextWrapsWithoutClipping(nodeTag: String) {
+        val node = composeRule.onNodeWithTag(nodeTag).fetchSemanticsNode()
         val layoutResults = mutableListOf<TextLayoutResult>()
         val resolved = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)
             ?.action
             ?.invoke(layoutResults) == true
-        assertTrue("Expected TextLayoutResult on $RECAP_LINE_TAG", resolved)
+        assertTrue("Expected TextLayoutResult on $nodeTag", resolved)
         assertTrue("Expected at least one TextLayoutResult", layoutResults.isNotEmpty())
         val layout = layoutResults.first()
         assertTrue(
-            "Expected recap text to wrap onto >= $MIN_WRAPPED_LINES lines at ${LARGE_FONT_SCALE}x font scale, got ${layout.lineCount}",
+            "Expected $nodeTag text to wrap onto >= $MIN_WRAPPED_LINES lines at ${LARGE_FONT_SCALE}x font scale, got ${layout.lineCount}",
             layout.lineCount >= MIN_WRAPPED_LINES,
         )
         for (line in 0 until layout.lineCount) {
             assertFalse(
-                "Expected line $line of $RECAP_LINE_TAG not to be ellipsized",
+                "Expected line $line of $nodeTag not to be ellipsized",
                 layout.isLineEllipsized(line),
             )
             val renderedLineWidth = layout.getLineRight(line) - layout.getLineLeft(line)
@@ -160,6 +253,15 @@ class StrengthHubNextFocusRecapTest {
     private companion object {
         /** Test tag applied to the last-session recap text inside `StrengthTopNextFocusCard`. */
         const val RECAP_LINE_TAG = "strength_top_last_recap_line"
+
+        /** Test tag applied to the primary focus instruction inside `StrengthTopNextFocusCard`. */
+        const val FOCUS_LINE_TAG = "strength_top_focus_instruction"
+
+        /** Deterministic reference epoch timestamp in milliseconds. */
+        const val SAMPLE_NOW_MILLIS = 1_764_000_000_000L
+
+        /** Seven-day body-note expiration window in milliseconds. */
+        const val BODY_NOTE_TTL_MILLIS = 7L * 86_400_000L
 
         /** Accessibility font-scale multiplier (`1.3x`) matching the golden matrix sweep. */
         const val LARGE_FONT_SCALE = 1.3f

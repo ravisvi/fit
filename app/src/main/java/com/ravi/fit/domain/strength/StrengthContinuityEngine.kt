@@ -22,6 +22,9 @@ object StrengthContinuityEngine {
     /** Cross-template recency window (`7` days) softening layoff severity by one tier. */
     const val CROSS_TEMPLATE_RECENCY_DAYS: Int = 7
 
+    /** Default rationale emitted for first-time routines with no prior sessions or modifiers. */
+    const val BASELINE_ROUTINE_RATIONALE: String = "Baseline routine loads ready."
+
     private const val MILLIS_PER_DAY: Long = 86_400_000L
     private const val WEIGHT_STEP_LBS: Double = 2.5
     private const val WARMUP_LOAD_RATIO: Double = 0.70
@@ -1134,7 +1137,7 @@ object StrengthContinuityEngine {
                     if (hasPriorSameTemplateSession) {
                         "Matched to your last session."
                     } else {
-                        "Baseline routine loads ready."
+                        BASELINE_ROUTINE_RATIONALE
                     },
                 )
             }

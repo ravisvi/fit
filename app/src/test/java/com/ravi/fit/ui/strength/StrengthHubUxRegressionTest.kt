@@ -4,6 +4,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -253,7 +254,10 @@ class StrengthHubUxRegressionTest {
             fontScale = DEFAULT_FONT_SCALE,
         )
         composeRule.onNodeWithText(REMOVED_FILLER_COPY, substring = true).assertDoesNotExist()
-        composeRule.onNodeWithTag("strength_top_focus_instruction").assertIsDisplayed()
+        composeRule.onNodeWithText(CONCISE_BASELINE_RATIONALE, substring = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("strength_top_focus_instruction")
+            .assertIsDisplayed()
+            .assertTextEquals("Focus: ${template.focusBadge} — aim for RIR 1–2 on working sets.")
     }
 
     /**
