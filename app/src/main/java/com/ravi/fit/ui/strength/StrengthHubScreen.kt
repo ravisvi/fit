@@ -54,6 +54,7 @@ import com.ravi.fit.domain.aerobic.RunFormatters
 import com.ravi.fit.domain.strength.ActiveWorkoutSession
 import com.ravi.fit.domain.strength.CompletedStrengthWorkoutSummary
 import com.ravi.fit.domain.strength.LayoffTier
+import com.ravi.fit.domain.strength.StrengthContinuityEngine
 import com.ravi.fit.domain.strength.StrengthHubViewState
 import com.ravi.fit.domain.strength.TemplateContinuityStatus
 import com.ravi.fit.domain.strength.WorkoutTemplate
@@ -416,6 +417,9 @@ private fun selectNextQueuedTemplate(
 /**
  * Builds the primary actionable focus sentence shown inside the highlighted `"Up Next"` routine card.
  *
+ * When no prior session exists for the routine, strips the generic baseline-load rationale so the
+ * focus line falls back to actionable movement/RIR guidance instead of repeating the recap line.
+ *
  * @param template Next queued [WorkoutTemplate].
  * @param status Optional [TemplateContinuityStatus] carrying Coach headline and load/RIR plan.
  */
@@ -425,13 +429,38 @@ private fun resolveStrengthTopFocusLine(
 ): String {
     val headline = status?.coachFocusHeadline
     val summary = status?.lastSummaryLine?.takeIf { it.isNotBlank() }
+    val hasPriorSession = !status?.lastWorkoutRecapLine.isNullOrBlank()
+    val actionableRationale = extractActionableUpNextRationale(
+        rationale = status?.defaultSafePlan?.rationale,
+        hasPriorSession = hasPriorSession,
+    )
     return when {
         !headline.isNullOrBlank() && summary != null -> "$headline · $summary"
         !headline.isNullOrBlank() -> headline
-        status != null && status.defaultSafePlan.rationale.isNotBlank() -> status.defaultSafePlan.rationale
+        actionableRationale != null -> actionableRationale
         template.isTimedCircuit -> "Focus: ${template.focusBadge} — keep steady round pacing."
         else -> "Focus: ${template.focusBadge} — aim for RIR 1–2 on working sets."
     }
+}
+
+/**
+ * Extracts non-redundant continuity rationale for the `"Up Next"` focus line.
+ *
+ * @param rationale Raw [TailoredWorkoutPlan.rationale] text, if present.
+ * @param hasPriorSession `true` when the routine already displays a prior-session recap line.
+ */
+private fun extractActionableUpNextRationale(
+    rationale: String?,
+    hasPriorSession: Boolean,
+): String? {
+    val trimmed = rationale?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val deduplicated = if (hasPriorSession) {
+        trimmed
+    } else {
+        trimmed.removePrefix(StrengthContinuityEngine.BASELINE_ROUTINE_RATIONALE).trim()
+    }
+    return deduplicated.takeIf { it.isNotEmpty() }
 }
 
 /**
