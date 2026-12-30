@@ -309,6 +309,54 @@ class DataStoreSettingsRepositoryTest {
     }
 
     /**
+     * Regression test for Issue #127: [DataStoreSettingsRepository.applySyncedSettings] must
+     * update `KEY_SELECTED_COACH_MODEL_ID` alongside `KEY_COACH_MODEL` so stale local model
+     * overrides do not shadow synced cloud settings, while preserving local cached models.
+     */
+    @Test
+    fun applySyncedSettings_updatesSelectedCoachModelIdAndClearsStaleLocalOverride() = runTest {
+        val fixture = createFixture(backgroundScope)
+
+        fixture.repository.updateCachedCoachModels(
+            listOf(
+                GeminiModelOption(
+                    modelId = "gemini-2.5-flash",
+                    displayLabel = "Gemini 2.5 Flash",
+                ),
+            ),
+        )
+        fixture.repository.updateSelectedCoachModelId("gemini-2.5-flash")
+        assertEquals("gemini-2.5-flash", fixture.repository.settingsFlow.first().selectedCoachModelId)
+
+        // Applying synced settings with default "auto" selectedCoachModelId clears the stale Flash override.
+        val appliedAuto = fixture.repository.applySyncedSettings(
+            settings = UserSettings(coachModel = GeminiCoachModel.GEMINI_2_5_PRO),
+            updatedAtEpochMillis = 10_000L,
+        )
+        assertEquals(true, appliedAuto)
+
+        val afterAutoSync = fixture.repository.settingsFlow.first()
+        assertEquals(GeminiCoachModel.GEMINI_2_5_PRO, afterAutoSync.coachModel)
+        assertEquals(GeminiModelOption.AUTO_MODEL_ID, afterAutoSync.selectedCoachModelId)
+        assertEquals(listOf("gemini-2.5-flash"), afterAutoSync.cachedCoachModels.map { it.modelId })
+
+        // Applying synced settings with an explicit selectedCoachModelId sanitizes and persists it.
+        val appliedExplicit = fixture.repository.applySyncedSettings(
+            settings = UserSettings(
+                coachModel = GeminiCoachModel.GEMINI_2_5_FLASH,
+                selectedCoachModelId = "models/gemini-2.5-flash",
+            ),
+            updatedAtEpochMillis = 12_000L,
+        )
+        assertEquals(true, appliedExplicit)
+
+        val afterExplicitSync = fixture.repository.settingsFlow.first()
+        assertEquals(GeminiCoachModel.GEMINI_2_5_FLASH, afterExplicitSync.coachModel)
+        assertEquals("gemini-2.5-flash", afterExplicitSync.selectedCoachModelId)
+        assertEquals("gemini-2.5-flash", afterExplicitSync.resolveEffectiveCoachModelId())
+    }
+
+    /**
      * Creates an isolated [RepositoryFixture] backed by a fresh `.preferences_pb` file in [tempFolder].
      *
      * @param scope Background [CoroutineScope] managing the DataStore actor during the test.
