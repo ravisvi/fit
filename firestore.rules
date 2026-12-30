@@ -28,7 +28,7 @@ rules_version = '2';
 //   4. exercises/{exerciseId} (payload.exerciseId == exerciseId, immutable)
 //   5. workout_templates/{templateId} (payload.templateId == templateId, immutable)
 //   6. workout_sessions/{sessionId} (payload.sessionId == sessionId, startedAtEpochMillis immutable)
-//   7. session_sets/{setId} (payload.setId int >= 0, setId & sessionId immutable)
+//   7. session_sets/{setId} (payload.setId int >= 0 device-local PK mutable across devices; sessionId, exerciseOrder, setNumber immutable)
 //   8. coaching_cues/{cueKey} (payload.cueKey == cueKey, 7 categories, immutable)
 //
 // Secrets (Gemini API key, GitHub PAT, tokens, passwords) are NEVER stored
@@ -570,7 +570,7 @@ service cloud.firestore {
           isValidSyncEnvelope(request.resource.data, setId) &&
           areImmutableFieldsUnchanged(['docId']) &&
           (request.resource.data.isDeleted || isValidSessionSet(request.resource.data.payload)) &&
-          arePayloadFieldsUnchanged(['setId', 'sessionId']);
+          arePayloadFieldsUnchanged(['sessionId', 'exerciseOrder', 'setNumber']);
         allow delete: if isOwner(userId);
       }
 

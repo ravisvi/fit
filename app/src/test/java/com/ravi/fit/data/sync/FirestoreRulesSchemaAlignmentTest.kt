@@ -116,6 +116,23 @@ class FirestoreRulesSchemaAlignmentTest {
     }
 
     @Test
+    fun firestoreRules_sessionSetsUpdateAllowsCrossDeviceSetIdWhileKeepingIdentityImmutable() {
+        val sessionSetsMatchBlock = extractMatchBlock(rulesText, "match /session_sets/{setId} {")
+        val updateSection = sessionSetsMatchBlock.substringAfter("allow update:")
+            .substringBefore("allow delete:")
+        val immutableClause = updateSection.substringAfter("arePayloadFieldsUnchanged([")
+            .substringBefore("])")
+
+        assertFalse(
+            "session_sets allow update must not lock device-local payload.setId as immutable",
+            immutableClause.contains("'setId'"),
+        )
+        assertTrue(immutableClause.contains("'sessionId'"))
+        assertTrue(immutableClause.contains("'exerciseOrder'"))
+        assertTrue(immutableClause.contains("'setNumber'"))
+    }
+
+    @Test
     fun initialSync_emittedRootMetadataAndEnvelopesMatchFirestoreRulesContract() = runTest {
         seedAllTablesWithAllCueCategories()
         val recordingStore = RecordingCloudSyncStore()
@@ -281,6 +298,31 @@ class FirestoreRulesSchemaAlignmentTest {
         settingsRepository.updateRunningStage(RunningStage.BASE_BUILDER_60M)
         settingsRepository.updateCoachModel(GeminiCoachModel.GEMINI_2_5_PRO)
         settingsRepository.updateGymExperienceMode(GymExperienceMode.BEGINNER)
+    }
+
+    /**
+     * Extracts a balanced `{ ... }` block starting at [matchHeader] from [source].
+     *
+     * @param source Full `firestore.rules` text.
+     * @param matchHeader Opening line fragment ending with `{`.
+     */
+    private fun extractMatchBlock(source: String, matchHeader: String): String {
+        val startIndex = source.indexOf(matchHeader)
+        assertTrue("Missing '$matchHeader' in firestore.rules", startIndex >= 0)
+        val openBraceIndex = startIndex + matchHeader.lastIndexOf('{')
+        var depth = 0
+        for (index in openBraceIndex until source.length) {
+            when (source[index]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) {
+                        return source.substring(startIndex, index + 1)
+                    }
+                }
+            }
+        }
+        error("Unclosed block for '$matchHeader'")
     }
 
     private fun loadFirestoreRulesFile(): File {
