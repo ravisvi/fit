@@ -329,10 +329,19 @@ class RoomFirestoreSyncEngineTest {
 
             // Updating sess-A's set on Device B (where its local setId != 1L) must update in place on Device A.
             val deviceBSetsForA = databaseB.strengthDao().getSetsForSession("sess-A")
+            val remoteSetBeforeUpdate = fakeStore.fetchCollection(TEST_UID, SyncCollection.SESSION_SETS)
+                .single { it.payload["sessionId"] == "sess-A" }
+            assertFalse(deviceBSetsForA.first().setId == remoteSetBeforeUpdate.payload["setId"])
             databaseB.strengthDao().upsertSet(
                 deviceBSetsForA.first().copy(weightLbs = 235.0, completedAtEpochMillis = 5_000L),
             )
             assertTrue(engineB.syncNow() is SyncState.Synced)
+            val remoteSetAfterUpdate = fakeStore.fetchCollection(TEST_UID, SyncCollection.SESSION_SETS)
+                .single { it.payload["sessionId"] == "sess-A" }
+            assertEquals(remoteSetBeforeUpdate.docId, remoteSetAfterUpdate.docId)
+            assertEquals(deviceBSetsForA.first().setId, remoteSetAfterUpdate.payload["setId"])
+            assertEquals(remoteSetBeforeUpdate.payload["exerciseOrder"], remoteSetAfterUpdate.payload["exerciseOrder"])
+            assertEquals(remoteSetBeforeUpdate.payload["setNumber"], remoteSetAfterUpdate.payload["setNumber"])
             assertTrue(engineA.syncNow() is SyncState.Synced)
 
             val updatedAOnDeviceA = database.strengthDao().getSetsForSession("sess-A")
