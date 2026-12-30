@@ -304,8 +304,9 @@ class DataStoreSettingsRepository(
     }
 
     /**
-     * Atomically writes all 8 synced [settings] fields together with [updatedAtEpochMillis] so
-     * restored cloud preferences are not treated as newer local edits on subsequent syncs.
+     * Atomically writes all synced [settings] fields (including [UserSettings.selectedCoachModelId])
+     * together with [updatedAtEpochMillis] so restored cloud preferences are not treated as newer
+     * local edits on subsequent syncs and stale local model overrides do not shadow synced settings.
      *
      * @param settings Sanitized [UserSettings] received from Firestore.
      * @param updatedAtEpochMillis Remote modification timestamp in UTC epoch milliseconds.
@@ -323,6 +324,7 @@ class DataStoreSettingsRepository(
             athleteProfileSummary = settings.athleteProfileSummary,
             timerFiveSecondAudioCueEnabled = settings.timerFiveSecondAudioCueEnabled,
             gymExperienceMode = settings.gymExperienceMode,
+            selectedCoachModelId = settings.selectedCoachModelId,
         )
         dataStore.edit { preferences ->
             preferences[KEY_ZONE2_FLOOR_BPM] = sanitized.zone2FloorBpm
@@ -330,6 +332,7 @@ class DataStoreSettingsRepository(
             preferences[KEY_WEEKLY_GOAL_SESSIONS] = sanitized.weeklyGoalSessions
             preferences[KEY_RUNNING_STAGE] = sanitized.runningStage.name
             preferences[KEY_COACH_MODEL] = sanitized.coachModel.name
+            preferences[KEY_SELECTED_COACH_MODEL_ID] = sanitized.selectedCoachModelId
             preferences[KEY_ATHLETE_PROFILE_SUMMARY] = sanitized.athleteProfileSummary
             preferences[KEY_TIMER_FIVE_SECOND_AUDIO_CUE_ENABLED] = sanitized.timerFiveSecondAudioCueEnabled
             preferences[KEY_GYM_EXPERIENCE_MODE] = sanitized.gymExperienceMode.name

@@ -17,6 +17,7 @@ import com.ravi.fit.data.settings.GymExperienceMode
 import com.ravi.fit.data.settings.RunningStage
 import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.domain.coach.GeminiCoachModel
+import com.ravi.fit.domain.coach.GeminiModelOption
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -615,6 +616,45 @@ class RoomFirestoreSyncEngineTest {
         assertEquals(0, secondPass.downloadedCount)
         assertEquals(148, timedSettingsRepo.settingsFlow.first().zone2CeilingBpm)
         assertEquals(150, database.strengthDao().getTemplateById("lower_a")?.restSeconds)
+    }
+
+    @Test
+    fun incrementalSync_whenRemoteCoachModelIsNewer_clearsStaleLocalSelectedCoachModelId() = runTest {
+        val timedPrefsFile = tempFolder.newFile("sync_coach_model_${System.nanoTime()}.preferences_pb")
+        val localSettingsRepo = DataStoreSettingsRepository(
+            dataStore = PreferenceDataStoreFactory.create(
+                scope = dataStoreScope,
+                produceFile = { timedPrefsFile },
+            ),
+            clockMillis = { 1_000L },
+        )
+        localSettingsRepo.updateSelectedCoachModelId("gemini-2.5-flash")
+        assertEquals("gemini-2.5-flash", localSettingsRepo.settingsFlow.first().selectedCoachModelId)
+
+        fakeStore.writeUserRoot(TEST_UID, mapOf("seededAtEpochMillis" to 500L))
+        val remoteSettings = UserSettings(coachModel = GeminiCoachModel.GEMINI_2_5_PRO)
+        fakeStore.upsertDocument(
+            TEST_UID,
+            SyncCollection.USER_SETTINGS,
+            RoomSyncMapper.toSyncRecord(remoteSettings, updatedAtEpochMillis = 10_000L),
+        )
+
+        val engine = RoomFirestoreSyncEngine(
+            database = database,
+            settingsRepository = localSettingsRepo,
+            cloudSyncStore = fakeStore,
+            authSessionProvider = object : AuthSessionProvider {
+                override val currentUserId: String = TEST_UID
+            },
+            clockMillis = { 12_000L },
+        )
+
+        val result = engine.syncNow() as SyncState.Synced
+        assertEquals(1, result.downloadedCount)
+        val synced = localSettingsRepo.settingsFlow.first()
+        assertEquals(GeminiCoachModel.GEMINI_2_5_PRO, synced.coachModel)
+        assertEquals(GeminiModelOption.AUTO_MODEL_ID, synced.selectedCoachModelId)
+        assertEquals(GeminiCoachModel.GEMINI_2_5_PRO.modelId, synced.resolveEffectiveCoachModelId())
     }
 
     private suspend fun insertStrengthSessionAndMessage(
