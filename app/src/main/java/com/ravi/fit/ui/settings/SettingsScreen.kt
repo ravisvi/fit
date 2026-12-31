@@ -174,7 +174,7 @@ private enum class SettingsConnectionSheet {
  * @param onSelectRunningStage Callback invoked when the user switches [RunningStage].
  * @param onAdjustWeeklyGoal Callback invoked with a signed session delta for the weekly goal.
  * @param onHealthConnectAction Callback invoked to request permissions or open Health Connect.
- * @param onSelectCoachModel Callback invoked when switching the legacy [GeminiCoachModel] preset.
+ * @param onSelectCoachModel Legacy fallback callback invoked only when [onSelectCoachModelId] is `null`.
  * @param onSaveGeminiApiKey Callback invoked to encrypt and store a Gemini API key on device.
  * @param onClearGeminiApiKey Callback invoked to delete a stored on-device Gemini API key.
  * @param onSaveAthleteProfile Callback invoked to persist personal athlete profile context.
@@ -186,7 +186,7 @@ private enum class SettingsConnectionSheet {
  * @param onSignInWithGoogle Callback invoked to launch Google Sign-In for optional Cloud Sync.
  * @param onSyncCloudNow Callback invoked to trigger an immediate bidirectional Cloud Sync pass.
  * @param onSignOutFromCloud Callback invoked to sign out of Firebase without wiping local Room data.
- * @param onSelectCoachModelId Callback invoked when choosing a dynamic Gemini model ID (`"auto"` or slug).
+ * @param onSelectCoachModelId Optional callback invoked when choosing a dynamic Gemini model ID (`"auto"` or slug).
  * @param onRefreshAvailableModels Callback invoked to fetch live Gemini models via `GET /v1beta/models`.
  * @param modifier Optional [Modifier] applied to the scrollable root container.
  */
@@ -212,7 +212,7 @@ fun SettingsScreen(
     onSignInWithGoogle: () -> Unit = {},
     onSyncCloudNow: () -> Unit = {},
     onSignOutFromCloud: () -> Unit = {},
-    onSelectCoachModelId: (String) -> Unit = {},
+    onSelectCoachModelId: ((String) -> Unit)? = null,
     onRefreshAvailableModels: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {

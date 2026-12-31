@@ -79,14 +79,14 @@ private const val SINGLE_LINE = 1
  * @param vaultStatus Non-sensitive [ApiKeyVaultStatus] describing key availability and masked tail.
  * @param activeModel Legacy [GeminiCoachModel] preset kept for backwards-compatible callers.
  * @param athleteProfileSummary Persisted athlete context sent with every Run and Strength coach prompt.
- * @param onSelectCoachModel Callback invoked when a legacy [GeminiCoachModel] preset is selected.
+ * @param onSelectCoachModel Legacy fallback callback invoked only when [onSelectCoachModelId] is `null`.
  * @param onSaveApiKey Callback invoked to encrypt and store a new Gemini API key on device.
  * @param onClearApiKey Callback invoked to remove a stored on-device API key.
  * @param onSaveAthleteProfile Callback invoked to persist updated athlete profile context.
  * @param modifier Optional [Modifier] applied to the card container.
  * @param cloudSync Optional [CloudSyncUiState] showing Google Sign-In readiness alongside key storage.
  * @param availableModels Dynamic [AvailableModelsUiState] driving the live model dropdown.
- * @param onSelectCoachModelId Callback invoked with the chosen dynamic model ID (`"auto"` or slug).
+ * @param onSelectCoachModelId Optional callback invoked with the chosen dynamic model ID (`"auto"` or slug).
  * @param onRefreshAvailableModels Callback refreshing models via `GET /v1beta/models`.
  */
 @Composable
@@ -94,7 +94,7 @@ fun AiCoachSettingsCard(
     vaultStatus: ApiKeyVaultStatus,
     activeModel: GeminiCoachModel,
     athleteProfileSummary: String,
-    onSelectCoachModel: (GeminiCoachModel) -> Unit,
+    onSelectCoachModel: (GeminiCoachModel) -> Unit = {},
     onSaveApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
     onSaveAthleteProfile: (String) -> Unit,
@@ -103,7 +103,7 @@ fun AiCoachSettingsCard(
     availableModels: AvailableModelsUiState = AvailableModelsUiState(
         selectedModelId = activeModel.modelId,
     ),
-    onSelectCoachModelId: (String) -> Unit = {},
+    onSelectCoachModelId: ((String) -> Unit)? = null,
     onRefreshAvailableModels: () -> Unit = {},
 ) {
     Surface(
@@ -139,8 +139,8 @@ fun AiCoachSettingsCard(
  * @param cloudSync Current [CloudSyncUiState] displaying Google Sign-In status alongside local fallback.
  * @param availableModels Dynamic [AvailableModelsUiState] containing cached/live models and refresh state.
  * @param athleteProfileSummary Persisted personal athlete goal context sent to Gemini Coach.
- * @param onSelectCoachModel Compatibility callback invoked with mapped [GeminiCoachModel].
- * @param onSelectCoachModelId Callback invoked with the selected dynamic model ID.
+ * @param onSelectCoachModel Legacy compatibility callback invoked only when [onSelectCoachModelId] is `null`.
+ * @param onSelectCoachModelId Primary callback invoked with the selected dynamic model ID (`"auto"` or slug).
  * @param onRefreshAvailableModels Callback triggering `GET /v1beta/models`.
  * @param onSaveApiKey Callback encrypting and storing a new Gemini API key on device.
  * @param onClearApiKey Callback deleting a user-stored encrypted Gemini API key.
@@ -153,8 +153,8 @@ fun AiCoachSettingsSheetContent(
     cloudSync: CloudSyncUiState,
     availableModels: AvailableModelsUiState,
     athleteProfileSummary: String,
-    onSelectCoachModel: (GeminiCoachModel) -> Unit,
-    onSelectCoachModelId: (String) -> Unit,
+    onSelectCoachModel: (GeminiCoachModel) -> Unit = {},
+    onSelectCoachModelId: ((String) -> Unit)? = null,
     onRefreshAvailableModels: () -> Unit,
     onSaveApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
@@ -194,8 +194,11 @@ fun AiCoachSettingsSheetContent(
         DynamicCoachModelDropdownSection(
             availableModels = availableModels,
             onSelectModelOption = { option ->
-                onSelectCoachModelId(option.modelId)
-                onSelectCoachModel(GeminiCoachModel.fromModelId(option.modelId))
+                if (onSelectCoachModelId != null) {
+                    onSelectCoachModelId(option.modelId)
+                } else {
+                    onSelectCoachModel(GeminiCoachModel.fromModelId(option.modelId))
+                }
             },
             onRefreshModels = onRefreshAvailableModels,
         )

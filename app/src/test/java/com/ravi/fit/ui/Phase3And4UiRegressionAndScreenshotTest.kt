@@ -53,6 +53,7 @@ import com.ravi.fit.data.settings.UserSettings
 import com.ravi.fit.data.settings.adjustCeilingBpm
 import com.ravi.fit.data.settings.adjustFloorBpm
 import com.ravi.fit.data.settings.adjustWeeklyGoal
+import com.ravi.fit.data.settings.sanitizeDynamicModelId
 import com.ravi.fit.domain.aerobic.AerobicAnalyzer
 import com.ravi.fit.domain.aerobic.AnalyzedRun
 import com.ravi.fit.domain.aerobic.BaseBuilderProgress
@@ -1381,7 +1382,24 @@ class Phase3And4UiRegressionAndScreenshotTest {
          * @param model Selected [GeminiCoachModel].
          */
         override suspend fun updateCoachModel(model: GeminiCoachModel) {
-            state.update { current -> current.copy(coachModel = model) }
+            state.update { current ->
+                current.copy(coachModel = model, selectedCoachModelId = model.modelId)
+            }
+        }
+
+        /**
+         * Updates active dynamic Gemini model ID to [modelId] and keeps [GeminiCoachModel] synced.
+         *
+         * @param modelId Selected dynamic model identifier (`"auto"` or slug).
+         */
+        override suspend fun updateSelectedCoachModelId(modelId: String) {
+            val cleaned = sanitizeDynamicModelId(modelId)
+            state.update { current ->
+                current.copy(
+                    selectedCoachModelId = cleaned,
+                    coachModel = GeminiCoachModel.fromModelId(cleaned),
+                )
+            }
         }
 
         /**
